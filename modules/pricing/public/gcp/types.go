@@ -85,30 +85,48 @@ type volumeKey struct {
 	Regional   bool // Whether this is a regional disk
 }
 
+// capacityDescriptions maps the Catalog description of a disk capacity SKU to
+// the volume type it prices. The Catalog files every Persistent Disk and
+// Hyperdisk variant except pd-standard under the single "SSD" resource group,
+// so the description is the only discriminator.
+var capacityDescriptions = []struct {
+	description string
+	volumeType  pricing.VolumeType
+}{
+	{"hyperdisk balanced high availability capacity", pricing.VolumeTypeHyperdiskBalancedHighAvailability},
+	{"hyperdisk balanced capacity", pricing.VolumeTypeHyperdiskBalanced},
+	{"hyperdisk extreme capacity", pricing.VolumeTypeHyperdiskExtreme},
+	{"hyperdisk throughput capacity", pricing.VolumeTypeHyperdiskThroughput},
+	{"hyperdisk ml capacity", pricing.VolumeTypeHyperdiskML},
+	{"extreme pd capacity", pricing.VolumeTypePDExtreme},
+	{"balanced pd capacity", pricing.VolumeTypePDBalanced},
+	{"ssd backed pd capacity", pricing.VolumeTypePDSSD},
+	{"storage pd capacity", pricing.VolumeTypePDStandard},
+}
+
 // mapGCPVolumeType maps GCP disk descriptions to VolumeType constants
 func mapGCPVolumeType(resourceGroup, description string) (pricing.VolumeType, bool) {
-	resourceGroupLower := strings.ToLower(resourceGroup)
+	// Local SSD is node-attached scratch space and Storage Pools bill at the
+	// pool rather than the disk; both carry their own resource groups.
+	switch strings.ToLower(resourceGroup) {
+	case "localssd", "hdbsp", "hdtsp":
+		return pricing.VolumeTypeNil, false
+	}
+
 	descriptionLower := strings.ToLower(description)
 
-	isRegional := strings.Contains(descriptionLower, "regional")
+	// Cross-region replication, Confidential Mode and Storage Pools are
+	// separately billed variants that no PV can be attributed to.
+	if strings.HasPrefix(descriptionLower, "asynchronous replication protection") ||
+		strings.Contains(descriptionLower, "confidential mode") ||
+		strings.Contains(descriptionLower, "storage pools") {
+		return pricing.VolumeTypeNil, false
+	}
 
-	switch resourceGroupLower {
-	case "ssd":
-		if strings.Contains(descriptionLower, "ssd backed") {
-			return pricing.VolumeTypePDSSD, isRegional
+	for _, candidate := range capacityDescriptions {
+		if strings.Contains(descriptionLower, candidate.description) {
+			return candidate.volumeType, strings.HasPrefix(descriptionLower, "regional ")
 		}
-	case "pdstandard":
-		return pricing.VolumeTypePDStandard, isRegional
-	case "pdbalanced":
-		return pricing.VolumeTypePDBalanced, isRegional
-	case "pdextreme":
-		return pricing.VolumeTypePDExtreme, isRegional
-	case "hyperdiskbalanced":
-		return pricing.VolumeTypeHyperdiskBalanced, isRegional
-	case "hyperdiskextreme":
-		return pricing.VolumeTypeHyperdiskExtreme, isRegional
-	case "hyperdiskthroughput":
-		return pricing.VolumeTypeHyperdiskThroughput, isRegional
 	}
 
 	return pricing.VolumeTypeNil, false
@@ -201,6 +219,20 @@ func isStorageResource(resourceGroup string) bool {
 		resourceGroupLower == "pdbalanced" ||
 		resourceGroupLower == "pdextreme" ||
 		strings.HasPrefix(resourceGroupLower, "hyperdisk")
+}
+
+// capacityUsageUnit is how the catalog denominates disk capacity. The whole
+// unit is matched rather than its size part, because the caller converts a
+// month to an hour and would divide an already-hourly rate by 730.
+const capacityUsageUnit = "GiBy.mo"
+
+// isCapacitySKU reports whether a storage SKU prices per-GiB capacity per
+// month.
+func isCapacitySKU(sku *GCPPricing) bool {
+	if len(sku.PricingInfo) == 0 || sku.PricingInfo[0] == nil || sku.PricingInfo[0].PricingExpression == nil {
+		return false
+	}
+	return sku.PricingInfo[0].PricingExpression.UsageUnit == capacityUsageUnit
 }
 
 // isGPUResource checks whether a Catalog SKU is priced per attached GPU.
