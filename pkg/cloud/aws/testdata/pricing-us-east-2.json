@@ -1,217 +1,759 @@
 {
-  "formatVersion": "v1.0",
-  "disclaimer": "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
-  "offerCode": "AmazonEC2",
-  "version": "20230322145651",
-  "publicationDate": "2023-03-22T14:56:51Z",
-  "products": {
-    "8D49XP354UEYTHGM": {
-      "sku": "8D49XP354UEYTHGM",
-      "productFamily": "Compute Instance",
-      "attributes": {
-        "servicecode": "AmazonEC2",
-        "location": "US East (Ohio)",
-        "locationType": "AWS Region",
-        "instanceType": "m5.large",
-        "currentGeneration": "Yes",
-        "instanceFamily": "General purpose",
-        "vcpu": "2",
-        "physicalProcessor": "Intel Xeon Platinum 8175",
-        "clockSpeed": "3.1 GHz",
-        "memory": "8 GiB",
-        "storage": "EBS only",
-        "networkPerformance": "Up to 10 Gigabit",
-        "processorArchitecture": "64-bit",
-        "tenancy": "Shared",
-        "operatingSystem": "Linux",
-        "licenseModel": "No License required",
-        "usagetype": "USE2-BoxUsage:m5.large",
-        "operation": "RunInstances",
-        "availabilityzone": "NA",
-        "capacitystatus": "Used",
-        "classicnetworkingsupport": "false",
-        "dedicatedEbsThroughput": "Up to 2120 Mbps",
-        "ecu": "10",
-        "enhancedNetworkingSupported": "Yes",
-        "gpuMemory": "NA",
-        "intelAvxAvailable": "Yes",
-        "intelAvx2Available": "Yes",
-        "intelTurboAvailable": "Yes",
-        "marketoption": "OnDemand",
-        "normalizationSizeFactor": "4",
-        "preInstalledSw": "NA",
-        "processorFeatures": "Intel AVX; Intel AVX2; Intel AVX512; Intel Turbo",
-        "regionCode": "us-east-2",
-        "servicename": "Amazon Elastic Compute Cloud",
-        "vpcnetworkingsupport": "true"
-      }
-    },
-    "9ZEEN7WWWQKAG292": {
-      "sku": "9ZEEN7WWWQKAG292",
-      "productFamily": "Compute Instance",
-      "attributes": {
-        "servicecode": "AmazonEC2",
-        "location": "US East (Ohio)",
-        "locationType": "AWS Region",
-        "instanceType": "p3.8xlarge",
-        "currentGeneration": "Yes",
-        "instanceFamily": "GPU instance",
-        "vcpu": "32",
-        "physicalProcessor": "Intel Xeon E5-2686 v4 (Broadwell)",
-        "clockSpeed": "2.3 GHz",
-        "memory": "244 GiB",
-        "storage": "EBS only",
-        "networkPerformance": "10 Gigabit",
-        "processorArchitecture": "64-bit",
-        "tenancy": "Shared",
-        "operatingSystem": "Windows",
-        "licenseModel": "Bring your own license",
-        "usagetype": "USE2-BoxUsage:p3.8xlarge",
-        "operation": "RunInstances:0800",
-        "availabilityzone": "NA",
-        "capacitystatus": "Used",
-        "classicnetworkingsupport": "false",
-        "dedicatedEbsThroughput": "7000 Mbps",
-        "ecu": "97",
-        "enhancedNetworkingSupported": "Yes",
-        "gpu": "4",
-        "gpuMemory": "NA",
-        "intelAvxAvailable": "Yes",
-        "intelAvx2Available": "Yes",
-        "intelTurboAvailable": "Yes",
-        "marketoption": "OnDemand",
-        "normalizationSizeFactor": "64",
-        "preInstalledSw": "NA",
-        "processorFeatures": "Intel AVX; Intel AVX2; Intel Turbo",
-        "regionCode": "us-east-2",
-        "servicename": "Amazon Elastic Compute Cloud",
-        "vpcnetworkingsupport": "true"
-      }
-    },
-    "M6UGCCQ3CDJQAA37": {
-      "sku": "M6UGCCQ3CDJQAA37",
-      "productFamily": "Storage",
-      "attributes": {
-        "servicecode": "AmazonEC2",
-        "location": "US East (Ohio)",
-        "locationType": "AWS Region",
-        "storageMedia": "SSD-backed",
-        "volumeType": "General Purpose",
-        "maxVolumeSize": "16 TiB",
-        "maxIopsvolume": "16000",
-        "maxThroughputvolume": "1000 MiB/s",
-        "usagetype": "USE2-EBS:VolumeUsage.gp3",
-        "operation": "",
-        "regionCode": "us-east-2",
-        "servicename": "Amazon Elastic Compute Cloud",
-        "volumeApiName": "gp3"
-      }
-    },
-    "Y9RYMSE644KDSV4S": {
-      "sku": "Y9RYMSE644KDSV4S",
-      "productFamily": "Load Balancer-Network",
-      "attributes": {
-        "servicecode": "AmazonEC2",
-        "location": "US East (Ohio)",
-        "locationType": "AWS Region",
-        "group": "ELB:Balancer",
-        "groupDescription": "LoadBalancer hourly usage by Network Load Balancer",
-        "usagetype": "USE2-LoadBalancerUsage",
-        "operation": "LoadBalancing:Network",
-        "regionCode": "us-east-2",
-        "servicename": "Amazon Elastic Compute Cloud"
-      }
-    }
+ "formatVersion": "v1.0",
+ "disclaimer": "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+ "offerCode": "AmazonEC2",
+ "version": "20230322145651",
+ "publicationDate": "2023-03-22T14:56:51Z",
+ "products": {
+  "8D49XP354UEYTHGM": {
+   "sku": "8D49XP354UEYTHGM",
+   "productFamily": "Compute Instance",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "instanceType": "m5.large",
+    "currentGeneration": "Yes",
+    "instanceFamily": "General purpose",
+    "vcpu": "2",
+    "physicalProcessor": "Intel Xeon Platinum 8175",
+    "clockSpeed": "3.1 GHz",
+    "memory": "8 GiB",
+    "storage": "EBS only",
+    "networkPerformance": "Up to 10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "tenancy": "Shared",
+    "operatingSystem": "Linux",
+    "licenseModel": "No License required",
+    "usagetype": "USE2-BoxUsage:m5.large",
+    "operation": "RunInstances",
+    "availabilityzone": "NA",
+    "capacitystatus": "Used",
+    "classicnetworkingsupport": "false",
+    "dedicatedEbsThroughput": "Up to 2120 Mbps",
+    "ecu": "10",
+    "enhancedNetworkingSupported": "Yes",
+    "gpuMemory": "NA",
+    "intelAvxAvailable": "Yes",
+    "intelAvx2Available": "Yes",
+    "intelTurboAvailable": "Yes",
+    "marketoption": "OnDemand",
+    "normalizationSizeFactor": "4",
+    "preInstalledSw": "NA",
+    "processorFeatures": "Intel AVX; Intel AVX2; Intel AVX512; Intel Turbo",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "vpcnetworkingsupport": "true"
+   }
   },
-  "terms": {
-    "OnDemand": {
-      "M6UGCCQ3CDJQAA37": {
-        "M6UGCCQ3CDJQAA37.JRTCKXETXF": {
-          "offerTermCode": "JRTCKXETXF",
-          "sku": "M6UGCCQ3CDJQAA37",
-          "effectiveDate": "2023-03-01T00:00:00Z",
-          "priceDimensions": {
-            "M6UGCCQ3CDJQAA37.JRTCKXETXF.6YS6EN2CT7": {
-              "rateCode": "M6UGCCQ3CDJQAA37.JRTCKXETXF.6YS6EN2CT7",
-              "description": "$0.08 per GB-month of General Purpose (gp3) provisioned storage - US East (Ohio)",
-              "beginRange": "0",
-              "endRange": "Inf",
-              "unit": "GB-Mo",
-              "pricePerUnit": {
-                "USD": "0.0800000000"
-              },
-              "appliesTo": []
-            }
-          },
-          "termAttributes": {}
-        }
-      },
-      "9ZEEN7WWWQKAG292": {
-        "9ZEEN7WWWQKAG292.JRTCKXETXF": {
-          "offerTermCode": "JRTCKXETXF",
-          "sku": "9ZEEN7WWWQKAG292",
-          "effectiveDate": "2023-03-01T00:00:00Z",
-          "priceDimensions": {
-            "9ZEEN7WWWQKAG292.JRTCKXETXF.6YS6EN2CT7": {
-              "rateCode": "9ZEEN7WWWQKAG292.JRTCKXETXF.6YS6EN2CT7",
-              "description": "$12.24 per On Demand Windows BYOL p3.8xlarge Instance Hour",
-              "beginRange": "0",
-              "endRange": "Inf",
-              "unit": "Hrs",
-              "pricePerUnit": {
-                "USD": "12.2400000000"
-              },
-              "appliesTo": []
-            }
-          },
-          "termAttributes": {}
-        }
-      },
-      "8D49XP354UEYTHGM": {
-        "8D49XP354UEYTHGM.MZU6U2429S": {
-          "offerTermCode": "MZU6U2429S",
-          "sku": "8D49XP354UEYTHGM",
-          "effectiveDate": "2019-01-01T00:00:00Z",
-          "priceDimensions": {
-            "8D49XP354UEYTHGM.MZU6U2429S.2TG2D8R56U": {
-              "rateCode": "8D49XP354UEYTHGM.MZU6U2429S.2TG2D8R56U",
-              "description": "Upfront Fee",
-              "unit": "Quantity",
-              "pricePerUnit": {
-                "USD": "1161"
-              },
-              "appliesTo": []
-            }
-          },
-          "termAttributes": {
-            "LeaseContractLength": "3yr",
-            "OfferingClass": "convertible",
-            "PurchaseOption": "All Upfront"
-          }
-        }
-      },
-      "Y9RYMSE644KDSV4S": {
-        "Y9RYMSE644KDSV4S.JRTCKXETXF": {
-          "offerTermCode": "JRTCKXETXF",
-          "sku": "Y9RYMSE644KDSV4S",
-          "effectiveDate": "2024-05-01T00:00:00Z",
-          "priceDimensions": {
-            "Y9RYMSE644KDSV4S.JRTCKXETXF.6YS6EN2CT7": {
-              "rateCode": "Y9RYMSE644KDSV4S.JRTCKXETXF.6YS6EN2CT7",
-              "description": "$0.0225 per Network LoadBalancer-hour (or partial hour)",
-              "beginRange": "0",
-              "endRange": "Inf",
-              "unit": "Hrs",
-              "pricePerUnit": {
-                "USD": "0.0225000000"
-              },
-              "appliesTo": []
-            }
-          },
-          "termAttributes": {}
-        }
-      }
-    },
-    "attributesList": {}
+  "9ZEEN7WWWQKAG292": {
+   "sku": "9ZEEN7WWWQKAG292",
+   "productFamily": "Compute Instance",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "instanceType": "p3.8xlarge",
+    "currentGeneration": "Yes",
+    "instanceFamily": "GPU instance",
+    "vcpu": "32",
+    "physicalProcessor": "Intel Xeon E5-2686 v4 (Broadwell)",
+    "clockSpeed": "2.3 GHz",
+    "memory": "244 GiB",
+    "storage": "EBS only",
+    "networkPerformance": "10 Gigabit",
+    "processorArchitecture": "64-bit",
+    "tenancy": "Shared",
+    "operatingSystem": "Windows",
+    "licenseModel": "Bring your own license",
+    "usagetype": "USE2-BoxUsage:p3.8xlarge",
+    "operation": "RunInstances:0800",
+    "availabilityzone": "NA",
+    "capacitystatus": "Used",
+    "classicnetworkingsupport": "false",
+    "dedicatedEbsThroughput": "7000 Mbps",
+    "ecu": "97",
+    "enhancedNetworkingSupported": "Yes",
+    "gpu": "4",
+    "gpuMemory": "NA",
+    "intelAvxAvailable": "Yes",
+    "intelAvx2Available": "Yes",
+    "intelTurboAvailable": "Yes",
+    "marketoption": "OnDemand",
+    "normalizationSizeFactor": "64",
+    "preInstalledSw": "NA",
+    "processorFeatures": "Intel AVX; Intel AVX2; Intel Turbo",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "vpcnetworkingsupport": "true"
+   }
+  },
+  "DW3RNJVWFWJQX2K6": {
+   "sku": "DW3RNJVWFWJQX2K6",
+   "productFamily": "Storage",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD-backed",
+    "volumeType": "Provisioned IOPS",
+    "maxVolumeSize": "16 TiB",
+    "maxIopsvolume": "64000",
+    "maxThroughputvolume": "1000 MiB/s",
+    "usagetype": "USE2-EBS:VolumeUsage.piops",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "io1"
+   }
+  },
+  "EDC2PZ5VP2ZNDT29": {
+   "sku": "EDC2PZ5VP2ZNDT29",
+   "productFamily": "Storage",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD-backed",
+    "volumeType": "Provisioned IOPS",
+    "maxVolumeSize": "64 TiB",
+    "maxIopsvolume": "256000",
+    "maxThroughputvolume": "4000 MiB/s",
+    "usagetype": "USE2-EBS:VolumeUsage.io2",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "io2"
+   }
+  },
+  "FSZHYFVWFR5BYFAK": {
+   "sku": "FSZHYFVWFR5BYFAK",
+   "productFamily": "Storage",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "storageMedia": "HDD-backed",
+    "volumeType": "Cold HDD",
+    "maxVolumeSize": "16 TiB",
+    "maxIopsvolume": "250 - based on 1 MiB I/O size",
+    "maxThroughputvolume": "250 MiB/s",
+    "usagetype": "USE2-EBS:VolumeUsage.sc1",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "sc1"
+   }
+  },
+  "G9BXQJ9RPW4WHB37": {
+   "sku": "G9BXQJ9RPW4WHB37",
+   "productFamily": "System Operation",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "provisioned": "Yes",
+    "group": "EBS IOPS",
+    "groupDescription": "IOPS",
+    "usagetype": "USE2-EBS:VolumeP-IOPS.piops",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "io1"
+   }
+  },
+  "HTJV93CTRM97T4SW": {
+   "sku": "HTJV93CTRM97T4SW",
+   "productFamily": "System Operation",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "provisioned": "Yes",
+    "group": "EBS IOPS Tier 2",
+    "groupDescription": "IOPS",
+    "usagetype": "USE2-EBS:VolumeP-IOPS.io2.tier2",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "io2"
+   }
+  },
+  "KZJJ34U6VU5DJ9CM": {
+   "sku": "KZJJ34U6VU5DJ9CM",
+   "productFamily": "Provisioned Throughput",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "provisioned": "Yes",
+    "group": "EBS Throughput",
+    "groupDescription": "Charge per Provisioned mbps",
+    "usagetype": "USE2-EBS:VolumeP-Throughput.gp3",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "gp3"
+   }
+  },
+  "M3YAF4UJ85RCDDMH": {
+   "sku": "M3YAF4UJ85RCDDMH",
+   "productFamily": "Storage",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "storageMedia": "HDD-backed",
+    "volumeType": "Throughput Optimized HDD",
+    "maxVolumeSize": "16 TiB",
+    "maxIopsvolume": "500 - based on 1 MiB I/O size",
+    "maxThroughputvolume": "500 MiB/s",
+    "usagetype": "USE2-EBS:VolumeUsage.st1",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "st1"
+   }
+  },
+  "M6UGCCQ3CDJQAA37": {
+   "sku": "M6UGCCQ3CDJQAA37",
+   "productFamily": "Storage",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD-backed",
+    "volumeType": "General Purpose",
+    "maxVolumeSize": "64 TiB",
+    "maxIopsvolume": "80000",
+    "maxThroughputvolume": "2000 MiB/s",
+    "usagetype": "USE2-EBS:VolumeUsage.gp3",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "gp3"
+   }
+  },
+  "M7SNV383JPWT8MVX": {
+   "sku": "M7SNV383JPWT8MVX",
+   "productFamily": "System Operation",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "provisioned": "Yes",
+    "group": "EBS IOPS",
+    "groupDescription": "IOPS",
+    "usagetype": "USE2-EBS:VolumeP-IOPS.gp3",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "gp3"
+   }
+  },
+  "NDEE58S5YWHK6MKE": {
+   "sku": "NDEE58S5YWHK6MKE",
+   "productFamily": "System Operation",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "provisioned": "No",
+    "group": "EBS I/O Requests",
+    "groupDescription": "Input/Output Operation",
+    "usagetype": "USE2-EBS:VolumeIOUsage",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "standard"
+   }
+  },
+  "RTRGQ58T6YAMVZ5F": {
+   "sku": "RTRGQ58T6YAMVZ5F",
+   "productFamily": "System Operation",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "provisioned": "Yes",
+    "group": "EBS IOPS",
+    "groupDescription": "IOPS",
+    "usagetype": "USE2-EBS:VolumeP-IOPS.io2",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "io2"
+   }
+  },
+  "SCM63QZA8NKUYACF": {
+   "sku": "SCM63QZA8NKUYACF",
+   "productFamily": "Storage",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "storageMedia": "SSD-backed",
+    "volumeType": "General Purpose",
+    "maxVolumeSize": "16 TiB",
+    "maxIopsvolume": "16000",
+    "maxIopsBurstPerformance": "3000 for volumes <= 1 TiB",
+    "maxThroughputvolume": "250 MiB/s",
+    "usagetype": "USE2-EBS:VolumeUsage.gp2",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "gp2"
+   }
+  },
+  "U6RANKUEPJKXHDYH": {
+   "sku": "U6RANKUEPJKXHDYH",
+   "productFamily": "System Operation",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "provisioned": "Yes",
+    "group": "EBS IOPS Tier 3",
+    "groupDescription": "IOPS",
+    "usagetype": "USE2-EBS:VolumeP-IOPS.io2.tier3",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "io2"
+   }
+  },
+  "UMTUCET7HQ5P7XGF": {
+   "sku": "UMTUCET7HQ5P7XGF",
+   "productFamily": "Storage",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "storageMedia": "HDD-backed",
+    "volumeType": "Magnetic",
+    "maxVolumeSize": "1 TiB",
+    "maxIopsvolume": "40 - 200",
+    "maxIopsBurstPerformance": "Hundreds",
+    "maxThroughputvolume": "40 - 90 MB/sec",
+    "usagetype": "USE2-EBS:VolumeUsage",
+    "operation": "",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud",
+    "volumeApiName": "standard"
+   }
+  },
+  "W2MK87PHAESV3EZK": {
+   "sku": "W2MK87PHAESV3EZK",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "usagetype": "USE2-EBS:VolumeClone",
+    "operation": "",
+    "productType": "VolumeClone",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud"
+   }
+  },
+  "Y9RYMSE644KDSV4S": {
+   "sku": "Y9RYMSE644KDSV4S",
+   "productFamily": "Load Balancer-Network",
+   "attributes": {
+    "servicecode": "AmazonEC2",
+    "location": "US East (Ohio)",
+    "locationType": "AWS Region",
+    "group": "ELB:Balancer",
+    "groupDescription": "LoadBalancer hourly usage by Network Load Balancer",
+    "usagetype": "USE2-LoadBalancerUsage",
+    "operation": "LoadBalancing:Network",
+    "regionCode": "us-east-2",
+    "servicename": "Amazon Elastic Compute Cloud"
+   }
   }
+ },
+ "terms": {
+  "OnDemand": {
+   "8D49XP354UEYTHGM": {
+    "8D49XP354UEYTHGM.MZU6U2429S": {
+     "offerTermCode": "MZU6U2429S",
+     "sku": "8D49XP354UEYTHGM",
+     "effectiveDate": "2019-01-01T00:00:00Z",
+     "priceDimensions": {
+      "8D49XP354UEYTHGM.MZU6U2429S.2TG2D8R56U": {
+       "rateCode": "8D49XP354UEYTHGM.MZU6U2429S.2TG2D8R56U",
+       "description": "Upfront Fee",
+       "unit": "Quantity",
+       "pricePerUnit": {
+        "USD": "1161"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {
+      "LeaseContractLength": "3yr",
+      "OfferingClass": "convertible",
+      "PurchaseOption": "All Upfront"
+     }
+    }
+   },
+   "9ZEEN7WWWQKAG292": {
+    "9ZEEN7WWWQKAG292.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "9ZEEN7WWWQKAG292",
+     "effectiveDate": "2023-03-01T00:00:00Z",
+     "priceDimensions": {
+      "9ZEEN7WWWQKAG292.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "9ZEEN7WWWQKAG292.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$12.24 per On Demand Windows BYOL p3.8xlarge Instance Hour",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "12.2400000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "DW3RNJVWFWJQX2K6": {
+    "DW3RNJVWFWJQX2K6.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "DW3RNJVWFWJQX2K6",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "DW3RNJVWFWJQX2K6.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "DW3RNJVWFWJQX2K6.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.125 per GB-month of Provisioned IOPS SSD (io1)  provisioned storage - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.1250000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "EDC2PZ5VP2ZNDT29": {
+    "EDC2PZ5VP2ZNDT29.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "EDC2PZ5VP2ZNDT29",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "EDC2PZ5VP2ZNDT29.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "EDC2PZ5VP2ZNDT29.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.125 per GB-month of Provisioned IOPS SSD (io2)  provisioned storage - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-month",
+       "pricePerUnit": {
+        "USD": "0.1250000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "FSZHYFVWFR5BYFAK": {
+    "FSZHYFVWFR5BYFAK.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "FSZHYFVWFR5BYFAK",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "FSZHYFVWFR5BYFAK.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "FSZHYFVWFR5BYFAK.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.015 per GB-month of Cold HDD (sc1) provisioned storage - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.0150000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "G9BXQJ9RPW4WHB37": {
+    "G9BXQJ9RPW4WHB37.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "G9BXQJ9RPW4WHB37",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "G9BXQJ9RPW4WHB37.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "G9BXQJ9RPW4WHB37.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.065 per IOPS-month provisioned - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "IOPS-Mo",
+       "pricePerUnit": {
+        "USD": "0.0650000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "HTJV93CTRM97T4SW": {
+    "HTJV93CTRM97T4SW.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "HTJV93CTRM97T4SW",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "HTJV93CTRM97T4SW.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "HTJV93CTRM97T4SW.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.046 per IOPS-month provisioned (io2) for 32001-64000 IOPS for a volume that has provisioned greater an 32000 IOPS",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "IOPS-Mo",
+       "pricePerUnit": {
+        "USD": "0.0455000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "KZJJ34U6VU5DJ9CM": {
+    "KZJJ34U6VU5DJ9CM.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "KZJJ34U6VU5DJ9CM",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "KZJJ34U6VU5DJ9CM.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "KZJJ34U6VU5DJ9CM.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.04 per provisioned MiBps-month of gp3 - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GiBps-mo",
+       "pricePerUnit": {
+        "USD": "40.9600000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "M3YAF4UJ85RCDDMH": {
+    "M3YAF4UJ85RCDDMH.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "M3YAF4UJ85RCDDMH",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "M3YAF4UJ85RCDDMH.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "M3YAF4UJ85RCDDMH.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.045 per GB-month of Throughput Optimized HDD (st1) provisioned storage - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.0450000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "M6UGCCQ3CDJQAA37": {
+    "M6UGCCQ3CDJQAA37.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "M6UGCCQ3CDJQAA37",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "M6UGCCQ3CDJQAA37.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "M6UGCCQ3CDJQAA37.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.08 per GB-month of General Purpose (gp3) provisioned storage - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.0800000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "M7SNV383JPWT8MVX": {
+    "M7SNV383JPWT8MVX.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "M7SNV383JPWT8MVX",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "M7SNV383JPWT8MVX.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "M7SNV383JPWT8MVX.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.005 per provisioned IOPS-month of gp3 - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "IOPS-Mo",
+       "pricePerUnit": {
+        "USD": "0.0050000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "NDEE58S5YWHK6MKE": {
+    "NDEE58S5YWHK6MKE.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "NDEE58S5YWHK6MKE",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "NDEE58S5YWHK6MKE.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "NDEE58S5YWHK6MKE.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.05 per 1 million I/O requests - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "IOs",
+       "pricePerUnit": {
+        "USD": "0.0000000500"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "RTRGQ58T6YAMVZ5F": {
+    "RTRGQ58T6YAMVZ5F.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "RTRGQ58T6YAMVZ5F",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "RTRGQ58T6YAMVZ5F.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "RTRGQ58T6YAMVZ5F.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.065 per IOPS-month provisioned (io2) - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "IOPS-Mo",
+       "pricePerUnit": {
+        "USD": "0.0650000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "SCM63QZA8NKUYACF": {
+    "SCM63QZA8NKUYACF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "SCM63QZA8NKUYACF",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "SCM63QZA8NKUYACF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "SCM63QZA8NKUYACF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.10 per GB-month of General Purpose SSD (gp2) provisioned storage - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.1000000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "U6RANKUEPJKXHDYH": {
+    "U6RANKUEPJKXHDYH.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "U6RANKUEPJKXHDYH",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "U6RANKUEPJKXHDYH.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "U6RANKUEPJKXHDYH.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.032 per IOPS-month provisioned (io2) for over 64000 IOPS for a volume that has provisioned greater an 64000 IOPS",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "IOPS-Mo",
+       "pricePerUnit": {
+        "USD": "0.0318500000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "UMTUCET7HQ5P7XGF": {
+    "UMTUCET7HQ5P7XGF.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "UMTUCET7HQ5P7XGF",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "UMTUCET7HQ5P7XGF.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "UMTUCET7HQ5P7XGF.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.05 per GB-month of Magnetic provisioned storage - US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB-Mo",
+       "pricePerUnit": {
+        "USD": "0.0500000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "W2MK87PHAESV3EZK": {
+    "W2MK87PHAESV3EZK.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "W2MK87PHAESV3EZK",
+     "effectiveDate": "2026-10-01T00:00:00Z",
+     "priceDimensions": {
+      "W2MK87PHAESV3EZK.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "W2MK87PHAESV3EZK.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0008 per GB of data cloned from the source volume in US East (Ohio)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "GB",
+       "pricePerUnit": {
+        "USD": "0.0008000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   },
+   "Y9RYMSE644KDSV4S": {
+    "Y9RYMSE644KDSV4S.JRTCKXETXF": {
+     "offerTermCode": "JRTCKXETXF",
+     "sku": "Y9RYMSE644KDSV4S",
+     "effectiveDate": "2024-05-01T00:00:00Z",
+     "priceDimensions": {
+      "Y9RYMSE644KDSV4S.JRTCKXETXF.6YS6EN2CT7": {
+       "rateCode": "Y9RYMSE644KDSV4S.JRTCKXETXF.6YS6EN2CT7",
+       "description": "$0.0225 per Network LoadBalancer-hour (or partial hour)",
+       "beginRange": "0",
+       "endRange": "Inf",
+       "unit": "Hrs",
+       "pricePerUnit": {
+        "USD": "0.0225000000"
+       },
+       "appliesTo": []
+      }
+     },
+     "termAttributes": {}
+    }
+   }
+  },
+  "attributesList": {}
+ }
 }

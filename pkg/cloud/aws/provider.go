@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aws/smithy-go"
+	"github.com/opencost/opencost/pkg/cloud/diskperf"
 	"github.com/opencost/opencost/pkg/cloud/httputil"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloud/utils"
@@ -32,6 +33,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/pkg/env"
+	v1 "k8s.io/api/core/v1"
 
 	awsSDK "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -216,6 +218,8 @@ type AWS struct {
 	FargatePricingError         error
 	ValidPricingKeys            map[string]bool
 	ec2ClientForRegionFunc      func(ctx context.Context, region string) (describeVolumesAPI, error)
+	volumePerfSnapshot          *diskperf.Snapshot[ebsVolume]
+	volumePerfOnce              sync.Once
 	Clientset                   clustercache.ClusterCache
 	BaseCPUPrice                string
 	BaseRAMPrice                string
@@ -709,12 +713,68 @@ func (awsProvider *AWS) GpuPricing(nodeLabels map[string]string) (string, error)
 }
 
 func (aws *AWS) PVPricing(pvk models.PVKey) (*models.PV, error) {
-	pricing, ok := aws.Pricing[pvk.Features()]
-	if !ok {
-		log.Debugf("Persistent Volume pricing not found for %s: %s", pvk.GetStorageClass(), pvk.Features())
-		return &models.PV{}, nil
+	// DownloadPricingData replaces Pricing under the write lock, and metric
+	// collection calls this concurrently with it.
+	aws.DownloadPricingDataLock.RLock()
+	defer aws.DownloadPricingDataLock.RUnlock()
+
+	// Capacity and performance are priced as one type, resolved once: a
+	// volume converted after creation bills by what it is now, and charging
+	// its capacity as the old type and its performance as the new one would
+	// report a total that matches neither.
+	features := pvk.Features()
+	key, isAWSKey := pvk.(*awsPVKey)
+
+	var volumeType string
+	var performance diskperf.Performance
+	if isAWSKey {
+		volumeType, performance = aws.liveVolume(key)
+		if volumeType != key.volumeType() {
+			if usageType, mapped := volTypes[volumeType]; mapped {
+				features = key.region() + "," + usageType
+				log.DedupedInfof(5, "AWS: volume %s was created as %s and is now %s, pricing both its capacity and performance as %s",
+					key.ID(), key.volumeType(), volumeType, volumeType)
+			}
+		}
 	}
-	return pricing.PV, nil
+
+	capacity := &models.PV{}
+	if pricing, ok := aws.Pricing[features]; ok && pricing.PV != nil {
+		capacity = pricing.PV
+	} else {
+		log.DedupedWarningf(5, "AWS: no volume SKU found for persistent volume %s (storage class %s, pricing key %s); falling back to the configured default storage price",
+			pvk.ID(), pvk.GetStorageClass(), features)
+	}
+
+	if !isAWSKey {
+		return capacity, nil
+	}
+
+	performanceCost := aws.provisionedPerformanceHourlyCost(key, volumeType, performance)
+	if performanceCost == 0 {
+		return capacity, nil
+	}
+
+	rate := capacity.Cost
+	if rate == "" {
+		// GetPVCost would charge the configured storage price alone and drop
+		// the performance charge, so it is added to that price here.
+		cfg, err := aws.GetConfig()
+		if err != nil {
+			return capacity, nil
+		}
+		rate = cfg.Storage
+	}
+
+	capacityRate, err := strconv.ParseFloat(rate, 64)
+	if err != nil {
+		log.DedupedWarningf(5, "AWS: capacity price %q for %s is unparseable, reporting it without provisioned performance: %s", rate, features, err)
+		return capacity, nil
+	}
+
+	amortized := *capacity
+	amortized.Cost = strconv.FormatFloat(diskperf.AmortizedHourlyRate(capacityRate, performanceCost, key.SizeGiB), 'f', -1, 64)
+	return &amortized, nil
 }
 
 type awsPVKey struct {
@@ -724,6 +784,7 @@ type awsPVKey struct {
 	Name                   string
 	DefaultRegion          string
 	ProviderID             string
+	SizeGiB                float64
 }
 
 func (aws *AWS) GetPVKey(pv *clustercache.PersistentVolume, parameters map[string]string, defaultRegion string) models.PVKey {
@@ -733,14 +794,47 @@ func (aws *AWS) GetPVKey(pv *clustercache.PersistentVolume, parameters map[strin
 	} else if pv.Spec.CSI != nil {
 		providerID = pv.Spec.CSI.VolumeHandle
 	}
+
+	sizeGiB := 0.0
+	if capacity, ok := pv.Spec.Capacity[v1.ResourceStorage]; ok {
+		sizeGiB = float64(capacity.Value()) / (1024 * 1024 * 1024)
+	}
+
+	// The CSI driver matches parameter names case-insensitively, so a class
+	// may say "Type". Copied, so the caller's map is left alone.
+	lowered := make(map[string]string, len(parameters)+1)
+	for name, value := range parameters {
+		lowered[strings.ToLower(name)] = value
+	}
+
+	// A class that names no type gets its provisioner's default, but
+	// GetPVCost passes its parameters without the provisioner that
+	// DownloadPricingData adds, so it is taken from the volume instead.
+	if _, typed := lowered["type"]; !typed && lowered["provisioner"] == "" {
+		if provisioner := pvProvisioner(pv); provisioner != "" {
+			lowered["provisioner"] = provisioner
+		}
+	}
+
 	return &awsPVKey{
 		Labels:                 pv.Labels,
 		StorageClassName:       pv.Spec.StorageClassName,
-		StorageClassParameters: parameters,
+		StorageClassParameters: lowered,
 		Name:                   pv.Name,
 		DefaultRegion:          defaultRegion,
 		ProviderID:             providerID,
+		SizeGiB:                sizeGiB,
 	}
+}
+
+func pvProvisioner(pv *clustercache.PersistentVolume) string {
+	switch {
+	case pv.Spec.CSI != nil:
+		return pv.Spec.CSI.Driver
+	case pv.Spec.AWSElasticBlockStore != nil:
+		return "kubernetes.io/aws-ebs"
+	}
+	return ""
 }
 
 func (key *awsPVKey) ID() string {
@@ -900,6 +994,16 @@ func (aws *AWS) SpotFeedRefreshEnabled() bool {
 
 // DownloadPricingData fetches data from the AWS Pricing API
 func (aws *AWS) DownloadPricingData() error {
+	if err := aws.downloadPricingData(); err != nil {
+		return err
+	}
+	// Read outside the pricing lock, so that a slow EC2 API holds up only
+	// this caller and not every pricing read.
+	aws.volumePerformance().Refresh(context.Background())
+	return nil
+}
+
+func (aws *AWS) downloadPricingData() error {
 	aws.DownloadPricingDataLock.Lock()
 	defer aws.DownloadPricingDataLock.Unlock()
 	c, err := aws.Config.GetCustomPricingData()
@@ -2277,15 +2381,22 @@ func (aws *AWS) findCostForDisk(disk *ec2Types.Volume) (*float64, error) {
 		return nil, fmt.Errorf("nil disk size")
 	}
 
-	class := volTypes[string(disk.VolumeType)]
+	volumeType := string(disk.VolumeType)
+	class := volTypes[volumeType]
 
 	region := parseRegionFromAZ(*disk.AvailabilityZone)
+
+	// populatePricing replaces Pricing under the write lock, and orphaned
+	// resource collection runs concurrently with a pricing refresh.
+	aws.DownloadPricingDataLock.RLock()
+	defer aws.DownloadPricingDataLock.RUnlock()
 
 	key := region + "," + class
 	_, ok := aws.Pricing[key]
 	if region == "" || !ok {
 		// Fallback to ClusterRegion
 		key = aws.ClusterRegion + "," + class
+		region = aws.ClusterRegion
 	}
 
 	pricing, ok := aws.Pricing[key]
@@ -2306,6 +2417,20 @@ func (aws *AWS) findCostForDisk(disk *ec2Types.Volume) (*float64, error) {
 	}
 
 	cost := price * timeutil.HoursPerMonth * float64(*disk.Size)
+
+	// gp3, io1 and io2 bill provisioned performance per volume on top of
+	// capacity, and an orphaned volume still owes it. GetOrphanedResources
+	// reports this as the whole monthly cost, so leaving it out understates
+	// both the cost and the saving from deleting the volume.
+	var provisioned diskperf.Performance
+	if disk.Iops != nil {
+		provisioned.IOPS = float64(*disk.Iops)
+	}
+	if disk.Throughput != nil {
+		provisioned.ThroughputMiBps = float64(*disk.Throughput)
+	}
+	cost += aws.performanceHourlyCost(region, volumeType, awsSDK.ToString(disk.VolumeId), provisioned) * timeutil.HoursPerMonth
+
 	return &cost, nil
 }
 
