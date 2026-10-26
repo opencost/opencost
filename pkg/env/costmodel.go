@@ -30,7 +30,8 @@ const (
 	AWSPricingURL            = "AWS_PRICING_URL"
 	AWSECSPricingURLOverride = "AWS_ECS_PRICING_URL"
 
-	DiskListingTimeoutSecondsEnvVar = "DISK_LISTING_TIMEOUT_SECONDS"
+	DiskListingTimeoutSecondsEnvVar     = "DISK_LISTING_TIMEOUT_SECONDS"
+	DiskPerformanceRefreshMinutesEnvVar = "DISK_PERFORMANCE_REFRESH_MINUTES"
 
 	AlibabaAccessKeyIDEnvVar     = "ALIBABA_ACCESS_KEY_ID"
 	AlibabaAccessKeySecretEnvVar = "ALIBABA_SECRET_ACCESS_KEY"
@@ -186,6 +187,21 @@ func GetDiskListingTimeout() time.Duration {
 		seconds = defaultDiskListingTimeoutSeconds
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+// GetDiskPerformanceRefreshInterval bounds how stale a disk's provisioned IOPS
+// and throughput may be. A volume the cluster has not seen before is read
+// regardless of this, so it only governs how soon a disk retuned in place is
+// noticed. Zero, from DISK_PERFORMANCE_REFRESH_MINUTES of 0 or less, disables
+// age-based reads and is passed through as such.
+func GetDiskPerformanceRefreshInterval() time.Duration {
+	minutes := env.GetInt(DiskPerformanceRefreshMinutesEnvVar, 30)
+	if minutes <= 0 {
+		log.Warnf("%s is %d, so a disk retuned in place keeps its old provisioned performance charge until the next restart; newly provisioned volumes are still read",
+			DiskPerformanceRefreshMinutesEnvVar, minutes)
+		return 0
+	}
+	return time.Duration(minutes) * time.Minute
 }
 
 // GetAWSPricingURL returns an optional alternative URL to fetch AWS pricing data from; for use in airgapped environments
