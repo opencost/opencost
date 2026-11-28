@@ -6,6 +6,27 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/models"
 )
 
+func TestDefaultPricingMetricValue(t *testing.T) {
+	tests := []struct {
+		name        string
+		pricingType models.PricingType
+		want        float64
+	}{
+		{name: "default pricing", pricingType: models.DefaultPrices, want: 1},
+		{name: "api pricing", pricingType: models.Api, want: 0},
+		{name: "spot pricing", pricingType: models.Spot, want: 0},
+		{name: "empty pricing type", pricingType: "", want: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := defaultPricingMetricValue(tt.pricingType); got != tt.want {
+				t.Errorf("defaultPricingMetricValue(%q) = %v, want %v", tt.pricingType, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestGPUAllocationForRequest(t *testing.T) {
 	tests := []struct {
 		name    string
