@@ -1,7 +1,9 @@
 package metric
 
 import (
+	"fmt"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,6 +65,7 @@ func TestWalinator_Update(t *testing.T) {
 		store,
 		resolutions,
 		repo,
+		2,
 	)
 	inputUpdates1 := []Update{
 		{
@@ -113,6 +116,7 @@ func TestWalinator_restore(t *testing.T) {
 		store,
 		resolutions,
 		repo,
+		2,
 	)
 	inputUpdates1 := []Update{
 		{
@@ -204,6 +208,131 @@ func TestWalinator_restore(t *testing.T) {
 	}
 }
 
+// concurrencyTrackingStorage records the largest number of Read calls in flight at once.
+type concurrencyTrackingStorage struct {
+	storage.Storage
+	inFlight    atomic.Int32
+	maxInFlight atomic.Int32
+}
+
+func (s *concurrencyTrackingStorage) Read(path string) ([]byte, error) {
+	n := s.inFlight.Add(1)
+	defer s.inFlight.Add(-1)
+	for {
+		m := s.maxInFlight.Load()
+		if n <= m || s.maxInFlight.CompareAndSwap(m, n) {
+			break
+		}
+	}
+	// keep the read open so that reads from concurrent workers overlap
+	time.Sleep(5 * time.Millisecond)
+	return s.Storage.Read(path)
+}
+
+func TestWalinator_restoreWorkers(t *testing.T) {
+	const fileCount = 8
+	for _, workers := range []int{1, 3} {
+		t.Run(fmt.Sprintf("%d workers", workers), func(t *testing.T) {
+			start := time.Now().UTC().Truncate(timeutil.Day).Add(-time.Hour)
+			res1d, _ := util.NewResolution(util.ResolutionConfiguration{
+				Interval:  "1d",
+				Retention: 3,
+			})
+			resolutions := []*util.Resolution{
+				res1d,
+			}
+			store := &concurrencyTrackingStorage{Storage: storage.NewMemoryStorage()}
+			repo := NewMetricRepository(
+				resolutions,
+				testMetricCollector,
+			)
+			wal, err := NewWalinator(
+				"test",
+				"test",
+				store,
+				resolutions,
+				repo,
+				workers,
+			)
+			if err != nil {
+				t.Fatalf("failed to create walinator: %s", err.Error())
+			}
+
+			for i := range fileCount {
+				wal.Update(&UpdateSet{
+					Timestamp: start.Add(time.Duration(i) * time.Minute),
+					Updates: []Update{
+						{
+							Name: TestMetric,
+							Labels: map[string]string{
+								"test": "test",
+							},
+							Value: float64(i),
+						},
+					},
+				})
+			}
+
+			repo2 := NewMetricRepository(
+				resolutions,
+				testMetricCollector,
+			)
+			wal.updater = repo2
+			wal.restore()
+
+			if got := store.maxInFlight.Load(); got > int32(workers) {
+				t.Errorf("restore read %d files at once, wanted at most %d", got, workers)
+			}
+
+			collector1, err := repo.GetCollector("1d", start)
+			if err != nil {
+				t.Fatalf("failed to get collector from repo1: %s", err.Error())
+			}
+			averageRes1, err := collector1.Query(TestAverageID)
+			if err != nil {
+				t.Fatalf("failed to query %s from repo1: %s", TestAverageID, err.Error())
+			}
+			collector2, err := repo2.GetCollector("1d", start)
+			if err != nil {
+				t.Fatalf("failed to get collector from repo2: %s", err.Error())
+			}
+			averageRes2, err := collector2.Query(TestAverageID)
+			if err != nil {
+				t.Fatalf("failed to query %s from repo2: %s", TestAverageID, err.Error())
+			}
+			if !reflect.DeepEqual(averageRes1, averageRes2) {
+				t.Errorf("average query results did not match 1: %v, 2: %v", averageRes1, averageRes2)
+			}
+		})
+	}
+}
+
+func TestNewWalinator_restoreWorkersBelowOne(t *testing.T) {
+	res1d, _ := util.NewResolution(util.ResolutionConfiguration{
+		Interval:  "1d",
+		Retention: 3,
+	})
+	resolutions := []*util.Resolution{
+		res1d,
+	}
+	for _, workers := range []int{0, -1} {
+		wal, err := NewWalinator(
+			"test",
+			"test",
+			storage.NewMemoryStorage(),
+			resolutions,
+			NewMetricRepository(resolutions, testMetricCollector),
+			workers,
+		)
+		if err != nil {
+			t.Fatalf("failed to create walinator: %s", err.Error())
+		}
+		if wal.restoreWorkers != 1 {
+			t.Errorf("restoreWorkers %d: got %d workers, wanted 1", workers, wal.restoreWorkers)
+		}
+	}
+}
+
 func TestWalinator_clean(t *testing.T) {
 	time3 := time.Now().UTC().Truncate(timeutil.Day)
 	time2 := time3.Add(-timeutil.Day)
@@ -226,6 +355,7 @@ func TestWalinator_clean(t *testing.T) {
 		store,
 		resolutions,
 		repo,
+		2,
 	)
 	inputUpdates1 := []Update{
 		{
