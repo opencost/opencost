@@ -212,31 +212,33 @@ type AWS struct {
 	RIDataRunning               bool
 	RIDataLock                  sync.RWMutex
 	SavingsPlanDataByInstanceID map[string]*SavingsPlanData
-	SavingsPlanDataRunning      bool
-	SavingsPlanDataLock         sync.RWMutex
-	FargatePricing              *FargatePricing
-	FargatePricingError         error
-	ValidPricingKeys            map[string]bool
-	Clientset                   clustercache.ClusterCache
-	BaseCPUPrice                string
-	BaseRAMPrice                string
-	BaseGPUPrice                string
-	BaseSpotCPUPrice            string
-	BaseSpotRAMPrice            string
-	BaseSpotGPUPrice            string
-	SpotLabelName               string
-	SpotLabelValue              string
-	SpotDataRegion              string
-	SpotDataBucket              string
-	SpotDataPrefix              string
-	ProjectID                   string
-	DownloadPricingDataLock     sync.RWMutex
-	Config                      models.ProviderConfig
-	ServiceAccountChecks        *models.ServiceAccountChecks
-	clusterManagementPrice      float64
-	ClusterRegion               string
-	ClusterAccountID            string
-	clusterProvisioner          string
+	// Latest Savings Plan rate per instance type and region, for on-demand nodes not in the CUR yet.
+	SavingsPlanDataByInstanceType map[string]*SavingsPlanData
+	SavingsPlanDataRunning        bool
+	SavingsPlanDataLock           sync.RWMutex
+	FargatePricing                *FargatePricing
+	FargatePricingError           error
+	ValidPricingKeys              map[string]bool
+	Clientset                     clustercache.ClusterCache
+	BaseCPUPrice                  string
+	BaseRAMPrice                  string
+	BaseGPUPrice                  string
+	BaseSpotCPUPrice              string
+	BaseSpotRAMPrice              string
+	BaseSpotGPUPrice              string
+	SpotLabelName                 string
+	SpotLabelValue                string
+	SpotDataRegion                string
+	SpotDataBucket                string
+	SpotDataPrefix                string
+	ProjectID                     string
+	DownloadPricingDataLock       sync.RWMutex
+	Config                        models.ProviderConfig
+	ServiceAccountChecks          *models.ServiceAccountChecks
+	clusterManagementPrice        float64
+	ClusterRegion                 string
+	ClusterAccountID              string
+	clusterProvisioner            string
 }
 
 // AWSAccessKey holds AWS credentials and fulfils the awsV2.CredentialsProvider interface
@@ -1545,6 +1547,63 @@ func (aws *AWS) savingsPlanPricing(instanceID string) (*SavingsPlanData, bool) {
 	return data, ok
 }
 
+// savingsPlanTypeKey is the key of SavingsPlanDataByInstanceType: instance type and region.
+func savingsPlanTypeKey(instanceType, region string) string {
+	return instanceType + "/" + region
+}
+
+// regionFromAvailabilityZone turns an availability zone such as "us-east-1a" into its region.
+func regionFromAvailabilityZone(az string) string {
+	return strings.TrimRight(az, "abcdefghijklmnopqrstuvwxyz")
+}
+
+// savingsPlanPricingByType returns the latest Savings Plan rate seen for a Linux on-demand node's instance
+// type and region. It prices nodes that are too new to appear in the CUR.
+func (aws *AWS) savingsPlanPricingByType(k models.Key) (*SavingsPlanData, bool) {
+	key, ok := k.(*awsKey)
+	if !ok || key.Labels[nodeOSLabel] == "windows" {
+		return nil, false
+	}
+	instanceType, ok := util.GetInstanceType(key.Labels)
+	if !ok {
+		return nil, false
+	}
+	region, ok := util.GetRegion(key.Labels)
+	if !ok {
+		return nil, false
+	}
+	aws.SavingsPlanDataLock.RLock()
+	defer aws.SavingsPlanDataLock.RUnlock()
+	data, ok := aws.SavingsPlanDataByInstanceType[savingsPlanTypeKey(instanceType, region)]
+	return data, ok
+}
+
+// addSavingsPlanRow records one SavingsPlanCoveredUsage row. Rows arrive newest first, so the first row
+// seen for an instance (or an instance type and region) is its latest Savings Plan rate.
+func addSavingsPlanRow(byInstance, byType map[string]*SavingsPlanData, date, arn, resourceID, rate, instanceType, az, operation string) {
+	cost, err := strconv.ParseFloat(rate, 64)
+	if err != nil {
+		log.Infof("Error converting `%s` from float ", rate)
+		return
+	}
+	d := &SavingsPlanData{
+		ResourceID:     resourceID,
+		EffectiveCost:  cost,
+		SavingsPlanARN: arn,
+		MostRecentDate: date,
+	}
+	if _, seen := byInstance[resourceID]; !seen {
+		byInstance[resourceID] = d
+	}
+	// Linux EC2 instances only; other operations (Windows, licensed AMIs) have different rates
+	if strings.HasPrefix(resourceID, "i-") && operation == "RunInstances" && instanceType != "" && az != "" {
+		key := savingsPlanTypeKey(instanceType, regionFromAvailabilityZone(az))
+		if _, seen := byType[key]; !seen {
+			byType[key] = d
+		}
+	}
+}
+
 func (aws *AWS) createNode(terms *AWSProductTerms, usageType string, k models.Key) (*models.Node, models.PricingMetadata, error) {
 	key := k.Features()
 
@@ -1663,6 +1722,19 @@ func (aws *AWS) createNode(terms *AWSProductTerms, usageType string, k models.Ke
 			UsageType:    usageType,
 		}, meta, nil
 
+	} else if sp, ok := aws.savingsPlanPricingByType(k); ok {
+		strCost := fmt.Sprintf("%f", sp.EffectiveCost)
+		return &models.Node{
+			Cost:         strCost,
+			VCPU:         terms.VCpu,
+			RAM:          terms.Memory,
+			GPU:          terms.GPU,
+			Storage:      terms.Storage,
+			BaseCPUPrice: aws.BaseCPUPrice,
+			BaseRAMPrice: aws.BaseRAMPrice,
+			BaseGPUPrice: aws.BaseGPUPrice,
+			UsageType:    usageType,
+		}, meta, nil
 	}
 	// Throw error if public price is not found
 	if !publicPricingFound {
@@ -2406,20 +2478,22 @@ func (aws *AWS) GetSavingsPlanDataFromAthena() error {
 	tOneDayAgo := tNow.Add(time.Duration(-25) * time.Hour) // Also get files from one day ago to avoid boundary conditions
 	start := tOneDayAgo.Format("2006-01-02")
 	end := tNow.Format("2006-01-02")
-	// Use Savings Plan Effective Rate as an estimation for cost, assuming the 1h most recent period got a fully loaded savings plan.
-	//
+	// Use each instance's latest Savings Plan rate in the window. The newest CUR hour is often still being
+	// delivered and covers only a few instances, so it cannot be used alone.
 	q := `SELECT
 		line_item_usage_start_date,
 		savings_plan_savings_plan_a_r_n,
 		line_item_resource_id,
-		savings_plan_savings_plan_rate
+		savings_plan_savings_plan_rate,
+		product_instance_type,
+		line_item_availability_zone,
+		line_item_operation
 	FROM %s as cost_data
 	WHERE line_item_usage_start_date BETWEEN date '%s' AND date '%s'
 	AND line_item_line_item_type = 'SavingsPlanCoveredUsage' ORDER BY
 	line_item_usage_start_date DESC`
 
 	page := 0
-	mostRecentDate := ""
 	processResults := func(op *athena.GetQueryResultsOutput) bool {
 		if op == nil {
 			log.Errorf("GetSavingsPlanDataFromAthena: Athena page is nil")
@@ -2431,7 +2505,9 @@ func (aws *AWS) GetSavingsPlanDataFromAthena() error {
 		aws.SavingsPlanDataLock.Lock()
 		defer aws.SavingsPlanDataLock.Unlock()
 		if page == 0 {
-			aws.SavingsPlanDataByInstanceID = make(map[string]*SavingsPlanData) // Clean out the old data and only report a savingsplan price if its in the most recent run.
+			// Clean out the old data and only report savings plan prices from this run.
+			aws.SavingsPlanDataByInstanceID = make(map[string]*SavingsPlanData)
+			aws.SavingsPlanDataByInstanceType = make(map[string]*SavingsPlanData)
 		}
 
 		iter := op.ResultSet.Rows
@@ -2440,23 +2516,13 @@ func (aws *AWS) GetSavingsPlanDataFromAthena() error {
 		}
 		page++
 		for _, r := range iter {
-			d := *r.Data[0].VarCharValue
-			if mostRecentDate == "" {
-				mostRecentDate = d
-			} else if mostRecentDate != d { // Get all most recent assignments
-				break
+			v := make([]string, 7)
+			for i := 0; i < len(v) && i < len(r.Data); i++ {
+				if r.Data[i].VarCharValue != nil {
+					v[i] = *r.Data[i].VarCharValue
+				}
 			}
-			cost, err := strconv.ParseFloat(*r.Data[3].VarCharValue, 64)
-			if err != nil {
-				log.Infof("Error converting `%s` from float ", *r.Data[3].VarCharValue)
-			}
-			r := &SavingsPlanData{
-				ResourceID:     *r.Data[2].VarCharValue,
-				EffectiveCost:  cost,
-				SavingsPlanARN: *r.Data[1].VarCharValue,
-				MostRecentDate: d,
-			}
-			aws.SavingsPlanDataByInstanceID[r.ResourceID] = r
+			addSavingsPlanRow(aws.SavingsPlanDataByInstanceID, aws.SavingsPlanDataByInstanceType, v[0], v[1], v[2], v[3], v[4], v[5], v[6])
 		}
 		log.Debugf("Found %d savings plan applied instances", len(aws.SavingsPlanDataByInstanceID))
 		for k, r := range aws.SavingsPlanDataByInstanceID {
