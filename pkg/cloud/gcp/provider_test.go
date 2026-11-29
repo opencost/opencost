@@ -1138,6 +1138,13 @@ func TestSustainedUseDiscount(t *testing.T) {
 			expected:        0.0,
 		},
 		{
+			name:            "G2 instance",
+			class:           "g2",
+			defaultDiscount: 0.30,
+			isPreemptible:   false,
+			expected:        0.0,
+		},
+		{
 			name:            "N4A instance",
 			class:           "n4a",
 			defaultDiscount: 0.30,
@@ -1573,6 +1580,9 @@ func TestParsePage_MachineFamilies(t *testing.T) {
 		k := keyOf(c.instanceType, c.spot)
 		inputKeys[k.Features()] = k
 	}
+	g2 := &gcpKey{Labels: map[string]string{"node.kubernetes.io/instance-type": "g2-standard-8", "topology.kubernetes.io/region": "us-central1",
+		"cloud.google.com/gke-gpu": "true", "cloud.google.com/gke-accelerator": "nvidia-l4"}}
+	inputKeys[g2.Features()] = g2
 	for _, it := range []string{"n2-standard-4", "n2d-standard-4"} {
 		k := &gcpKey{Labels: map[string]string{"node.kubernetes.io/instance-type": it, "topology.kubernetes.io/region": "us-west3"}}
 		inputKeys[k.Features()] = k
@@ -1599,6 +1609,11 @@ func TestParsePage_MachineFamilies(t *testing.T) {
 		assert.InDelta(t, c.vcpu, rate(key, false), 1e-12, "%s vCPU", key)
 		assert.InDelta(t, c.ram, rate(key, true), 1e-12, "%s RAM", key)
 	}
+	// G2 nodes always carry an L4 GPU: vCPU and RAM come from the G2 SKUs, the GPU from its own
+	assert.Equal(t, "us-central1,g2standard,ondemand,gpu", g2.Features())
+	assert.InDelta(t, 0.024988212, rate(g2.Features(), false), 1e-12)
+	assert.InDelta(t, 0.002927448, rate(g2.Features(), true), 1e-12)
+	assert.Equal(t, "0.560040239", prices[g2.Features()].Node.GPUCost)
 	// C3 and C3D share a prefix but not a price
 	assert.NotEqual(t, rate("us-central1,c3standard,ondemand", false), rate("us-central1,c3dstandard,ondemand", false))
 	// the Extended RAM SKU, listed after the base one, is kept on its own key

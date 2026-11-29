@@ -633,6 +633,7 @@ var machineFamilyKeys = map[string]string{
 	"T2D AMD INSTANCE":           "t2dstandard",
 	"T2A ARM INSTANCE":           "t2astandard",
 	"A2 INSTANCE":                "a2",
+	"G2 INSTANCE":                "g2standard",
 	// Custom shapes are priced per family; N1's SKUs carry no family name.
 	"CUSTOM INSTANCE":         "n1custom",
 	"N2 CUSTOM INSTANCE":      "n2custom",
@@ -1891,7 +1892,7 @@ func sustainedUseDiscount(class string, defaultDiscount float64, isPreemptible b
 	discount := defaultDiscount
 	switch class {
 	case "e2", "f1", "g1", "n4", "c4",
-		"n4a", "n4d", "c2d", "c3", "c3d", "c4a", "c4d", "t2d", "t2a", "a2":
+		"n4a", "n4d", "c2d", "c3", "c3d", "c4a", "c4d", "t2d", "t2a", "a2", "g2":
 		discount = 0.0
 	case "n2", "n2d", "c2":
 		discount = 0.2
