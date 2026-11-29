@@ -1613,3 +1613,63 @@ func TestAWS_createNode_nilOnDemandTerm(t *testing.T) {
 		}
 	})
 }
+
+func TestAddSavingsPlanRow_latestPerInstanceAndType(t *testing.T) {
+	byInstance := map[string]*SavingsPlanData{}
+	byType := map[string]*SavingsPlanData{}
+	// newest first, as the Athena query orders them; the newest hour is partial (only i-b)
+	rows := [][]string{
+		{"2024-05-02 10:00:00.000", "arn", "i-b", "0.20", "m5.large", "us-east-1b", "RunInstances"},
+		{"2024-05-02 09:00:00.000", "arn", "i-a", "0.10", "m5.large", "us-east-1a", "RunInstances"},
+		{"2024-05-02 09:00:00.000", "arn", "i-b", "0.25", "m5.large", "us-east-1b", "RunInstances"},
+		{"2024-05-02 08:00:00.000", "arn", "i-a", "0.11", "m5.large", "us-east-1a", "RunInstances"},
+		{"2024-05-02 09:00:00.000", "arn", "i-w", "0.90", "m5.xlarge", "us-east-1a", "RunInstances:0002"},
+		{"2024-05-02 09:00:00.000", "arn", "arn:aws:ecs:us-east-1:111:task/x", "0.03", "", "", "FargateTask"},
+	}
+	for _, r := range rows {
+		addSavingsPlanRow(byInstance, byType, r[0], r[1], r[2], r[3], r[4], r[5], r[6])
+	}
+
+	if got := byInstance["i-a"]; got == nil || got.EffectiveCost != 0.10 || got.MostRecentDate != "2024-05-02 09:00:00.000" {
+		t.Errorf("i-a: want its latest rate 0.10 from 09:00, got %+v", got)
+	}
+	if got := byInstance["i-b"]; got == nil || got.EffectiveCost != 0.20 {
+		t.Errorf("i-b: want 0.20, got %+v", got)
+	}
+	if got := byType[savingsPlanTypeKey("m5.large", "us-east-1")]; got == nil || got.EffectiveCost != 0.20 {
+		t.Errorf("m5.large/us-east-1: want the newest rate 0.20, got %+v", got)
+	}
+	if _, ok := byType[savingsPlanTypeKey("m5.xlarge", "us-east-1")]; ok {
+		t.Errorf("a non-Linux operation must not set the instance type rate")
+	}
+	if len(byType) != 1 {
+		t.Errorf("want 1 instance type entry, got %d", len(byType))
+	}
+}
+
+func TestAWS_savingsPlanPricingByType(t *testing.T) {
+	aws := &AWS{SavingsPlanDataByInstanceType: map[string]*SavingsPlanData{
+		savingsPlanTypeKey("m5.large", "us-east-1"): {EffectiveCost: 0.05},
+	}}
+	key := func(labels map[string]string) *awsKey { return &awsKey{Labels: labels} }
+	linux := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "us-east-1", nodeOSLabel: "linux"}
+	if sp, ok := aws.savingsPlanPricingByType(key(linux)); !ok || sp.EffectiveCost != 0.05 {
+		t.Errorf("linux m5.large/us-east-1: want 0.05, got %v %v", sp, ok)
+	}
+	windows := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "us-east-1", nodeOSLabel: "windows"}
+	if _, ok := aws.savingsPlanPricingByType(key(windows)); ok {
+		t.Errorf("windows nodes must not use the Linux rate")
+	}
+	other := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "eu-west-1"}
+	if _, ok := aws.savingsPlanPricingByType(key(other)); ok {
+		t.Errorf("another region must not match")
+	}
+}
+
+func TestRegionFromAvailabilityZone(t *testing.T) {
+	for az, want := range map[string]string{"us-east-1a": "us-east-1", "eu-west-1c": "eu-west-1"} {
+		if got := regionFromAvailabilityZone(az); got != want {
+			t.Errorf("%s: got %s, want %s", az, got, want)
+		}
+	}
+}
