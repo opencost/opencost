@@ -1679,6 +1679,7 @@ func TestAddSavingsPlanRow_latestPerInstanceAndType(t *testing.T) {
 		{"2024-05-02 08:00:00.000", "arn", "i-a", "0.11", "m5.large", "us-east-1a", "RunInstances"},
 		{"2024-05-02 09:00:00.000", "arn", "i-w", "0.90", "m5.xlarge", "us-east-1a", "RunInstances:0002"},
 		{"2024-05-02 09:00:00.000", "arn", "arn:aws:ecs:us-east-1:111:task/x", "0.03", "", "", "FargateTask"},
+		{"2024-05-02 09:00:00.000", "arn", "i-lz", "0.30", "m5.large", "us-west-2-lax-1a", "RunInstances"},
 	}
 	for _, r := range rows {
 		addSavingsPlanRow(byInstance, byType, r[0], r[1], r[2], r[3], r[4], r[5], r[6])
@@ -1696,8 +1697,11 @@ func TestAddSavingsPlanRow_latestPerInstanceAndType(t *testing.T) {
 	if _, ok := byType[savingsPlanTypeKey("m5.xlarge", "us-east-1")]; ok {
 		t.Errorf("a non-Linux operation must not set the instance type rate")
 	}
-	if len(byType) != 1 {
-		t.Errorf("want 1 instance type entry, got %d", len(byType))
+	if got := byType[savingsPlanTypeKey("m5.large", "us-west-2")]; got == nil || got.EffectiveCost != 0.30 {
+		t.Errorf("a Local Zone row must be keyed by its parent region us-west-2, got %+v", got)
+	}
+	if len(byType) != 2 {
+		t.Errorf("want 2 instance type entries, got %d", len(byType))
 	}
 }
 
@@ -1714,16 +1718,16 @@ func TestAWS_savingsPlanPricingByType(t *testing.T) {
 	if _, ok := aws.savingsPlanPricingByType(key(windows)); ok {
 		t.Errorf("windows nodes must not use the Linux rate")
 	}
-	other := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "eu-west-1"}
+	betaWindows := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "us-east-1", "beta.kubernetes.io/os": "windows"}
+	if _, ok := aws.savingsPlanPricingByType(key(betaWindows)); ok {
+		t.Errorf("windows nodes with only the deprecated OS label must not use the Linux rate")
+	}
+	noOS := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "us-east-1"}
+	if _, ok := aws.savingsPlanPricingByType(key(noOS)); ok {
+		t.Errorf("nodes with no OS label must not use the Linux rate")
+	}
+	other := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "eu-west-1", nodeOSLabel: "linux"}
 	if _, ok := aws.savingsPlanPricingByType(key(other)); ok {
 		t.Errorf("another region must not match")
-	}
-}
-
-func TestRegionFromAvailabilityZone(t *testing.T) {
-	for az, want := range map[string]string{"us-east-1a": "us-east-1", "eu-west-1c": "eu-west-1"} {
-		if got := regionFromAvailabilityZone(az); got != want {
-			t.Errorf("%s: got %s, want %s", az, got, want)
-		}
 	}
 }

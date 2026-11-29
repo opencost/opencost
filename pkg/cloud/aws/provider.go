@@ -1552,16 +1552,15 @@ func savingsPlanTypeKey(instanceType, region string) string {
 	return instanceType + "/" + region
 }
 
-// regionFromAvailabilityZone turns an availability zone such as "us-east-1a" into its region.
-func regionFromAvailabilityZone(az string) string {
-	return strings.TrimRight(az, "abcdefghijklmnopqrstuvwxyz")
-}
-
 // savingsPlanPricingByType returns the latest Savings Plan rate seen for a Linux on-demand node's instance
 // type and region. It prices nodes that are too new to appear in the CUR.
 func (aws *AWS) savingsPlanPricingByType(k models.Key) (*SavingsPlanData, bool) {
 	key, ok := k.(*awsKey)
-	if !ok || key.Labels[nodeOSLabel] == "windows" {
+	if !ok {
+		return nil, false
+	}
+	// Only Linux rows feed the fallback, so only Linux nodes may use it
+	if os, ok := util.GetOperatingSystem(key.Labels); !ok || os != "linux" {
 		return nil, false
 	}
 	instanceType, ok := util.GetInstanceType(key.Labels)
@@ -1597,7 +1596,7 @@ func addSavingsPlanRow(byInstance, byType map[string]*SavingsPlanData, date, arn
 	}
 	// Linux EC2 instances only; other operations (Windows, licensed AMIs) have different rates
 	if strings.HasPrefix(resourceID, "i-") && operation == "RunInstances" && instanceType != "" && az != "" {
-		key := savingsPlanTypeKey(instanceType, regionFromAvailabilityZone(az))
+		key := savingsPlanTypeKey(instanceType, parseRegionFromAZ(az))
 		if _, seen := byType[key]; !seen {
 			byType[key] = d
 		}
