@@ -1661,6 +1661,22 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 		totalsStore = opencost.NewMemoryTotalsStore()
 	}
 
+	// Parse and compile the allocation filter up front so that malformed
+	// client input is rejected before any allocation or asset data is queried.
+	var apiInputCompile opencost.AllocationMatcher
+	if filterString != "" {
+		parser := allocation.NewAllocationFilterParser()
+		filterNode, err := parser.Parse(filterString)
+		if err != nil {
+			return nil, fmt.Errorf("%w - invalid filter: %w", ErrBadRequest, err)
+		}
+		compiler := opencost.NewAllocationMatchCompiler(nil)
+		apiInputCompile, err = compiler.Compile(filterNode)
+		if err != nil {
+			return nil, fmt.Errorf("%w - failed to compile filter: %w", ErrBadRequest, err)
+		}
+	}
+
 	// Begin with empty response
 	asr := opencost.NewAllocationSetRange()
 	queryWindow, err := resolveQueryWindowForAccumulate(window, accumulateBy)
@@ -1721,22 +1737,12 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 	}
 
 	// Apply allocation filter BEFORE aggregation if provided
-	if filterString != "" {
-		parser := allocation.NewAllocationFilterParser()
-		filterNode, err := parser.Parse(filterString)
-		if err != nil {
-			return nil, fmt.Errorf("%w - invalid filter: %w", ErrBadRequest, err)
-		}
-		compiler := opencost.NewAllocationMatchCompiler(nil)
-		matcher, err := compiler.Compile(filterNode)
-		if err != nil {
-			return nil, fmt.Errorf("%w - failed to compile filter: %w", ErrBadRequest, err)
-		}
+	if apiInputCompile != nil {
 		filteredASR := opencost.NewAllocationSetRange()
 		for _, as := range asr.Allocations {
 			filteredAS := opencost.NewAllocationSet(as.Start(), as.End())
 			for _, alloc := range as.Allocations {
-				if matcher.Matches(alloc) {
+				if apiInputCompile.Matches(alloc) {
 					filteredAS.Set(alloc)
 				}
 			}
