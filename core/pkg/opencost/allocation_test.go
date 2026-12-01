@@ -4192,3 +4192,45 @@ func TestAllocation_Add_MultiGPU(t *testing.T) {
 	checkOperand("fourGPUs", fourGPUs, 4, 0.5, 48)
 	checkOperand("oneGPU", oneGPU, 1, 0.25, 18)
 }
+
+func TestPVAndLbAllocations_AddPreservesMetadataOnNewKeys(t *testing.T) {
+	pvKey := PVKey{Cluster: "cluster1", Name: "pv-1"}
+	pvLHS := PVAllocations{}
+	pvRHS := PVAllocations{
+		pvKey: {
+			ByteHours:  100,
+			Cost:       5.0,
+			ProviderID: "vol-12345",
+		},
+	}
+
+	pvSum := pvLHS.Add(pvRHS)
+	gotPV := pvSum[pvKey]
+	if gotPV == nil {
+		t.Fatalf("expected pvKey in merged PVAllocations")
+	}
+	if gotPV.ProviderID != "vol-12345" {
+		t.Errorf("PVAllocations.Add lost ProviderID on new key: got %q, want %q", gotPV.ProviderID, "vol-12345")
+	}
+
+	lbLHS := LbAllocations{}
+	lbRHS := LbAllocations{
+		"ns1/svc1": {
+			Service: "ns1/svc1",
+			Cost:    12.5,
+			Private: true,
+			Ip:      "10.0.0.42",
+			Hours:   2.0,
+		},
+	}
+
+	lbSum := lbLHS.Add(lbRHS)
+	gotLB := lbSum["ns1/svc1"]
+	if gotLB == nil {
+		t.Fatalf("expected lbKey in merged LbAllocations")
+	}
+	if !gotLB.Private || gotLB.Ip != "10.0.0.42" {
+		t.Errorf("LbAllocations.Add lost metadata on new key: got Private=%v Ip=%q, want Private=true Ip=%q",
+			gotLB.Private, gotLB.Ip, "10.0.0.42")
+	}
+}

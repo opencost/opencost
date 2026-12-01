@@ -333,7 +333,9 @@ func (pv PVAllocations) Add(that PVAllocations) PVAllocations {
 		for pvKey, thatPVAlloc := range that {
 			apvAlloc, ok := apv[pvKey]
 			if !ok {
-				apvAlloc = &PVAllocation{}
+				apvAlloc = &PVAllocation{
+					ProviderID: thatPVAlloc.ProviderID,
+				}
 			}
 			apvAlloc.Cost += thatPVAlloc.Cost
 			apvAlloc.ByteHours += thatPVAlloc.ByteHours
@@ -1476,6 +1478,8 @@ func (thisLbAllocs LbAllocations) Add(thatLbAllocs LbAllocations) LbAllocations 
 				thisLbAlloc = &LbAllocation{
 					Service: thatlbAlloc.Service,
 					Cost:    thatlbAlloc.Cost,
+					Private: thatlbAlloc.Private,
+					Ip:      thatlbAlloc.Ip,
 					Hours:   thatlbAlloc.Hours,
 				}
 				mergedLbAllocs[lbKey] = thisLbAlloc
