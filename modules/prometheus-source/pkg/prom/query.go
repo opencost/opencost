@@ -463,8 +463,16 @@ func warningsFrom(result interface{}) v1.Warnings {
 
 	if resultMap, ok := result.(map[string]interface{}); ok {
 		if warningProp, ok := resultMap["warnings"]; ok {
-			if w, ok := warningProp.([]string); ok {
+			switch w := warningProp.(type) {
+			case []string:
 				warnings = w
+			case []interface{}:
+				warnings = make(v1.Warnings, 0, len(w))
+				for _, item := range w {
+					if s, ok := item.(string); ok {
+						warnings = append(warnings, s)
+					}
+				}
 			}
 		}
 	}

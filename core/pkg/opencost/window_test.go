@@ -1468,6 +1468,15 @@ func TestWindow_GetWindowsForQueryWindow(t *testing.T) {
 			},
 			expectedErr: false,
 		},
+		"range shorter than query window": {
+			start:      dayStart,
+			end:        dayStart.Add(6 * time.Hour),
+			windowSize: timeutil.Day,
+			expected: []Window{
+				NewClosedWindow(dayStart, dayStart.Add(6*time.Hour)),
+			},
+			expectedErr: false,
+		},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {

@@ -1081,15 +1081,15 @@ func GetWindowsForQueryWindow(start time.Time, end time.Time, queryWindow time.D
 	windows := []Window{}
 	s, e := start, start.Add(queryWindow)
 	for s.Before(end) {
+		if e.After(end) {
+			e = end
+		}
 		ws := s
 		we := e
 		windows = append(windows, NewWindow(&ws, &we))
 
 		s = s.Add(queryWindow)
 		e = e.Add(queryWindow)
-		if e.After(end) {
-			e = end
-		}
 	}
 
 	return windows, nil

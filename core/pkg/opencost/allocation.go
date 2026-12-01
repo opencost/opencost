@@ -333,7 +333,9 @@ func (pv PVAllocations) Add(that PVAllocations) PVAllocations {
 		for pvKey, thatPVAlloc := range that {
 			apvAlloc, ok := apv[pvKey]
 			if !ok {
-				apvAlloc = &PVAllocation{}
+				apvAlloc = &PVAllocation{
+					ProviderID: thatPVAlloc.ProviderID,
+				}
 			}
 			apvAlloc.Cost += thatPVAlloc.Cost
 			apvAlloc.ByteHours += thatPVAlloc.ByteHours
@@ -1476,6 +1478,8 @@ func (thisLbAllocs LbAllocations) Add(thatLbAllocs LbAllocations) LbAllocations 
 				thisLbAlloc = &LbAllocation{
 					Service: thatlbAlloc.Service,
 					Cost:    thatlbAlloc.Cost,
+					Private: thatlbAlloc.Private,
+					Ip:      thatlbAlloc.Ip,
 					Hours:   thatlbAlloc.Hours,
 				}
 				mergedLbAllocs[lbKey] = thisLbAlloc
@@ -1939,11 +1943,13 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 		}
 
 		// (5) generate key to use for aggregation-by-key and allocation name
-		key := alloc.generateKey(aggregateBy, options.LabelConfig)
+		if shouldAggregate {
+			key := alloc.generateKey(aggregateBy, options.LabelConfig)
 
-		alloc.Name = key
-		if options.MergeUnallocated && alloc.IsUnallocated() {
-			alloc.Name = UnallocatedSuffix
+			alloc.Name = key
+			if options.MergeUnallocated && alloc.IsUnallocated() {
+				alloc.Name = UnallocatedSuffix
+			}
 		}
 
 		// Inserting the allocation with the generated key for a name will
@@ -2039,6 +2045,8 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 				idleAlloc.RAMByteHours *= resourceCoeffs["ram"]
 				idleAlloc.GPUCost *= resourceCoeffs["gpu"]
 				idleAlloc.GPUHours *= resourceCoeffs["gpu"]
+			} else if !filter.Matches(idleAlloc) {
+				aggSet.Delete(idleKey)
 			}
 		}
 	}
@@ -2095,9 +2103,11 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 	// aggregate if an exact match is found.
 	for _, alloc := range externalSet.Allocations {
 		if filter.Matches(alloc) {
-			key := alloc.generateKey(aggregateBy, options.LabelConfig)
+			if shouldAggregate {
+				key := alloc.generateKey(aggregateBy, options.LabelConfig)
 
-			alloc.Name = key
+				alloc.Name = key
+			}
 			aggSet.Insert(alloc)
 		}
 	}
@@ -2262,8 +2272,12 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		}
 
 		// Determine the post-aggregation key under which the allocation will
-		// be shared.
-		name := alloc.generateKey(aggregateBy, options.LabelConfig)
+		// be shared. When aggregation is disabled (aggregateBy == nil),
+		// allocations retain their original names.
+		name := alloc.Name
+		if aggregateBy != nil {
+			name = alloc.generateKey(aggregateBy, options.LabelConfig)
+		}
 
 		// If the current allocation will be filtered out in step 3, contribute
 		// its share of the shared coefficient to a "__filtered__" bin, which

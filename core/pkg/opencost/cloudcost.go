@@ -221,7 +221,7 @@ func (ccs *CloudCostSet) Accumulate(that *CloudCostSet) (*CloudCostSet, error) {
 	}
 	acc := ccs.Clone()
 	err := acc.accumulateInto(that)
-	if err == nil {
+	if err != nil {
 		return nil, err
 	}
 	return acc, nil
@@ -241,7 +241,7 @@ func (ccs *CloudCostSet) accumulateInto(that *CloudCostSet) error {
 		ccs.Integration = ""
 	}
 
-	ccs.Window.Expand(that.Window)
+	ccs.Window = ccs.Window.Expand(that.Window)
 
 	for _, cc := range that.CloudCosts {
 		err := ccs.Insert(cc)

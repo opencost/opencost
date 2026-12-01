@@ -1,6 +1,7 @@
 package aggregator
 
 import (
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -141,5 +142,22 @@ func TestRateAggregator_Value(t *testing.T) {
 				t.Errorf("got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRateAggregator_FlatIntervals(t *testing.T) {
+	t0 := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	agg := rateAggregator{}
+	agg.Update(0, t0, nil)
+	agg.Update(60, t0.Add(time.Minute), nil)
+	for m := 2; m <= 10; m++ {
+		agg.Update(60, t0.Add(time.Duration(m)*time.Minute), nil)
+	}
+	got := agg.Value()
+	if len(got) != 1 {
+		t.Fatalf("expected 1 metric value, got %d", len(got))
+	}
+	if math.Abs(got[0].Value-0.1) > 1e-9 {
+		t.Fatalf("got = %.6f, want 0.1", got[0].Value)
 	}
 }
