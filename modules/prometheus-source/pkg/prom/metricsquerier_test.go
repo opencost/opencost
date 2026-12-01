@@ -7,9 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/util"
 	"github.com/rs/zerolog"
 	zerologger "github.com/rs/zerolog/log"
 )
@@ -218,9 +220,35 @@ func TestQueryGPUsRequestedMatchesAccelerators(t *testing.T) {
 	end := time.Now().UTC().Truncate(time.Hour)
 	querier.QueryGPUsRequested(end.Add(-time.Hour), end)
 
-	for _, want := range []string{"nvidia_com_gpu", "amd_com_gpu", "amd[.]com/gpu", "google_com_tpu", "gpu_intel_com_xe", "aws_amazon_com_neuron"} {
+	for _, want := range []string{"nvidia_com_gpu", "amd_com_gpu", "amd[.]com/gpu", "google_com_tpu", "gpu_intel_com_i915", "gpu_intel_com_xe", "aws_amazon_com_neuron"} {
 		if !bytes.Contains([]byte(logWriter.Log), []byte(want)) {
 			t.Errorf("GPU requests query does not match %q: %s", want, logWriter.Log)
+		}
+	}
+	if bytes.Contains([]byte(logWriter.Log), []byte("neuroncore")) {
+		t.Errorf("GPU requests query matches AWS Neuron cores: %s", logWriter.Log)
+	}
+}
+
+// TestGPUsRequestedQuerySumsResources checks the shape of the GPU requests
+// query: each resource is averaged on its own (merging its raw and sanitized
+// label forms) and the per-resource results are summed, so a container using
+// two accelerator resources is charged for both.
+func TestGPUsRequestedQuerySumsResources(t *testing.T) {
+	query := gpusRequestedQuery(`cluster_id="c1"`, "1h", "cluster_id")
+
+	if !strings.HasPrefix(query, "sum(") || !strings.HasSuffix(query, ") by (container, pod, namespace, node, uid, cluster_id)") {
+		t.Errorf("query is not a sum by container: %s", query)
+	}
+
+	names := append([]string{"nvidia.com/gpu"}, util.AcceleratorResourceNames...)
+	if got, want := strings.Count(query, " or "), len(names)-1; got != want {
+		t.Errorf("query has %d \"or\" operators, want %d: %s", got, want, query)
+	}
+	for _, name := range names {
+		term := fmt.Sprintf(`label_replace(avg(avg_over_time(kube_pod_container_resource_requests{resource=~"%s", container!="",container!="POD", node!="", cluster_id="c1"}[1h])) by (container, pod, namespace, node, uid, cluster_id), "gpu_resource", "%s", "", "")`, util.ResourceNameRegex(name), name)
+		if !strings.Contains(query, term) {
+			t.Errorf("query has no term for %q: %s", name, query)
 		}
 	}
 }

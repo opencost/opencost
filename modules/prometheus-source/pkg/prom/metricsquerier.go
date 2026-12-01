@@ -2,6 +2,7 @@ package prom
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -1164,8 +1165,6 @@ func (pds *PrometheusMetricsQuerier) QueryCPUUsageMax(start, end time.Time) *sou
 
 func (pds *PrometheusMetricsQuerier) QueryGPUsRequested(start, end time.Time) *source.Future[source.GPUsRequestedResult] {
 	const queryName = "QueryGPUsRequested"
-	// NVIDIA GPUs plus other vendors' accelerators (AMD, Intel, Google Cloud TPU, AWS Neuron)
-	const queryFmtGPUsRequested = `avg(avg_over_time(kube_pod_container_resource_requests{resource=~"nvidia_com_gpu|nvidia[.]com/gpu|%s", container!="",container!="POD", node!="", %s}[%s])) by (container, pod, namespace, node, uid, %s)`
 
 	cfg := pds.promConfig
 
@@ -1174,11 +1173,33 @@ func (pds *PrometheusMetricsQuerier) QueryGPUsRequested(start, end time.Time) *s
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryGPUsRequested := fmt.Sprintf(queryFmtGPUsRequested, util.AcceleratorResourceRegex(), cfg.ClusterFilter, durStr, cfg.ClusterLabel)
+	queryGPUsRequested := gpusRequestedQuery(cfg.ClusterFilter, durStr, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryGPUsRequested)
 
 	ctx := pds.promContexts.NewNamedContext(AllocationContextName)
 	return source.NewFuture(source.DecodeGPUsRequestedResult, ctx.QueryAtTime(queryGPUsRequested, end))
+}
+
+// gpusRequestedQuery builds the GPU requests query for NVIDIA GPUs and other
+// vendors' accelerators (AMD, Intel, Google Cloud TPU, AWS Neuron).
+//
+// Each resource is averaged on its own, which merges the Kubernetes and
+// sanitized label forms of one resource ("amd.com/gpu" and "amd_com_gpu") and
+// any duplicate series, as the NVIDIA-only query did. The per-resource results
+// are then tagged with a distinct "gpu_resource" label so that "or" keeps all
+// of them, and summed, because different resource names are different devices:
+// a container requesting 1 "gpu.intel.com/i915" and 2 "gpu.intel.com/xe"
+// requests 3 GPUs, not 1.5.
+func gpusRequestedQuery(clusterFilter, durStr, clusterLabel string) string {
+	const queryFmtGPUsRequestedForResource = `label_replace(avg(avg_over_time(kube_pod_container_resource_requests{resource=~"%s", container!="",container!="POD", node!="", %s}[%s])) by (container, pod, namespace, node, uid, %s), "gpu_resource", "%s", "", "")`
+
+	names := append([]string{"nvidia.com/gpu"}, util.AcceleratorResourceNames...)
+	terms := make([]string, 0, len(names))
+	for _, name := range names {
+		terms = append(terms, fmt.Sprintf(queryFmtGPUsRequestedForResource, util.ResourceNameRegex(name), clusterFilter, durStr, clusterLabel, name))
+	}
+
+	return fmt.Sprintf(`sum(%s) by (container, pod, namespace, node, uid, %s)`, strings.Join(terms, " or "), clusterLabel)
 }
 
 func (pds *PrometheusMetricsQuerier) QueryGPUsUsageAvg(start, end time.Time) *source.Future[source.GPUsUsageAvgResult] {
