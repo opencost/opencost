@@ -740,38 +740,60 @@ func TestCustomProviderGPUNodeUsesDefaultHourlyPricing(t *testing.T) {
 	cfg, err := customProvider.GetConfig()
 	require.NoError(t, err)
 
-	costModel := &CostModel{
-		Provider: customProvider,
-		Cache: &clustercache.MockClusterCache{
-			Nodes: []*clustercache.Node{
-				{
-					Name: "on-prem-gpu-node",
-					Labels: map[string]string{
-						"kubernetes.io/arch": "amd64",
-					},
-					Status: v1.NodeStatus{
-						Capacity: v1.ResourceList{
-							v1.ResourceCPU:    resource.MustParse("16"),
-							v1.ResourceMemory: resource.MustParse("128Gi"),
-							"nvidia.com/gpu":  resource.MustParse("2"),
+	tests := []struct {
+		name     string
+		gpus     v1.ResourceList
+		expected string
+	}{
+		{name: "NVIDIA", gpus: v1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")}, expected: "2.000000"},
+		{name: "AMD", gpus: v1.ResourceList{"amd.com/gpu": resource.MustParse("2")}, expected: "2.000000"},
+		{name: "Intel, both drivers", gpus: v1.ResourceList{
+			"gpu.intel.com/i915": resource.MustParse("1"),
+			"gpu.intel.com/xe":   resource.MustParse("2"),
+		}, expected: "3.000000"},
+		{name: "Google Cloud TPU", gpus: v1.ResourceList{"google.com/tpu": resource.MustParse("4")}, expected: "4.000000"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			capacity := v1.ResourceList{
+				v1.ResourceCPU:    resource.MustParse("16"),
+				v1.ResourceMemory: resource.MustParse("128Gi"),
+			}
+			for name, q := range tt.gpus {
+				capacity[name] = q
+			}
+
+			costModel := &CostModel{
+				Provider: customProvider,
+				Cache: &clustercache.MockClusterCache{
+					Nodes: []*clustercache.Node{
+						{
+							Name: "on-prem-gpu-node",
+							Labels: map[string]string{
+								"kubernetes.io/arch": "amd64",
+							},
+							Status: v1.NodeStatus{Capacity: capacity},
 						},
 					},
 				},
-			},
-		},
+			}
+
+			nodeCost, err := costModel.GetNodeCost()
+			require.NoError(t, err)
+
+			node, ok := nodeCost["on-prem-gpu-node"]
+			require.True(t, ok)
+
+			// The configured hourly prices are used as they are, not
+			// redistributed by the "GPU without cost" path.
+			assert.Equal(t, cfg.CPU, node.VCPUCost)
+			assert.Equal(t, cfg.RAM, node.RAMCost)
+			assert.Equal(t, cfg.GPU, node.GPUCost)
+			assert.Equal(t, tt.expected, node.GPU)
+			assert.Empty(t, node.ProviderID)
+		})
 	}
-
-	nodeCost, err := costModel.GetNodeCost()
-	require.NoError(t, err)
-
-	node, ok := nodeCost["on-prem-gpu-node"]
-	require.True(t, ok)
-
-	assert.Equal(t, cfg.CPU, node.VCPUCost)
-	assert.Equal(t, cfg.RAM, node.RAMCost)
-	assert.Equal(t, cfg.GPU, node.GPUCost)
-	assert.Equal(t, "2.000000", node.GPU)
-	assert.Empty(t, node.ProviderID)
 }
 
 // TestAcceleratorNodeWithoutProviderGPUPriceSplitsNodeCost pins how the price of

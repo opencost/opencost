@@ -131,6 +131,49 @@ func TestCustomProviderGetKeyDetectsGPUCapacity(t *testing.T) {
 			wantGPUCount: 4,
 		},
 		{
+			name: "AMD GPU capacity",
+			capacity: v1.ResourceList{
+				"amd.com/gpu": resource.MustParse("8"),
+			},
+			wantGPUType:  "amd.com/gpu",
+			wantGPUCount: 8,
+		},
+		{
+			name: "Google Cloud TPU capacity",
+			capacity: v1.ResourceList{
+				"google.com/tpu": resource.MustParse("4"),
+			},
+			wantGPUType:  "google.com/tpu",
+			wantGPUCount: 4,
+		},
+		{
+			name: "Intel GPUs on both drivers are summed",
+			capacity: v1.ResourceList{
+				"gpu.intel.com/i915": resource.MustParse("1"),
+				"gpu.intel.com/xe":   resource.MustParse("2"),
+			},
+			wantGPUType:  "gpu.intel.com/i915",
+			wantGPUCount: 3,
+		},
+		{
+			name: "NVIDIA takes precedence over other vendors",
+			capacity: v1.ResourceList{
+				"nvidia.com/gpu": resource.MustParse("2"),
+				"amd.com/gpu":    resource.MustParse("8"),
+			},
+			wantGPUType:  "nvidia.com/gpu",
+			wantGPUCount: 2,
+		},
+		{
+			name: "AWS Neuron is not counted yet",
+			capacity: v1.ResourceList{
+				"aws.amazon.com/neuron":     resource.MustParse("1"),
+				"aws.amazon.com/neuroncore": resource.MustParse("2"),
+			},
+			wantGPUType:  "",
+			wantGPUCount: 0,
+		},
+		{
 			name:         "no GPU capacity",
 			capacity:     v1.ResourceList{},
 			wantGPUType:  "",

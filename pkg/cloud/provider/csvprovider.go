@@ -392,8 +392,11 @@ func (c *CSVProvider) GetKey(l map[string]string, n *clustercache.Node) models.K
 	id := NodeValueFromMapField(c.NodeMapField, n, c.UsesRegion)
 	var gpuCount int64
 	gpuCount = 0
-	if gpuc, ok := n.Status.Capacity["nvidia.com/gpu"]; ok { // TODO: support non-nvidia GPUs
+	if gpuc, ok := n.Status.Capacity["nvidia.com/gpu"]; ok {
 		gpuCount = gpuc.Value()
+	} else if count, ok := util.AcceleratorCapacity(n.Status.Capacity); ok {
+		// Other vendors' accelerators (AMD, Intel, Google Cloud TPU)
+		gpuCount = int64(count)
 	}
 	return &csvKey{
 		ProviderID: strings.ToLower(id),
