@@ -2,24 +2,30 @@ version: 2
 updates:
   # Dependencies listed in go.mod
   - package-ecosystem: "gomod"
-    directory: "/" # Location of package manifests
+    directories:
+      - "/"
+      - "/core"
+      - "/modules/collector-source"
+      - "/modules/prometheus-source"
     schedule:
       interval: "weekly"
-  - package-ecosystem: "gomod"
-    directory: "/core" # Location of package manifests
-    schedule:
-      interval: "weekly"
-  - package-ecosystem: "gomod"
-    directory: "/modules/collector-source" # Location of package manifests
-    schedule:
-      interval: "weekly"
-  - package-ecosystem: "gomod"
-    directory: "/modules/prometheus-source" # Location of package manifests
-    schedule:
-      interval: "weekly"
+    # A dependency goes in the first group it matches. Majors match no group, so each gets its own PR.
+    # Patch and minor groups are auto-merged by .github/workflows/dependabot-auto-merge.yml.
+    groups:
+      k8s:
+        patterns: ["k8s.io/*"]
+      go-patch:
+        update-types: ["patch"]
+      go-minor:
+        update-types: ["minor"]
 
   # Dependencies listed in .github/workflows/*.yml
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      actions-patch:
+        update-types: ["patch"]
+      actions-minor:
+        update-types: ["minor"]
