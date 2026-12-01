@@ -2235,6 +2235,20 @@ func DecodeInferenceCacheConfigResult(result *QueryResult) *InferenceCacheConfig
 	}
 }
 
+func DecodeInferencePodModelResult(result *QueryResult) *InferencePodModelResult {
+	namespace, _ := result.GetString("namespace")
+	pod, _ := result.GetString("pod")
+	model, _ := result.GetString("model")
+	servedModel, _ := result.GetString("served_model")
+
+	return &InferencePodModelResult{
+		Namespace:   namespace,
+		Pod:         pod,
+		Model:       model,
+		ServedModel: servedModel,
+	}
+}
+
 func DecodeAll[T any](results []*QueryResult, decode ResultDecoder[T]) []*T {
 	decoded := make([]*T, 0, len(results))
 	for _, result := range results {

@@ -1,0 +1,440 @@
+package inferencecost
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/opencost/opencost/core/pkg/opencost"
+	"github.com/opencost/opencost/core/pkg/source"
+	"github.com/opencost/opencost/pkg/env"
+)
+
+// sanitizedModelLabel is the form of the default model label ("llm-d.ai/model")
+// under which AggregateBy looks a pod label up.
+const sanitizedModelLabel = "llm_d_ai_model"
+
+// testPod describes one pod-level allocation for the model source tests.
+type testPod struct {
+	namespace string
+	pod       string
+	gpuCost   float64
+	labels    map[string]string
+}
+
+// newPodAllocationSet builds a fresh AllocationSet with one allocation per pod.
+// AggregateBy mutates the set it is called on, so every ComputeAllocation call
+// needs its own.
+func newPodAllocationSet(pods []testPod) *opencost.AllocationSet {
+	end := time.Now().UTC().Truncate(time.Minute)
+	start := end.Add(-5 * time.Minute)
+	as := opencost.NewAllocationSet(start, end)
+	for _, p := range pods {
+		var labels opencost.AllocationLabels
+		if p.labels != nil {
+			labels = opencost.AllocationLabels{}
+			for k, v := range p.labels {
+				labels[k] = v
+			}
+		}
+		as.Set(&opencost.Allocation{
+			Name:    fmt.Sprintf("cluster-one/node-1/%s/%s/server", p.namespace, p.pod),
+			Start:   start,
+			End:     end,
+			GPUCost: p.gpuCost,
+			Properties: &opencost.AllocationProperties{
+				Cluster:   "cluster-one",
+				Node:      "node-1",
+				Namespace: p.namespace,
+				Pod:       p.pod,
+				Container: "server",
+				Labels:    labels,
+			},
+		})
+	}
+	return as
+}
+
+// freshSetQuerier returns a newly built AllocationSet on every call.
+type freshSetQuerier struct {
+	pods []testPod
+}
+
+func (q *freshSetQuerier) ComputeAllocation(start, end time.Time) (*opencost.AllocationSet, error) {
+	return newPodAllocationSet(q.pods), nil
+}
+
+// failingPodModelsQuerier fails the aibom_pod_info query the way a data source
+// that cannot serve the series does.
+type failingPodModelsQuerier struct {
+	*source.MockMetricsQuerier
+}
+
+func (q *failingPodModelsQuerier) QueryInferencePodModels(start, end time.Time) *source.Future[source.InferencePodModelResult] {
+	ch := make(source.QueryResultsChan, 1)
+	ch <- &source.QueryResults{
+		Query: source.QueryInferencePodModels,
+		Error: fmt.Errorf("inference metrics not supported by collector source"),
+	}
+	return source.NewFuture(source.DecodeInferencePodModelResult, ch)
+}
+
+func podModelsQuerier(series []*source.InferencePodModelResult) *source.MockMetricsQuerier {
+	mock := source.NewMockMetricsQuerier()
+	if series != nil {
+		mock.SetOverride(source.QueryInferencePodModels, series)
+	}
+	return mock
+}
+
+// allocationCostsByKey runs queryAllocationCosts and returns the allocation
+// cost per model:namespace key.
+func allocationCostsByKey(t *testing.T, cfg *Config, pods []testPod, metricsQuerier source.MetricsQuerier) map[string]float64 {
+	t.Helper()
+
+	c, err := NewCollector(cfg, &freshSetQuerier{pods: pods}, metricsQuerier)
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	end := time.Now()
+	results, err := c.queryAllocationCosts(context.Background(), end.Add(-5*time.Minute), end)
+	if err != nil {
+		t.Fatalf("queryAllocationCosts: %v", err)
+	}
+
+	costs := make(map[string]float64, len(results))
+	for key, result := range results {
+		costs[key] = result.allocationTotalCost
+	}
+	return costs
+}
+
+func assertCosts(t *testing.T, got, want map[string]float64) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("got %d model keys %v, want %d %v", len(got), got, len(want), want)
+	}
+	for key, wantCost := range want {
+		gotCost, ok := got[key]
+		if !ok {
+			t.Errorf("missing model key %q in %v", key, got)
+			continue
+		}
+		if math.Abs(gotCost-wantCost) > 1e-9 {
+			t.Errorf("cost for %q = %v, want %v", key, gotCost, wantCost)
+		}
+	}
+}
+
+func TestParseModelSource(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "", want: ModelSourceLabel},
+		{raw: "label", want: ModelSourceLabel},
+		{raw: "k8s-aibom", want: ModelSourceK8sAIBOM},
+		{raw: " K8s-AIBOM ", want: ModelSourceK8sAIBOM},
+		{raw: "LABEL", want: ModelSourceLabel},
+		// Unknown values fall back to the label source (with a warning).
+		{raw: "aibom", want: ModelSourceLabel},
+		{raw: "prometheus", want: ModelSourceLabel},
+	}
+	for _, tc := range tests {
+		t.Run(tc.raw, func(t *testing.T) {
+			if got := parseModelSource(tc.raw); got != tc.want {
+				t.Errorf("parseModelSource(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDefaultConfig_ModelSource(t *testing.T) {
+	t.Run("unset defaults to label", func(t *testing.T) {
+		if got := DefaultConfig().ModelSource; got != ModelSourceLabel {
+			t.Errorf("ModelSource = %q, want %q", got, ModelSourceLabel)
+		}
+	})
+	t.Run("k8s-aibom", func(t *testing.T) {
+		t.Setenv(env.InferenceModelSourceEnvVar, "k8s-aibom")
+		if got := DefaultConfig().ModelSource; got != ModelSourceK8sAIBOM {
+			t.Errorf("ModelSource = %q, want %q", got, ModelSourceK8sAIBOM)
+		}
+	})
+	t.Run("invalid value falls back to label", func(t *testing.T) {
+		t.Setenv(env.InferenceModelSourceEnvVar, "not-a-source")
+		if got := DefaultConfig().ModelSource; got != ModelSourceLabel {
+			t.Errorf("ModelSource = %q, want %q", got, ModelSourceLabel)
+		}
+	})
+}
+
+func TestCollector_QueryPodModels(t *testing.T) {
+	end := time.Now()
+	start := end.Add(-5 * time.Minute)
+
+	series := []*source.InferencePodModelResult{
+		// served_model set: it is what vLLM reports as model_name.
+		{Namespace: "llm", Pod: "aliased-0", Model: "meta-llama/Llama-3.1-8B-Instruct", ServedModel: "llama-3"},
+		// served_model empty: the declared identity is the model name.
+		{Namespace: "llm", Pod: "plain-0", Model: "google/gemma-3-4b-it"},
+		// Same pod name in another namespace is a different pod.
+		{Namespace: "other", Pod: "plain-0", Model: "mistral-7b"},
+		// A repeated series with the same model name is not a conflict.
+		{Namespace: "llm", Pod: "repeat-0", Model: "org/a", ServedModel: "a"},
+		{Namespace: "llm", Pod: "repeat-0", Model: "mirror/a", ServedModel: "a"},
+		// A pod that serves two models is left to the label.
+		{Namespace: "llm", Pod: "multi-0", Model: "model-a"},
+		{Namespace: "llm", Pod: "multi-0", Model: "model-b"},
+		{Namespace: "llm", Pod: "multi-0", Model: "model-a"},
+		// A workload with no attributed model has an empty identity.
+		{Namespace: "llm", Pod: "unknown-0"},
+		// Incomplete series are ignored.
+		{Namespace: "", Pod: "no-namespace", Model: "model-a"},
+		{Namespace: "llm", Pod: "", Model: "model-a"},
+	}
+
+	t.Run("label source does not use the series", func(t *testing.T) {
+		cfg := baseConfig()
+		c := &Collector{config: cfg, metricsQuerier: podModelsQuerier(series)}
+		if got := c.queryPodModels(start, end); got != nil {
+			t.Errorf("expected nil pod models for the label source, got %v", got)
+		}
+	})
+
+	t.Run("k8s-aibom source builds the pod to model map", func(t *testing.T) {
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		c := &Collector{config: cfg, metricsQuerier: podModelsQuerier(series)}
+
+		got := c.queryPodModels(start, end)
+		want := map[string]string{
+			"llm/aliased-0": "llama-3",
+			"llm/plain-0":   "google/gemma-3-4b-it",
+			"other/plain-0": "mistral-7b",
+			"llm/repeat-0":  "a",
+		}
+		if len(got) != len(want) {
+			t.Fatalf("pod models = %v, want %v", got, want)
+		}
+		for key, wantModel := range want {
+			if got[key] != wantModel {
+				t.Errorf("pod models[%q] = %q, want %q", key, got[key], wantModel)
+			}
+		}
+	})
+
+	t.Run("series absent yields no pod models", func(t *testing.T) {
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		c := &Collector{config: cfg, metricsQuerier: podModelsQuerier(nil)}
+		if got := c.queryPodModels(start, end); len(got) != 0 {
+			t.Errorf("expected no pod models, got %v", got)
+		}
+	})
+
+	t.Run("query failure yields no pod models", func(t *testing.T) {
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		c := &Collector{config: cfg, metricsQuerier: &failingPodModelsQuerier{source.NewMockMetricsQuerier()}}
+		if got := c.queryPodModels(start, end); got != nil {
+			t.Errorf("expected nil pod models on query failure, got %v", got)
+		}
+	})
+}
+
+func TestApplyPodModels_DoesNotModifySharedLabels(t *testing.T) {
+	original := opencost.AllocationLabels{sanitizedModelLabel: "from-label", "app": "vllm"}
+	as := newPodAllocationSet(nil)
+	alloc := &opencost.Allocation{
+		Name: "cluster-one/node-1/llm/pod-0/server",
+		Properties: &opencost.AllocationProperties{
+			Namespace: "llm",
+			Pod:       "pod-0",
+			Labels:    original,
+		},
+	}
+	as.Set(alloc)
+
+	applyPodModels(as, map[string]string{"llm/pod-0": "org/from-series"}, "llm-d.ai/model")
+
+	if got := alloc.Properties.Labels[sanitizedModelLabel]; got != "org/from-series" {
+		t.Errorf("model label on the allocation = %q, want %q", got, "org/from-series")
+	}
+	if got := alloc.Properties.Labels["app"]; got != "vllm" {
+		t.Errorf("other labels must be kept, app = %q", got)
+	}
+	if got := original[sanitizedModelLabel]; got != "from-label" {
+		t.Errorf("the original label map was modified: model label = %q", got)
+	}
+}
+
+// TestCollector_QueryAllocationCosts_ModelSource runs the real AggregateBy
+// grouping for both model sources.
+func TestCollector_QueryAllocationCosts_ModelSource(t *testing.T) {
+	labelled := func(model string) map[string]string {
+		return map[string]string{sanitizedModelLabel: model}
+	}
+
+	// Two labelled pods, as an existing label-based deployment has them.
+	labelledPods := []testPod{
+		{namespace: "llm", pod: "llama-0", gpuCost: 4, labels: labelled("llama-3")},
+		{namespace: "llm", pod: "gemma-0", gpuCost: 2, labels: labelled("gemma-3")},
+	}
+	labelledWant := map[string]float64{"llama-3:llm": 4, "gemma-3:llm": 2}
+
+	t.Run("label source ignores the series", func(t *testing.T) {
+		cfg := baseConfig()
+		got := allocationCostsByKey(t, cfg, labelledPods, podModelsQuerier([]*source.InferencePodModelResult{
+			{Namespace: "llm", Pod: "llama-0", Model: "org/something-else"},
+		}))
+		assertCosts(t, got, labelledWant)
+	})
+
+	t.Run("k8s-aibom source without the series equals the label source", func(t *testing.T) {
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		got := allocationCostsByKey(t, cfg, labelledPods, podModelsQuerier(nil))
+		assertCosts(t, got, labelledWant)
+	})
+
+	t.Run("k8s-aibom source with a failing query equals the label source", func(t *testing.T) {
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		got := allocationCostsByKey(t, cfg, labelledPods, &failingPodModelsQuerier{source.NewMockMetricsQuerier()})
+		assertCosts(t, got, labelledWant)
+	})
+
+	t.Run("k8s-aibom source names unlabelled pods from the series", func(t *testing.T) {
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		pods := []testPod{
+			// No model label at all; other labels are present.
+			{namespace: "llm", pod: "aliased-0", gpuCost: 4, labels: map[string]string{"app": "vllm"}},
+			{namespace: "llm", pod: "aliased-1", gpuCost: 4, labels: map[string]string{"app": "vllm"}},
+			// No labels; the model name contains a slash.
+			{namespace: "llm", pod: "plain-0", gpuCost: 2},
+		}
+		series := []*source.InferencePodModelResult{
+			{Namespace: "llm", Pod: "aliased-0", Model: "meta-llama/Llama-3.1-8B-Instruct", ServedModel: "llama-3"},
+			{Namespace: "llm", Pod: "aliased-1", Model: "meta-llama/Llama-3.1-8B-Instruct", ServedModel: "llama-3"},
+			{Namespace: "llm", Pod: "plain-0", Model: "google/gemma-3-4b-it"},
+		}
+		got := allocationCostsByKey(t, cfg, pods, podModelsQuerier(series))
+		assertCosts(t, got, map[string]float64{
+			"llama-3:llm":              8,
+			"google/gemma-3-4b-it:llm": 2,
+		})
+	})
+
+	t.Run("mixed cluster: series where present, label elsewhere", func(t *testing.T) {
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		pods := []testPod{
+			// Series only.
+			{namespace: "llm", pod: "plain-0", gpuCost: 2},
+			// Label only.
+			{namespace: "llm", pod: "llama-0", gpuCost: 4, labels: labelled("llama-3")},
+			// Both: the series wins.
+			{namespace: "llm", pod: "both-0", gpuCost: 1, labels: labelled("short-alias")},
+			// Two models in the series: falls back to the label.
+			{namespace: "llm", pod: "multi-0", gpuCost: 3, labels: labelled("llama-3")},
+			// Neither: not attributed to any model, as with the label source.
+			{namespace: "llm", pod: "unrelated-0", gpuCost: 10},
+		}
+		series := []*source.InferencePodModelResult{
+			{Namespace: "llm", Pod: "plain-0", Model: "google/gemma-3-4b-it"},
+			{Namespace: "llm", Pod: "both-0", Model: "org/full-name"},
+			{Namespace: "llm", Pod: "multi-0", Model: "model-a"},
+			{Namespace: "llm", Pod: "multi-0", Model: "model-b"},
+		}
+		got := allocationCostsByKey(t, cfg, pods, podModelsQuerier(series))
+		assertCosts(t, got, map[string]float64{
+			"google/gemma-3-4b-it:llm": 2,
+			"llama-3:llm":              7,
+			"org/full-name:llm":        1,
+		})
+	})
+
+	t.Run("shared infra pods stay shared", func(t *testing.T) {
+		pods := []testPod{
+			{namespace: "llm", pod: "llama-0", gpuCost: 3, labels: labelled("llama-3")},
+			{namespace: "llm", pod: "gemma-0", gpuCost: 1, labels: labelled("gemma-3")},
+			{namespace: "llm", pod: "epp-0", gpuCost: 4, labels: map[string]string{"llm_d_ai_inference_shared": "true"}},
+		}
+
+		labelCfg := baseConfig()
+		want := allocationCostsByKey(t, labelCfg, pods, podModelsQuerier(nil))
+		if len(want) != 2 {
+			t.Fatalf("expected the shared pod to be distributed over 2 models, got %v", want)
+		}
+
+		// Even a series naming the shared pod does not turn it into a model.
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		got := allocationCostsByKey(t, cfg, pods, podModelsQuerier([]*source.InferencePodModelResult{
+			{Namespace: "llm", Pod: "llama-0", Model: "llama-3"},
+			{Namespace: "llm", Pod: "epp-0", Model: "not-a-model"},
+		}))
+		assertCosts(t, got, want)
+	})
+}
+
+// TestCollector_CollectMetrics_K8sAIBOMSource checks that allocation cost
+// named from the series joins the vLLM token metrics on model_name.
+func TestCollector_CollectMetrics_K8sAIBOMSource(t *testing.T) {
+	cfg := baseConfig()
+	cfg.ModelSource = ModelSourceK8sAIBOM
+
+	pods := []testPod{
+		{namespace: "llm", pod: "plain-0", gpuCost: 2},
+		{namespace: "llm", pod: "llama-0", gpuCost: 4, labels: map[string]string{sanitizedModelLabel: "llama-3"}},
+	}
+	metricsQuerier := newMockMetricsQuerierWithInferenceMetrics(
+		map[string]float64{"google/gemma-3-4b-it:llm": 1000, "llama-3:llm": 500},
+		map[string]float64{"google/gemma-3-4b-it:llm": 200, "llama-3:llm": 100},
+		nil, nil, nil, nil,
+	)
+	metricsQuerier.SetOverride(source.QueryInferencePodModels, []*source.InferencePodModelResult{
+		{Namespace: "llm", Pod: "plain-0", Model: "google/gemma-3-4b-it"},
+	})
+
+	c, err := NewCollector(cfg, &freshSetQuerier{pods: pods}, metricsQuerier)
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	end := time.Now()
+	results, err := c.CollectMetrics(context.Background(), end.Add(-5*time.Minute), end)
+	if err != nil {
+		t.Fatalf("CollectMetrics: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 models, got %d", len(results))
+	}
+
+	want := map[string]struct {
+		cost   float64
+		tokens float64
+	}{
+		"google/gemma-3-4b-it": {cost: 2, tokens: 1200},
+		"llama-3":              {cost: 4, tokens: 600},
+	}
+	for _, ic := range results {
+		w, ok := want[ic.Properties.ModelName]
+		if !ok {
+			t.Errorf("unexpected model %q", ic.Properties.ModelName)
+			continue
+		}
+		if ic.Properties.Namespace != "llm" {
+			t.Errorf("%s: namespace = %q, want llm", ic.Properties.ModelName, ic.Properties.Namespace)
+		}
+		if math.Abs(ic.AllocationTotalCost-w.cost) > 1e-9 {
+			t.Errorf("%s: AllocationTotalCost = %v, want %v", ic.Properties.ModelName, ic.AllocationTotalCost, w.cost)
+		}
+		if ic.TotalTokens != w.tokens {
+			t.Errorf("%s: TotalTokens = %v, want %v", ic.Properties.ModelName, ic.TotalTokens, w.tokens)
+		}
+	}
+}

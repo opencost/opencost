@@ -146,3 +146,37 @@ func TestQueryInferenceProcessingTime_GroupsByModelAndNamespace(t *testing.T) {
 		}
 	}
 }
+
+// TestQueryInferencePodModels_Query pins the series and the labels the pod to
+// model query reads. The collector keys pods on namespace and pod and takes the
+// model name from served_model or model, so dropping any of the four would
+// silently break the k8s-aibom model source.
+func TestQueryInferencePodModels_Query(t *testing.T) {
+	end := time.Now()
+	start := end.Add(-time.Hour)
+
+	querier, client := newRecordingQuerier()
+
+	results, err := querier.QueryInferencePodModels(start, end).Await()
+	if err != nil {
+		t.Fatalf("query returned error: %v", err)
+	}
+	// The recording client returns an empty vector, as Prometheus does when
+	// the series does not exist.
+	if len(results) != 0 {
+		t.Errorf("expected no results for an absent series, got %d", len(results))
+	}
+
+	queries := client.recorded()
+	if len(queries) != 1 {
+		t.Fatalf("expected 1 query, got %d: %v", len(queries), queries)
+	}
+	for _, want := range []string{
+		`aibom_pod_info{category="inference"}[60m]`,
+		"by (namespace, pod, model, served_model)",
+	} {
+		if !strings.Contains(queries[0], want) {
+			t.Errorf("query does not contain %q: %s", want, queries[0])
+		}
+	}
+}

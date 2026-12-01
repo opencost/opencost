@@ -131,14 +131,18 @@ type allocationResult struct {
 // This approach was chosen rather than doing a single call and deducting idle and optionally shared, so that
 // core logic is not duplicated.  A performance penalty is paid though.
 func (c *Collector) queryAllocationCosts(ctx context.Context, start, end time.Time) (map[string]*allocationResult, error) {
+	// Pod → model identity from the configured model source. Nil when the source
+	// is the pod label, in which case grouping is by label alone.
+	podModels := c.queryPodModels(start, end)
+
 	// Query 1: Allocation costs with idle sharing (reconciles to bill)
-	allocationCosts, err := c.queryAllocationCostsWithIdle(ctx, start, end)
+	allocationCosts, err := c.queryAllocationCostsWithIdle(ctx, start, end, podModels)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query allocation costs with idle: %w", err)
 	}
 
 	// Query 2: Usage costs without idle sharing (active compute only)
-	usageCosts, err := c.queryAllocationCostsWithoutIdle(ctx, start, end)
+	usageCosts, err := c.queryAllocationCostsWithoutIdle(ctx, start, end, podModels)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query usage costs without idle: %w", err)
 	}
@@ -179,7 +183,7 @@ func (c *Collector) queryAllocationCosts(ctx context.Context, start, end time.Ti
 }
 
 // queryAllocationCostsWithIdle queries allocations with idle sharing enabled.
-func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end time.Time) (map[string]*allocationResult, error) {
+func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end time.Time, podModels map[string]string) (map[string]*allocationResult, error) {
 	as, err := c.allocationQuerier.ComputeAllocation(start, end)
 	if err != nil {
 		return nil, err
@@ -200,6 +204,8 @@ func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end
 		SharedLabels: map[string][]string{c.config.SharedInfraLabel: {c.config.SharedInfraLabelValue}},
 	}
 
+	applyPodModels(as, podModels, c.config.ModelLabel)
+
 	aggregateBy := []string{"label:" + c.config.ModelLabel}
 	if err := as.AggregateBy(aggregateBy, opts); err != nil {
 		return nil, fmt.Errorf("AggregateBy label:%s: %w", c.config.ModelLabel, err)
@@ -210,7 +216,7 @@ func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end
 
 // queryAllocationCostsWithoutIdle queries allocations without idle or shared
 // infrastructure cost sharing. Usage costs reflect active compute only.
-func (c *Collector) queryAllocationCostsWithoutIdle(ctx context.Context, start, end time.Time) (map[string]*allocationResult, error) {
+func (c *Collector) queryAllocationCostsWithoutIdle(ctx context.Context, start, end time.Time, podModels map[string]string) (map[string]*allocationResult, error) {
 	as, err := c.allocationQuerier.ComputeAllocation(start, end)
 	if err != nil {
 		return nil, err
@@ -231,6 +237,8 @@ func (c *Collector) queryAllocationCostsWithoutIdle(ctx context.Context, start, 
 		Share:        shareFilter,
 		SharedLabels: map[string][]string{c.config.SharedInfraLabel: {c.config.SharedInfraLabelValue}},
 	}
+
+	applyPodModels(as, podModels, c.config.ModelLabel)
 
 	aggregateBy := []string{"label:" + c.config.ModelLabel}
 	if err := as.AggregateBy(aggregateBy, opts); err != nil {

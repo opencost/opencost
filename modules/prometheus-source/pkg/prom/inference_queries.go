@@ -135,6 +135,37 @@ func (pds *PrometheusMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *sou
 	return source.NewFuture(decodeInferenceCacheConfigResult, resultsChan)
 }
 
+// QueryInferencePodModels implements MetricsQuerier.QueryInferencePodModels.
+//
+// It reads the aibom_pod_info info series exported by k8s-aibom: one series
+// per pod per model, value always 1, with the model identity in the model and
+// served_model labels. Only pods of inference workloads are selected:
+// k8s-aibom also exports the series for agent, training and vector-database
+// pods, which can name a model but do not serve one. The query returns
+// nothing when the series is absent.
+func (pds *PrometheusMetricsQuerier) QueryInferencePodModels(start, end time.Time) *source.Future[source.InferencePodModelResult] {
+	const queryName = "QueryInferencePodModels"
+
+	// Clamp end to now: last_over_time with a future @ timestamp returns no results.
+	effectiveEnd := end
+	if now := time.Now(); end.After(now) {
+		effectiveEnd = now
+	}
+
+	// Look back over the whole window so that a pod which ran earlier in the
+	// window but is gone at its end still resolves to its model.
+	windowMinutes := int(effectiveEnd.Sub(start).Minutes())
+	if windowMinutes < 2 {
+		windowMinutes = 2
+	}
+
+	query := fmt.Sprintf(`max by (namespace, pod, model, served_model) (last_over_time(aibom_pod_info{category="inference"}[%dm] @ %d))`, windowMinutes, effectiveEnd.Unix())
+	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, effectiveEnd.Unix(), query)
+
+	ctx := pds.promContexts.NewNamedContext(ClusterContextName)
+	return source.NewFuture(source.DecodeInferencePodModelResult, ctx.QueryAtTime(query, effectiveEnd))
+}
+
 // Decoder functions
 
 func decodeInferenceTokensResult(result *source.QueryResult) *source.InferenceTokensResult {

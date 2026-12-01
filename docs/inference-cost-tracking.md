@@ -27,6 +27,7 @@ OpenCost reads `PROMETHEUS_SERVER_ENDPOINT` for both the core metrics and the [v
 |----------|---------|-------------|
 | `INFERENCE_COST_ENABLED` | `false` | Enable inference cost tracking |
 | `INFERENCE_MODEL_LABEL` | `llm-d.ai/model` | Pod label whose value is the vLLM model name. **Must match the `model_name` label on vLLM Prometheus metrics.** See [Model label](#model-label) for details. |
+| `INFERENCE_MODEL_SOURCE` | `label` | Where a pod's model name comes from: `label` (the `INFERENCE_MODEL_LABEL` pod label) or `k8s-aibom` (the `aibom_pod_info` Prometheus series, with the pod label as fallback). See [k8s-aibom model source](#k8s-aibom-model-source) for details. |
 | `INFERENCE_SHARED_INFRA_LABEL` | `llm-d.ai/inference-shared` | Pod label key identifying shared infra pods (EPP, gateway). See [Shared infrastructure label](#shared-infrastructure-label) for details. |
 | `INFERENCE_SHARED_INFRA_LABEL_VALUE` | `true` | Label value that marks a pod as shared infra. See [Shared infrastructure label](#shared-infrastructure-label) for details. |
 | `INFERENCE_COLLECTION_INTERVAL` | `2m` | Background collection interval |
@@ -282,6 +283,35 @@ If this label is missing or the value differs from `model_name` in vLLM metrics,
 
 OpenCost attempts to reconcile fully-qualified model names (e.g. `org/model`) against short names (`model`) automatically, but the namespace must always match exactly.
 
+With `INFERENCE_MODEL_SOURCE=k8s-aibom` the label is only needed on pods that have no `aibom_pod_info` series; see [k8s-aibom model source](#k8s-aibom-model-source).
+
+### k8s-aibom model source
+
+`INFERENCE_MODEL_SOURCE=k8s-aibom` takes the model name of a pod from the `aibom_pod_info` info series that [k8s-aibom](https://github.com/GoogleCloudPlatform/k8s-aibom) exports, instead of from a pod label:
+
+```
+aibom_pod_info{namespace, pod, workload_kind, workload_name, category, runtime, model, served_model} 1
+```
+
+The model name is `served_model` when it is set and `model` otherwise, which is the value vLLM reports as `model_name`. Use it when:
+
+- inference pods do not carry a model label, for example vLLM deployed without a platform that writes one;
+- the model name contains a `/` (e.g. `Qwen/Qwen3-32B`). A label value cannot contain a slash; the series value is used as is, so no short alias is needed.
+
+Only series with `category="inference"` are read. k8s-aibom exports the series for agent, training and vector-database pods as well; those can name a model without serving it, and their cost is not inference cost. The `category` label is available from k8s-aibom v1.8.0.
+
+OpenCost only reads the series from the Prometheus it already queries (`PROMETHEUS_SERVER_ENDPOINT`). k8s-aibom must be installed with metrics enabled and scraped by that Prometheus; OpenCost has no other dependency on it.
+
+Fallback rules:
+
+- A pod with an `aibom_pod_info` series is attributed to the model named by the series, even if it also carries the model label.
+- A pod without the series is attributed by the `INFERENCE_MODEL_LABEL` pod label, so labelled and unlabelled workloads can be mixed in one cluster.
+- A pod whose series name more than one model is also attributed by the pod label. A pod's cost goes to a single model, and the series does not say which one; label such a pod to choose. OpenCost logs a warning with the number of such pods.
+- If the series does not exist, or the query fails, every pod is attributed by the pod label, exactly as with `INFERENCE_MODEL_SOURCE=label`. A failed query is logged as a warning.
+- An unrecognised `INFERENCE_MODEL_SOURCE` value is logged as a warning and treated as `label`.
+
+Shared infrastructure pods are identified by `INFERENCE_SHARED_INFRA_LABEL` with either source.
+
 ### Diagnosing a labeling mismatch
 
 ```bash
@@ -330,7 +360,7 @@ Integration point: `pkg/cmd/costmodel/costmodel.go` registers the HTTP routes an
 
 ### Infrastructure Cost Collection
 
-The Collector fetches an `AllocationSet` from OpenCost's allocation layer for the requested window. It then attributes allocation costs to each model by matching pods that carry the `INFERENCE_MODEL_LABEL` pod label. Pods that carry `INFERENCE_SHARED_INFRA_LABEL=INFERENCE_SHARED_INFRA_LABEL_VALUE` (e.g. EPP, gateway) are treated as shared infrastructure: their costs are distributed across all models proportionally (by `AllocationTotalCost` weight) for `allocation` cost basis. For `usage` cost basis, shared infra costs are excluded.
+The Collector fetches an `AllocationSet` from OpenCost's allocation layer for the requested window. It then attributes allocation costs to each model by matching pods that carry the `INFERENCE_MODEL_LABEL` pod label. With `INFERENCE_MODEL_SOURCE=k8s-aibom`, a pod that has an `aibom_pod_info` series is attributed to the model that series names instead (see [k8s-aibom model source](#k8s-aibom-model-source)). Pods that carry `INFERENCE_SHARED_INFRA_LABEL=INFERENCE_SHARED_INFRA_LABEL_VALUE` (e.g. EPP, gateway) are treated as shared infrastructure: their costs are distributed across all models proportionally (by `AllocationTotalCost` weight) for `allocation` cost basis. For `usage` cost basis, shared infra costs are excluded.
 
 ### Input/Output Cost Split
 

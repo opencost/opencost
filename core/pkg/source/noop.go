@@ -715,6 +715,10 @@ func (m *NoOpMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *Future[Infe
 	return newEmptyResult(DecodeInferenceCacheConfigResult)
 }
 
+func (m *NoOpMetricsQuerier) QueryInferencePodModels(start, end time.Time) *Future[InferencePodModelResult] {
+	return newEmptyResult(DecodeInferencePodModelResult)
+}
+
 // Data Coverage Query
 
 func (m *NoOpMetricsQuerier) QueryDataCoverage(_ int) (time.Time, time.Time, error) {
