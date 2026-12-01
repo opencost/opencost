@@ -1939,11 +1939,13 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 		}
 
 		// (5) generate key to use for aggregation-by-key and allocation name
-		key := alloc.generateKey(aggregateBy, options.LabelConfig)
+		if shouldAggregate {
+			key := alloc.generateKey(aggregateBy, options.LabelConfig)
 
-		alloc.Name = key
-		if options.MergeUnallocated && alloc.IsUnallocated() {
-			alloc.Name = UnallocatedSuffix
+			alloc.Name = key
+			if options.MergeUnallocated && alloc.IsUnallocated() {
+				alloc.Name = UnallocatedSuffix
+			}
 		}
 
 		// Inserting the allocation with the generated key for a name will
@@ -2095,9 +2097,11 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 	// aggregate if an exact match is found.
 	for _, alloc := range externalSet.Allocations {
 		if filter.Matches(alloc) {
-			key := alloc.generateKey(aggregateBy, options.LabelConfig)
+			if shouldAggregate {
+				key := alloc.generateKey(aggregateBy, options.LabelConfig)
 
-			alloc.Name = key
+				alloc.Name = key
+			}
 			aggSet.Insert(alloc)
 		}
 	}

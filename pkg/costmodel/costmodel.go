@@ -15,6 +15,7 @@ import (
 	km "github.com/opencost/opencost/core/pkg/compute/kubemodel"
 	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/filter/allocation"
+	"github.com/opencost/opencost/core/pkg/filter/ast"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/model/kubemodel"
 	"github.com/opencost/opencost/core/pkg/opencost"
@@ -1721,31 +1722,21 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 		stepEnd = stepStart.Add(step)
 	}
 
-	// Apply allocation filter BEFORE aggregation if provided
+	// Parse allocation filter if provided. Pass it into AggregateBy so idle
+	// sharing coefficients are computed across the full set before filtering
+	// and filtering still runs before aggregation removes properties.
+	var filterNode ast.FilterNode
 	if filterString != "" {
 		parser := allocation.NewAllocationFilterParser()
-		filterNode, err := parser.Parse(filterString)
+		var err error
+		filterNode, err = parser.Parse(filterString)
 		if err != nil {
 			return nil, fmt.Errorf("invalid filter: %w", err)
 		}
 		compiler := opencost.NewAllocationMatchCompiler(nil)
-		matcher, err := compiler.Compile(filterNode)
-		if err != nil {
+		if _, err = compiler.Compile(filterNode); err != nil {
 			return nil, fmt.Errorf("failed to compile filter: %w", err)
 		}
-		filteredASR := opencost.NewAllocationSetRange()
-		for _, as := range asr.Allocations {
-			filteredAS := opencost.NewAllocationSet(as.Start(), as.End())
-			for _, alloc := range as.Allocations {
-				if matcher.Matches(alloc) {
-					filteredAS.Set(alloc)
-				}
-			}
-			if filteredAS.Length() > 0 {
-				filteredASR.Append(filteredAS)
-			}
-		}
-		asr = filteredASR
 	}
 
 	// Set aggregation options and aggregate
@@ -1757,6 +1748,7 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 	}
 
 	opts := &opencost.AllocationAggregationOptions{
+		Filter:                                filterNode,
 		IncludeProportionalAssetResourceCosts: includeProportionalAssetResourceCosts,
 		IdleByNode:                            idleByNode,
 		IncludeAggregatedMetadata:             includeAggregatedMetadata,
