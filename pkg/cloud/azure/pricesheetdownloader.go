@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"sort"
@@ -90,7 +92,7 @@ func downloadURLFromClient(ctx context.Context, client *PriceSheetClient, billin
 	return url, nil
 }
 
-func (d PriceSheetDownloader) saveData(ctx context.Context, url, tempName string) (*removeOnClose, error) {
+func (d PriceSheetDownloader) saveData(ctx context.Context, downloadURL, tempName string) (*removeOnClose, error) {
 	// Download file from URL in response.
 	out, err := os.CreateTemp("", tempName)
 	if err != nil {
@@ -100,9 +102,9 @@ func (d PriceSheetDownloader) saveData(ctx context.Context, url, tempName string
 	// The price sheet can be large, so the streaming client bounds connect/TLS/
 	// response-header time but not the body read, avoiding truncation of a slow
 	// download. Pass the caller's context so the download is cancelable.
-	resp, err := httputil.StreamingGet(ctx, url)
+	resp, err := httputil.StreamingGet(ctx, downloadURL)
 	if err != nil {
-		return nil, fmt.Errorf("downloading: %w", err)
+		return nil, fmt.Errorf("downloading: %w", redactURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -111,7 +113,7 @@ func (d PriceSheetDownloader) saveData(ctx context.Context, url, tempName string
 	}
 
 	if _, err := io.Copy(out, resp.Body); err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
+		return nil, fmt.Errorf("reading response: %w", redactURLError(err))
 	}
 
 	_, err = out.Seek(0, io.SeekStart)
@@ -120,6 +122,33 @@ func (d PriceSheetDownloader) saveData(ctx context.Context, url, tempName string
 	}
 
 	return &removeOnClose{File: out}, nil
+}
+
+// redactURLError removes the query string from any URL carried in err. The
+// price sheet download link is a pre-signed blob URL whose query string is
+// a SAS token, and *url.Error includes the full URL in its message, which
+// would otherwise end up in logs and the pricing source status.
+func redactURLError(err error) error {
+	var urlErr *url.Error
+	if err == nil || !errors.As(err, &urlErr) {
+		return err
+	}
+	return &url.Error{Op: urlErr.Op, URL: redactURL(urlErr.URL), Err: urlErr.Err}
+}
+
+// redactURL returns rawURL without its query string and fragment.
+func redactURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "[redacted]"
+	}
+	if u.RawQuery == "" && u.Fragment == "" {
+		return u.String()
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.User = nil
+	return u.String() + "?[redacted]"
 }
 
 type removeOnClose struct {
@@ -329,6 +358,11 @@ func findPricesheetHeader(buf *bufio.Reader) (pricesheetColumns, int, error) {
 				return pricesheetColumns{}, lines, fmt.Errorf("no header row found in pricesheet")
 			}
 			return pricesheetColumns{}, lines, fmt.Errorf("reading line %d: %w", lines, err)
+		}
+		if lines == 1 {
+			// encoding/csv rejects a quoted field that starts after a
+			// UTF-8 byte order mark, so strip it before parsing.
+			line = strings.TrimPrefix(line, "\ufeff")
 		}
 		header, err := csv.NewReader(strings.NewReader(line)).Read()
 		if err != nil || !looksLikePricesheetHeader(header) {

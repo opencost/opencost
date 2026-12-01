@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -49,6 +50,16 @@ func TestDownloader(t *testing.T) {
 		data := "\n\nMeter ID, Meter name, Unit price, Meter sub-category\n"
 		_, err := d.readPricesheet(context.Background(), strings.NewReader(data))
 		require.ErrorContains(t, err, "pricesheet header missing columns: MeterCategory, MeterRegion, UnitOfMeasure, PriceType")
+	})
+
+	t.Run("BOM with quoted header", func(t *testing.T) {
+		data := "\ufeff" + `"BasePrice","CurrencyCode","MeterId","MeterCategory","MeterName","MeterSubCategory","MeterRegion","PriceType","UnitOfMeasure","UnitPrice"` + "\r\n" +
+			`"110.0","USD","d4236f8f","Virtual Machines","DC96as_v4","DCasv4 Series","US East","Consumption","10 Hours","105.05"` + "\r\n"
+		results, err := d.readPricesheet(context.Background(), strings.NewReader(data))
+		require.NoError(t, err)
+		require.Equal(t, map[string]*AzurePricing{
+			"DC96as_v4 1 Hour": {Node: &models.Node{Cost: "10.505"}},
+		}, results)
 	})
 
 	t.Run("no header", func(t *testing.T) {
@@ -200,3 +211,31 @@ const costManagementPricesheetData = "\ufeff" + `BasePrice,CurrencyCode,Effectiv
 	`110.0,USD,2026-12-31,2026-12-01,0,110.0,d4236f8f-3ba6-5a9a-8c6b-14556538c44c,Virtual Machines,skip-this,DCasv4 Series,US East,10 Hours,AAF-70822,Consumption,Virtual Machines DCasv4 Series,DZH318Z0BQ4L,Compute,DZH318Z0BQ4L/00G1,,10 Hours,105.05,` + "\r\n" +
 	`110.0,USD,2026-12-31,2026-12-01,0,110.0,d4236f8f-3ba6-5a9a-8c6b-14556538c44c,Virtual Machines,multiple-prices,DCasv4 Series,US East,10 Hours,AAF-70822,Consumption,Virtual Machines DCasv4 Series,DZH318Z0BQ4L,Compute,DZH318Z0BQ4L/00G1,,10 Hours,105.05,"[{""group"":1}]"` + "\r\n" +
 	`110.0,USD,2026-12-31,2026-12-01,0,110.0,d4236f8f-3ba6-5a9a-8c6b-14556538c44c,Virtual Machines,error,DCasv4 Series,US East,10 Hours,AAF-70822,Consumption,Virtual Machines DCasv4 Series,DZH318Z0BQ4L,Compute,DZH318Z0BQ4L/00G1,,10 Hours,105.05,` + "\r\n"
+
+func TestSaveDataRedactsSASToken(t *testing.T) {
+	const sas = "sv=2015-04-05&sig=SUPERSECRETSIGNATURE"
+	d := PriceSheetDownloader{}
+
+	t.Run("failed request", func(t *testing.T) {
+		// Nothing listens on port 1, so the request fails with a *url.Error.
+		_, err := d.saveData(context.Background(), "http://127.0.0.1:1/container/pricesheet.zip?"+sas, "pricesheet")
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "SUPERSECRETSIGNATURE")
+		require.NotContains(t, err.Error(), "sig=")
+		require.Contains(t, err.Error(), "http://127.0.0.1:1/container/pricesheet.zip?[redacted]")
+		var urlErr *url.Error
+		require.ErrorAs(t, err, &urlErr)
+	})
+
+	t.Run("invalid URL", func(t *testing.T) {
+		_, err := d.saveData(context.Background(), "http://bad host/pricesheet.zip?"+sas, "pricesheet")
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "SUPERSECRETSIGNATURE")
+	})
+}
+
+func TestRedactURL(t *testing.T) {
+	require.Equal(t, "https://acct.blob.core.windows.net/c/f.zip?[redacted]", redactURL("https://acct.blob.core.windows.net/c/f.zip?sv=1&sig=abc"))
+	require.Equal(t, "https://acct.blob.core.windows.net/c/f.zip", redactURL("https://acct.blob.core.windows.net/c/f.zip"))
+	require.Equal(t, "[redacted]", redactURL("http://bad host/?sig=abc"))
+}
