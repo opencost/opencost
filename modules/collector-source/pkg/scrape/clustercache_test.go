@@ -3165,14 +3165,6 @@ func TestGpuInfoForAccelerators(t *testing.T) {
 			want:     &NodeGpuInfo{GPU: 4, VGPU: 4},
 		},
 		{
-			name: "AWS Neuron devices, not cores",
-			capacity: v1.ResourceList{
-				"aws.amazon.com/neuron":     resource.MustParse("16"),
-				"aws.amazon.com/neuroncore": resource.MustParse("32"),
-			},
-			want: &NodeGpuInfo{GPU: 16, VGPU: 16},
-		},
-		{
 			name: "Intel GPUs on both drivers are summed",
 			capacity: v1.ResourceList{
 				"gpu.intel.com/i915": resource.MustParse("1"),
@@ -3181,9 +3173,20 @@ func TestGpuInfoForAccelerators(t *testing.T) {
 			want: &NodeGpuInfo{GPU: 3, VGPU: 3},
 		},
 		{
-			name:     "AWS Neuron cores only",
-			capacity: v1.ResourceList{"aws.amazon.com/neuroncore": resource.MustParse("32")},
-			want:     nil,
+			name: "AWS Neuron is not counted yet",
+			capacity: v1.ResourceList{
+				"aws.amazon.com/neuron":     resource.MustParse("16"),
+				"aws.amazon.com/neuroncore": resource.MustParse("32"),
+			},
+			want: nil,
+		},
+		{
+			name: "NVIDIA takes precedence over other vendors",
+			capacity: v1.ResourceList{
+				"nvidia.com/gpu": resource.MustParse("2"),
+				"amd.com/gpu":    resource.MustParse("8"),
+			},
+			want: &NodeGpuInfo{GPU: 2, VGPU: 2},
 		},
 	}
 
@@ -3230,9 +3233,12 @@ func TestScrapePodsSumsAcceleratorAllocation(t *testing.T) {
 			want: 3,
 		},
 		{
-			name:      "AWS Neuron device",
-			resources: v1.ResourceRequirements{Requests: v1.ResourceList{"aws.amazon.com/neuron": resource.MustParse("1")}},
-			want:      1,
+			name: "NVIDIA request takes precedence over other vendors",
+			resources: v1.ResourceRequirements{Requests: v1.ResourceList{
+				"nvidia.com/gpu": resource.MustParse("1"),
+				"amd.com/gpu":    resource.MustParse("2"),
+			}},
+			want: 1,
 		},
 	}
 
@@ -3244,11 +3250,10 @@ func TestScrapePodsSumsAcceleratorAllocation(t *testing.T) {
 						{
 							Name: "node1",
 							Status: v1.NodeStatus{Capacity: v1.ResourceList{
-								"amd.com/gpu":           resource.MustParse("8"),
-								"gpu.intel.com/i915":    resource.MustParse("1"),
-								"gpu.intel.com/xe":      resource.MustParse("2"),
-								"google.com/tpu":        resource.MustParse("4"),
-								"aws.amazon.com/neuron": resource.MustParse("1"),
+								"amd.com/gpu":        resource.MustParse("8"),
+								"gpu.intel.com/i915": resource.MustParse("1"),
+								"gpu.intel.com/xe":   resource.MustParse("2"),
+								"google.com/tpu":     resource.MustParse("4"),
 							}},
 						},
 					},

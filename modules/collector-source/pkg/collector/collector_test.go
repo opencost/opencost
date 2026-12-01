@@ -74,16 +74,16 @@ func TestNewGPUsRequestedMetricCollectorAcceptsBothResourceLabelForms(t *testing
 			expected: true,
 		},
 		{
-			name: "AWS Neuron devices, raw label, are accepted",
+			name: "AWS Neuron devices are not counted yet",
 			labels: map[string]string{
 				source.ResourceLabel:  "aws.amazon.com/neuron",
 				source.ContainerLabel: "app",
 				source.NodeLabel:      "node-1",
 			},
-			expected: true,
+			expected: false,
 		},
 		{
-			name: "AWS Neuron cores are not counted as devices",
+			name: "AWS Neuron cores are not counted yet",
 			labels: map[string]string{
 				source.ResourceLabel:  "aws_amazon_com_neuroncore",
 				source.ContainerLabel: "app",

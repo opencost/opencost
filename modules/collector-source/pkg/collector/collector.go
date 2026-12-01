@@ -1393,10 +1393,12 @@ func NewCPUUsageMaxMetricCollector() *metric.MetricCollector {
 //	) by (container, pod, namespace, node, cluster_id)
 //
 // It also accepts the accelerator resources in coreutil.AcceleratorResourceNames
-// (AMD, Intel, Google Cloud TPU, AWS Neuron). Samples for different resources of
-// one container at the same timestamp are summed by the aggregator, so a
-// container requesting 1 "gpu.intel.com/i915" and 2 "gpu.intel.com/xe" is
-// recorded as requesting 3 GPUs.
+// (AMD, Intel, Google Cloud TPU). Samples for different resources of one
+// container at the same timestamp are summed by the aggregator, so a container
+// requesting 1 "gpu.intel.com/i915" and 2 "gpu.intel.com/xe" is recorded as
+// requesting 3 GPUs. Unlike the Kubernetes API paths, which give NVIDIA
+// precedence, NVIDIA and other vendors' requests are summed here (see
+// coreutil.AcceleratorResourceNames).
 
 func NewGPUsRequestedMetricCollector() *metric.MetricCollector {
 	return metric.NewMetricCollector(

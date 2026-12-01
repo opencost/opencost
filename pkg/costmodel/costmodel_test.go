@@ -3,6 +3,7 @@ package costmodel
 import (
 	"math"
 	"math/rand"
+	"strconv"
 	"testing"
 	"time"
 
@@ -162,7 +163,7 @@ func TestGetGPUCount(t *testing.T) {
 			expectedVGPU: 4.0,
 		},
 		{
-			name: "AWS Neuron devices",
+			name: "AWS Neuron is not counted yet",
 			node: &clustercache.Node{
 				Status: v1.NodeStatus{
 					Capacity: v1.ResourceList{
@@ -171,8 +172,8 @@ func TestGetGPUCount(t *testing.T) {
 					},
 				},
 			},
-			expectedGPU:  1.0,
-			expectedVGPU: 1.0,
+			expectedGPU:  -1.0,
+			expectedVGPU: -1.0,
 		},
 		{
 			name: "Intel GPU (i915 driver)",
@@ -200,16 +201,17 @@ func TestGetGPUCount(t *testing.T) {
 			expectedVGPU: 3.0,
 		},
 		{
-			name: "AWS Neuron cores without devices are not counted",
+			name: "NVIDIA takes precedence over other vendors on one node",
 			node: &clustercache.Node{
 				Status: v1.NodeStatus{
 					Capacity: v1.ResourceList{
-						"aws.amazon.com/neuroncore": resource.MustParse("2"),
+						"nvidia.com/gpu": resource.MustParse("2"),
+						"amd.com/gpu":    resource.MustParse("8"),
 					},
 				},
 			},
-			expectedGPU:  -1.0,
-			expectedVGPU: -1.0,
+			expectedGPU:  2.0,
+			expectedVGPU: 2.0,
 		},
 		{
 			name: "Accelerator resource advertised with zero devices",
@@ -770,4 +772,75 @@ func TestCustomProviderGPUNodeUsesDefaultHourlyPricing(t *testing.T) {
 	assert.Equal(t, cfg.GPU, node.GPUCost)
 	assert.Equal(t, "2.000000", node.GPU)
 	assert.Empty(t, node.ProviderID)
+}
+
+// TestAcceleratorNodeWithoutProviderGPUPriceSplitsNodeCost pins how the price of
+// a node with non-NVIDIA accelerators is split when the provider publishes no
+// GPU price. Once the accelerators are counted, the node takes the "GPU without
+// cost" path in GetNodeCost: the node price is split across CPU, RAM and GPU by
+// the default price ratios (configs/default.json: CPU 0.031611, RAM 0.004237,
+// GPU 0.95). Before accelerators were counted, the same node was split across
+// CPU and RAM only, so GPU requests were charged nothing.
+func TestAcceleratorNodeWithoutProviderGPUPriceSplitsNodeCost(t *testing.T) {
+	confMan := config.NewConfigFileManager(storage.NewFileStorage("../../"))
+	labels := map[string]string{
+		"topology.kubernetes.io/region":    "eastus",
+		"node.kubernetes.io/instance-type": "Standard_ND96isr_MI300X_v5",
+	}
+	newCostModel := func(capacity v1.ResourceList) *CostModel {
+		return &CostModel{
+			Provider: &azure.Azure{
+				Config: provider.NewProviderConfig(confMan, "../../configs/default.json"),
+				Pricing: map[string]*azure.AzurePricing{
+					// Illustrative node price; no GPU price, as for a VM size
+					// whose price includes its accelerators.
+					"eastus,Standard_ND96isr_MI300X_v5,ondemand": {Node: &models.Node{Cost: "10"}},
+				},
+			},
+			Cache: &clustercache.MockClusterCache{Nodes: []*clustercache.Node{
+				{Name: "node", Labels: labels, Status: v1.NodeStatus{Capacity: capacity}},
+			}},
+		}
+	}
+	base := v1.ResourceList{
+		v1.ResourceCPU:    resource.MustParse("8"),
+		v1.ResourceMemory: resource.MustParse("64Gi"),
+	}
+
+	t.Run("AMD GPUs counted: node price split across CPU, RAM and GPU", func(t *testing.T) {
+		capacity := base.DeepCopy()
+		capacity["amd.com/gpu"] = resource.MustParse("2")
+
+		nodes, err := newCostModel(capacity).GetNodeCost()
+		require.NoError(t, err)
+		node := nodes["node"]
+		require.NotNil(t, node)
+
+		assert.Equal(t, "2.000000", node.GPU)
+		assert.Equal(t, "0.130405", node.VCPUCost) // per core
+		assert.Equal(t, "0.017479", node.RAMCost)  // per GiB
+		assert.Equal(t, "3.919051", node.GPUCost)  // per GPU
+
+		// 8 cores (1.04) + 64 GiB (1.12) + 2 GPUs (7.84) add back up to the node price.
+		total := 8*parseFloat(t, node.VCPUCost) + 64*parseFloat(t, node.RAMCost) + 2*parseFloat(t, node.GPUCost)
+		assert.InDelta(t, 10.0, total, 0.001)
+	})
+
+	t.Run("no accelerators: node price split across CPU and RAM", func(t *testing.T) {
+		nodes, err := newCostModel(base.DeepCopy()).GetNodeCost()
+		require.NoError(t, err)
+		node := nodes["node"]
+		require.NotNil(t, node)
+
+		assert.Equal(t, "", node.GPUCost)
+		assert.Equal(t, "0.603199", node.VCPUCost)
+		assert.Equal(t, "0.080850", node.RAMCost)
+	})
+}
+
+func parseFloat(t *testing.T, s string) float64 {
+	t.Helper()
+	f, err := strconv.ParseFloat(s, 64)
+	require.NoError(t, err)
+	return f
 }

@@ -220,36 +220,45 @@ func TestQueryGPUsRequestedMatchesAccelerators(t *testing.T) {
 	end := time.Now().UTC().Truncate(time.Hour)
 	querier.QueryGPUsRequested(end.Add(-time.Hour), end)
 
-	for _, want := range []string{"nvidia_com_gpu", "amd_com_gpu", "amd[.]com/gpu", "google_com_tpu", "gpu_intel_com_i915", "gpu_intel_com_xe", "aws_amazon_com_neuron"} {
+	for _, want := range []string{"nvidia_com_gpu", `nvidia\\.com/gpu`, "amd_com_gpu", `amd\\.com/gpu`, "google_com_tpu", "gpu_intel_com_i915", "gpu_intel_com_xe"} {
 		if !bytes.Contains([]byte(logWriter.Log), []byte(want)) {
 			t.Errorf("GPU requests query does not match %q: %s", want, logWriter.Log)
 		}
 	}
-	if bytes.Contains([]byte(logWriter.Log), []byte("neuroncore")) {
-		t.Errorf("GPU requests query matches AWS Neuron cores: %s", logWriter.Log)
+	if bytes.Contains([]byte(logWriter.Log), []byte("neuron")) {
+		t.Errorf("GPU requests query matches AWS Neuron: %s", logWriter.Log)
 	}
 }
 
-// TestGPUsRequestedQuerySumsResources checks the shape of the GPU requests
-// query: each resource is averaged on its own (merging its raw and sanitized
-// label forms) and the per-resource results are summed, so a container using
-// two accelerator resources is charged for both.
-func TestGPUsRequestedQuerySumsResources(t *testing.T) {
+// TestGPUsRequestedQuery pins the GPU requests query: one selector for every
+// GPU resource, a per-resource label so raw and sanitized label forms merge,
+// an average per resource and a sum across resources.
+func TestGPUsRequestedQuery(t *testing.T) {
 	query := gpusRequestedQuery(`cluster_id="c1"`, "1h", "cluster_id")
 
-	if !strings.HasPrefix(query, "sum(") || !strings.HasSuffix(query, ") by (container, pod, namespace, node, uid, cluster_id)") {
-		t.Errorf("query is not a sum by container: %s", query)
+	if got := strings.Count(query, "kube_pod_container_resource_requests"); got != 1 {
+		t.Errorf("query reads kube_pod_container_resource_requests %d times, want 1: %s", got, query)
+	}
+	if got := strings.Count(query, "avg_over_time"); got != 1 {
+		t.Errorf("query has %d avg_over_time calls, want 1: %s", got, query)
+	}
+
+	selector := `kube_pod_container_resource_requests{resource=~"nvidia_com_gpu|nvidia\\.com/gpu|amd_com_gpu|amd\\.com/gpu|gpu_intel_com_i915|gpu\\.intel\\.com/i915|gpu_intel_com_xe|gpu\\.intel\\.com/xe|google_com_tpu|google\\.com/tpu", container!="",container!="POD", node!="", cluster_id="c1"}[1h]`
+	if !strings.Contains(query, selector) {
+		t.Errorf("query does not contain selector %s: %s", selector, query)
 	}
 
 	names := append([]string{"nvidia.com/gpu"}, util.AcceleratorResourceNames...)
-	if got, want := strings.Count(query, " or "), len(names)-1; got != want {
-		t.Errorf("query has %d \"or\" operators, want %d: %s", got, want, query)
-	}
 	for _, name := range names {
-		term := fmt.Sprintf(`label_replace(avg(avg_over_time(kube_pod_container_resource_requests{resource=~"%s", container!="",container!="POD", node!="", cluster_id="c1"}[1h])) by (container, pod, namespace, node, uid, cluster_id), "gpu_resource", "%s", "", "")`, util.ResourceNameRegex(name), name)
+		term := fmt.Sprintf(`"gpu_resource", %q, "resource", %q)`, name, util.ResourceNameRegex(name))
 		if !strings.Contains(query, term) {
-			t.Errorf("query has no term for %q: %s", name, query)
+			t.Errorf("query does not tag %q (%s): %s", name, term, query)
 		}
+	}
+
+	wantSuffix := `) by (container, pod, namespace, node, uid, cluster_id, gpu_resource)) by (container, pod, namespace, node, uid, cluster_id)`
+	if !strings.HasPrefix(query, "sum(avg(") || !strings.HasSuffix(query, wantSuffix) {
+		t.Errorf("query is not a sum across resources of per-resource averages: %s", query)
 	}
 }
 

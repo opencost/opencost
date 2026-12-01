@@ -18,8 +18,8 @@ func TestIsAcceleratorResourceName(t *testing.T) {
 		"gpu_intel_com_xe":          true,
 		"google.com/tpu":            true,
 		"google_com_tpu":            true,
-		"aws.amazon.com/neuron":     true,
-		"aws_amazon_com_neuron":     true,
+		"aws.amazon.com/neuron":     false, // not counted yet
+		"aws_amazon_com_neuron":     false,
 		"aws.amazon.com/neuroncore": false,
 		"aws_amazon_com_neuroncore": false,
 		"nvidia.com/gpu":            false, // handled separately
@@ -34,7 +34,7 @@ func TestIsAcceleratorResourceName(t *testing.T) {
 }
 
 func TestResourceNameRegex(t *testing.T) {
-	if got, want := ResourceNameRegex("nvidia.com/gpu"), "nvidia_com_gpu|nvidia[.]com/gpu"; got != want {
+	if got, want := ResourceNameRegex("nvidia.com/gpu"), `nvidia_com_gpu|nvidia\.com/gpu`; got != want {
 		t.Errorf("ResourceNameRegex(nvidia.com/gpu) = %q, want %q", got, want)
 	}
 
@@ -47,10 +47,10 @@ func TestResourceNameRegex(t *testing.T) {
 		}
 	}
 
-	re := regexp.MustCompile("^(?:" + ResourceNameRegex("aws.amazon.com/neuron") + ")$")
-	for _, name := range []string{"aws_amazon_com_neuroncore", "aws.amazon.com/neuroncore", "awsxamazonxcom/neuron", "amd.com/gpu"} {
+	re := regexp.MustCompile("^(?:" + ResourceNameRegex("gpu.intel.com/i915") + ")$")
+	for _, name := range []string{"gpuxintelxcom/i915", "gpu.intel.com/i9150", "gpu_intel_com_xe", "amd.com/gpu"} {
 		if re.MatchString(name) {
-			t.Errorf("regex for aws.amazon.com/neuron matches %q", name)
+			t.Errorf("regex for gpu.intel.com/i915 matches %q", name)
 		}
 	}
 }
@@ -87,17 +87,11 @@ func TestAcceleratorCapacity(t *testing.T) {
 			wantFound: true,
 		},
 		{
-			name: "AWS Neuron devices are counted, cores are not",
+			name: "AWS Neuron is not counted yet",
 			capacity: v1.ResourceList{
 				"aws.amazon.com/neuron":     resource.MustParse("16"),
 				"aws.amazon.com/neuroncore": resource.MustParse("32"),
 			},
-			wantCount: 16,
-			wantFound: true,
-		},
-		{
-			name:      "AWS Neuron cores only",
-			capacity:  v1.ResourceList{"aws.amazon.com/neuroncore": resource.MustParse("32")},
 			wantCount: 0,
 			wantFound: false,
 		},
@@ -182,16 +176,20 @@ func TestAcceleratorRequest(t *testing.T) {
 			wantFound: true,
 		},
 		{
-			name:      "AWS Neuron device",
-			requests:  v1.ResourceList{"aws.amazon.com/neuron": resource.MustParse("1")},
-			wantCount: 1,
-			wantFound: true,
-		},
-		{
-			name:      "AWS Neuron cores only",
-			requests:  v1.ResourceList{"aws.amazon.com/neuroncore": resource.MustParse("2")},
+			name: "AWS Neuron is not counted yet",
+			requests: v1.ResourceList{
+				"aws.amazon.com/neuron":     resource.MustParse("1"),
+				"aws.amazon.com/neuroncore": resource.MustParse("2"),
+			},
 			wantCount: 0,
 			wantFound: false,
+		},
+		{
+			name:      "explicit zero request does not fall back to the limit",
+			requests:  v1.ResourceList{"amd.com/gpu": resource.MustParse("0")},
+			limits:    v1.ResourceList{"amd.com/gpu": resource.MustParse("2")},
+			wantCount: 0,
+			wantFound: true,
 		},
 		{
 			name: "request is preferred over limit",
