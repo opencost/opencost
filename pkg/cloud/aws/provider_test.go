@@ -1648,8 +1648,16 @@ func TestCommitmentFromRow(t *testing.T) {
 			row:  athenaTypes.Row{Data: []athenaTypes.Datum{date}},
 		},
 		{
-			name:           "NULL cost",
-			row:            athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, cell("i-0123456789abcdef0"), null}},
+			name: "NULL cost",
+			row:  athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, cell("i-0123456789abcdef0"), null}},
+		},
+		{
+			name: "unparseable cost",
+			row:  athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, cell("i-0123456789abcdef0"), cell("n/a")}},
+		},
+		{
+			name:           "zero cost",
+			row:            athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, cell("i-0123456789abcdef0"), cell("0")}},
 			wantResourceID: "i-0123456789abcdef0",
 			wantOK:         true,
 		},

@@ -2371,18 +2371,22 @@ func athenaCell(row athenaTypes.Row, i int) (string, bool) {
 	return *row.Data[i].VarCharValue, true
 }
 
-// commitmentFromRow returns false for rows without a resource ID.
+// commitmentFromRow returns false for rows without a resource ID or a numeric cost.
 func commitmentFromRow(row athenaTypes.Row) (resourceID, arn string, cost float64, ok bool) {
 	resourceID, ok = athenaCell(row, 2)
 	if !ok || resourceID == "" {
 		return "", "", 0, false
 	}
-	arn, _ = athenaCell(row, 1)
-	costValue, _ := athenaCell(row, 3)
+	costValue, ok := athenaCell(row, 3)
+	if !ok {
+		return "", "", 0, false
+	}
 	cost, err := strconv.ParseFloat(costValue, 64)
 	if err != nil {
 		log.Infof("Error converting `%s` from float ", costValue)
+		return "", "", 0, false
 	}
+	arn, _ = athenaCell(row, 1)
 	return resourceID, arn, cost, true
 }
 
