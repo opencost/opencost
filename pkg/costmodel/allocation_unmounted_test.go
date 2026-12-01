@@ -302,6 +302,39 @@ func TestApplyUnmounted_InProgressWindow(t *testing.T) {
 	}
 }
 
+// When an unmounted PVC's claim lifetime is shorter than its Volume's, the
+// unmounted allocation must still span the Volume interval that prices cost
+// and byte-hours. Spanning only the claim would make PVBytes() read high
+// (byte-hours / shorter span) and drop half the charged interval from Start/End.
+func TestApplyUnmountedPVCs_DifferingPVAndPVCLifetimes(t *testing.T) {
+	w := unmountedTestWindow()
+	const gib = 1024 * 1024 * 1024
+
+	// Volume observed for the whole 24h window; claim observed for only 12h.
+	vol := &pv{Cluster: "c1", Name: "pv1", CostPerGiBHour: 0.1, Bytes: 10 * gib,
+		Start: unmountedAt(0, 0), End: unmountedAt(0, 0).Add(24 * time.Hour)}
+	claim := &pvc{Name: "claim", Namespace: "ns1", Cluster: "c1", Bytes: 10 * gib, Mounted: false,
+		Start: unmountedAt(0, 0), End: unmountedAt(12, 0), Volume: vol}
+
+	podMap := map[podKey]*pod{}
+	applyUnmountedPVCs(w, podMap, map[pvcKey]*pvc{claim.key(): claim})
+
+	ns := podMap[newPodKey("c1", "ns1", "ns1-unmounted-pvcs")]
+	if ns == nil {
+		t.Fatalf("expected namespace unmounted pod")
+	}
+	assertUnmountedPod(t, ns, *w.Start(), *w.End())
+
+	wantCost := 0.1 * 10 * 24
+	if got := ns.Allocations[opencost.UnmountedSuffix].PVCost(); math.Abs(got-wantCost) > 1e-9 {
+		t.Errorf("unmounted PVC cost: expected %f, got %f", wantCost, got)
+	}
+	wantBytes := 10.0 * gib
+	if got := ns.Allocations[opencost.UnmountedSuffix].PVBytes(); math.Abs(got-wantBytes) > 1e-3 {
+		t.Errorf("unmounted PVBytes: expected %f, got %f", wantBytes, got)
+	}
+}
+
 // The unmounted fallback in applyPVCsToPods prices the whole window, so its
 // pod spans the whole window too. That keeps dollars unchanged and keeps
 // PVBytes() (byte-hours / span) from reading higher than the PVC's bytes.

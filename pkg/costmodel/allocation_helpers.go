@@ -2435,8 +2435,13 @@ func applyUnmountedPVCs(window opencost.Window, podMap map[podKey]*pod, pvcMap m
 	for _, pvc := range pvcMap {
 		if !pvc.Mounted && pvc.Volume != nil {
 
-			// Get namespace unmounted pod, as pvc will have a namespace
-			pod := getUnmountedPodForNamespace(window, podMap, pvc.Cluster, pvc.Namespace, pvc.interval())
+			// Get namespace unmounted pod, as pvc will have a namespace.
+			// Span the Volume interval: cost and byte-hours below use
+			// pvc.Volume.minutes(), and PV/PVC lifetimes are recorded
+			// independently. Matching the charged interval keeps
+			// Allocation.PVBytes() (byte-hours / span) correct when those
+			// lifetimes differ.
+			pod := getUnmountedPodForNamespace(window, podMap, pvc.Cluster, pvc.Namespace, pvc.Volume.interval())
 
 			// Calculate pv Cost
 
