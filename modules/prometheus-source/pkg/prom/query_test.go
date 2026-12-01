@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/source"
+	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/prometheus/client_golang/api"
 )
 
@@ -28,6 +29,22 @@ func TestWarningsFrom(t *testing.T) {
 	}
 	if warnings[1] != "Warning #2" {
 		t.Errorf("Unexpected second warning: %s", warnings[1])
+	}
+}
+
+func TestWarningsFrom_JSONDecoded(t *testing.T) {
+	body := []byte(`{"status":"success","warnings":["Warning #1","No StoreAPIs matched for this query"],"data":{"resultType":"vector","result":[]}}`)
+	var decoded interface{}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+
+	warnings := warningsFrom(decoded)
+	if len(warnings) != 2 {
+		t.Fatalf("warningsFrom(decoded JSON) returned %d warnings, want 2", len(warnings))
+	}
+	if warnings[0] != "Warning #1" || warnings[1] != "No StoreAPIs matched for this query" {
+		t.Fatalf("unexpected warnings: %v", warnings)
 	}
 }
 
