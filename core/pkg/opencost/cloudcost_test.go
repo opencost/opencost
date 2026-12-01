@@ -280,3 +280,52 @@ func TestCloudCost_LoadCloudCost(t *testing.T) {
 	}
 
 }
+
+func TestCloudCostSet_AccumulateExpandsWindow(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(24 * time.Hour)
+	t2 := t1.Add(24 * time.Hour)
+
+	ccs1 := NewCloudCostSet(t0, t1)
+	if err := ccs1.Insert(&CloudCost{
+		Properties: &CloudCostProperties{ProviderID: "p1"},
+		Window:     NewClosedWindow(t0, t1),
+		ListCost:   CostMetric{Cost: 10},
+	}); err != nil {
+		t.Fatalf("insert ccs1: %v", err)
+	}
+
+	ccs2 := NewCloudCostSet(t1, t2)
+	if err := ccs2.Insert(&CloudCost{
+		Properties: &CloudCostProperties{ProviderID: "p1"},
+		Window:     NewClosedWindow(t1, t2),
+		ListCost:   CostMetric{Cost: 20},
+	}); err != nil {
+		t.Fatalf("insert ccs2: %v", err)
+	}
+
+	expectedWin := NewClosedWindow(t0, t2)
+
+	acc, err := ccs1.Accumulate(ccs2)
+	if err != nil {
+		t.Fatalf("CloudCostSet.Accumulate returned error: %v", err)
+	}
+	if acc == nil {
+		t.Fatalf("CloudCostSet.Accumulate returned nil set on success")
+	}
+	if !acc.Window.Equal(expectedWin) {
+		t.Fatalf("CloudCostSet.Accumulate window = %s, want %s", acc.Window, expectedWin)
+	}
+
+	ccsr := &CloudCostSetRange{CloudCostSets: []*CloudCostSet{ccs1, ccs2}}
+	accRange, err := ccsr.Accumulate(AccumulateOptionAll)
+	if err != nil {
+		t.Fatalf("CloudCostSetRange.Accumulate returned error: %v", err)
+	}
+	if len(accRange.CloudCostSets) != 1 {
+		t.Fatalf("expected 1 accumulated set, got %d", len(accRange.CloudCostSets))
+	}
+	if !accRange.CloudCostSets[0].Window.Equal(expectedWin) {
+		t.Fatalf("CloudCostSetRange.Accumulate window = %s, want %s", accRange.CloudCostSets[0].Window, expectedWin)
+	}
+}
