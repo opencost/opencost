@@ -188,9 +188,10 @@ func (cm *CostModel) ComputeAllocation(start, end time.Time) (*opencost.Allocati
 				resultAlloc.RawAllocationOnly.RAMBytesUsageMax = alloc.RawAllocationOnly.RAMBytesUsageMax
 			}
 
-			if alloc.RawAllocationOnly.GPUUsageMax != nil && resultAlloc.RawAllocationOnly.GPUUsageMax != nil {
-				if *alloc.RawAllocationOnly.GPUUsageMax > *resultAlloc.RawAllocationOnly.GPUUsageMax {
-					resultAlloc.RawAllocationOnly.GPUUsageMax = alloc.RawAllocationOnly.GPUUsageMax
+			if alloc.RawAllocationOnly.GPUUsageMax != nil {
+				if resultAlloc.RawAllocationOnly.GPUUsageMax == nil || *alloc.RawAllocationOnly.GPUUsageMax > *resultAlloc.RawAllocationOnly.GPUUsageMax {
+					v := *alloc.RawAllocationOnly.GPUUsageMax
+					resultAlloc.RawAllocationOnly.GPUUsageMax = &v
 				}
 			}
 

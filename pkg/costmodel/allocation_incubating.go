@@ -189,6 +189,13 @@ func (cm *CostModel) ComputeAllocationWithNodeTotals(start, end time.Time, resol
 			if alloc.RawAllocationOnly.RAMBytesUsageMax > resultAlloc.RawAllocationOnly.RAMBytesUsageMax {
 				resultAlloc.RawAllocationOnly.RAMBytesUsageMax = alloc.RawAllocationOnly.RAMBytesUsageMax
 			}
+
+			if alloc.RawAllocationOnly.GPUUsageMax != nil {
+				if resultAlloc.RawAllocationOnly.GPUUsageMax == nil || *alloc.RawAllocationOnly.GPUUsageMax > *resultAlloc.RawAllocationOnly.GPUUsageMax {
+					v := *alloc.RawAllocationOnly.GPUUsageMax
+					resultAlloc.RawAllocationOnly.GPUUsageMax = &v
+				}
+			}
 		}
 	}
 
