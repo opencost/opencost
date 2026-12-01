@@ -647,3 +647,247 @@ func TestReconcileKeys_ShortNameRemapStillApplies(t *testing.T) {
 		}
 	})
 }
+
+// shortAndQualifiedInputs returns allocation costs and metrics for two
+// allocation-backed model names in one namespace, "shared" and
+// "vendor-a/shared", each with its own cost, tokens and cache config.
+func shortAndQualifiedInputs() (map[string]*allocationResult, map[string]float64, map[string]float64, map[string]*cacheConfig) {
+	allocCosts := map[string]*allocationResult{
+		"shared:llm":          {allocationTotalCost: 4, usageTotalCost: 3, namespace: "llm"},
+		"vendor-a/shared:llm": {allocationTotalCost: 2, usageTotalCost: 1, namespace: "llm"},
+	}
+	promptTokens := map[string]float64{"shared:llm": 100, "vendor-a/shared:llm": 20}
+	generationTokens := map[string]float64{"shared:llm": 10, "vendor-a/shared:llm": 2}
+	cacheConfigs := map[string]*cacheConfig{
+		"shared:llm":          {prefixCachingEnabled: true},
+		"vendor-a/shared:llm": {prefixCachingEnabled: false},
+	}
+	return allocCosts, promptTokens, generationTokens, cacheConfigs
+}
+
+// TestCollector_CombineMetrics_ShortAndQualifiedModels_K8sAIBOM checks that
+// with the k8s-aibom model source "shared" and "vendor-a/shared" stay two
+// models: neither allocation cost is dropped and their tokens are not merged.
+func TestCollector_CombineMetrics_ShortAndQualifiedModels_K8sAIBOM(t *testing.T) {
+	cfg := baseConfig()
+	cfg.ModelSource = ModelSourceK8sAIBOM
+	c := &Collector{config: cfg}
+	now := time.Now()
+
+	allocCosts, promptTokens, generationTokens, cacheConfigs := shortAndQualifiedInputs()
+	results := c.combineMetrics(allocCosts, promptTokens, generationTokens,
+		map[string]float64{}, map[string]float64{}, map[string]float64{}, cacheConfigs, now.Add(-time.Hour), now)
+
+	if len(results) != 2 {
+		t.Fatalf("expected 2 models, got %d", len(results))
+	}
+	want := map[string]struct {
+		alloc, usage, prompt, generation float64
+		prefixCaching                    bool
+	}{
+		"shared":          {alloc: 4, usage: 3, prompt: 100, generation: 10, prefixCaching: true},
+		"vendor-a/shared": {alloc: 2, usage: 1, prompt: 20, generation: 2, prefixCaching: false},
+	}
+	seen := make(map[string]bool)
+	for _, ic := range results {
+		name := ic.Properties.ModelName
+		w, ok := want[name]
+		if !ok {
+			t.Errorf("unexpected model %q", name)
+			continue
+		}
+		seen[name] = true
+		if ic.Properties.Namespace != "llm" {
+			t.Errorf("%s: namespace = %q, want llm", name, ic.Properties.Namespace)
+		}
+		if !floatEq(ic.AllocationTotalCost, w.alloc) {
+			t.Errorf("%s: AllocationTotalCost = %v, want %v", name, ic.AllocationTotalCost, w.alloc)
+		}
+		if !floatEq(ic.UsageTotalCost, w.usage) {
+			t.Errorf("%s: UsageTotalCost = %v, want %v", name, ic.UsageTotalCost, w.usage)
+		}
+		if !floatEq(ic.PromptTokens, w.prompt) {
+			t.Errorf("%s: PromptTokens = %v, want %v", name, ic.PromptTokens, w.prompt)
+		}
+		if !floatEq(ic.GenerationTokens, w.generation) {
+			t.Errorf("%s: GenerationTokens = %v, want %v", name, ic.GenerationTokens, w.generation)
+		}
+		if !ic.CacheConfigKnown || ic.PrefixCachingEnabled != w.prefixCaching {
+			t.Errorf("%s: cache config known=%v enabled=%v, want known with enabled=%v",
+				name, ic.CacheConfigKnown, ic.PrefixCachingEnabled, w.prefixCaching)
+		}
+	}
+	if len(seen) != 2 {
+		t.Errorf("expected both models, saw %v", seen)
+	}
+}
+
+// TestCollector_CombineMetrics_ShortAndQualifiedModels_Label checks that the
+// pod label source is unchanged for the same input: the fully-qualified name
+// folds into the short one, as
+// TestReconcileTokenKeys_PrefersShortAllocationKeyWhenBothFormsExist pins.
+func TestCollector_CombineMetrics_ShortAndQualifiedModels_Label(t *testing.T) {
+	for _, modelSource := range []string{"", ModelSourceLabel} {
+		t.Run("source="+modelSource, func(t *testing.T) {
+			cfg := baseConfig()
+			cfg.ModelSource = modelSource
+			c := &Collector{config: cfg}
+			now := time.Now()
+
+			allocCosts, promptTokens, generationTokens, cacheConfigs := shortAndQualifiedInputs()
+			results := c.combineMetrics(allocCosts, promptTokens, generationTokens,
+				map[string]float64{}, map[string]float64{}, map[string]float64{}, cacheConfigs, now.Add(-time.Hour), now)
+
+			if len(results) != 1 {
+				t.Fatalf("expected the two names to fold into 1 model, got %d", len(results))
+			}
+			ic := results[0]
+			if ic.Properties.ModelName != "shared" {
+				t.Errorf("model = %q, want shared", ic.Properties.ModelName)
+			}
+			if !floatEq(ic.AllocationTotalCost, 4) {
+				t.Errorf("AllocationTotalCost = %v, want 4", ic.AllocationTotalCost)
+			}
+			if !floatEq(ic.PromptTokens, 120) {
+				t.Errorf("PromptTokens = %v, want 120", ic.PromptTokens)
+			}
+			if !floatEq(ic.GenerationTokens, 12) {
+				t.Errorf("GenerationTokens = %v, want 12", ic.GenerationTokens)
+			}
+			if !ic.CacheConfigKnown || !ic.PrefixCachingEnabled {
+				t.Errorf("cache config known=%v enabled=%v, want the short name's own config",
+					ic.CacheConfigKnown, ic.PrefixCachingEnabled)
+			}
+		})
+	}
+}
+
+// TestReconcileKeys_KeepExact covers the two reconcile variants directly.
+func TestReconcileKeys_KeepExact(t *testing.T) {
+	allocCosts := map[string]*allocationResult{
+		"shared:llm":          {namespace: "llm"},
+		"vendor-a/shared:llm": {namespace: "llm"},
+	}
+	tokens := func() map[string]float64 {
+		return map[string]float64{"shared:llm": 100, "vendor-a/shared:llm": 20, "vendor-b/shared:llm": 3}
+	}
+
+	t.Run("exact matches kept, other names still fold into the short form", func(t *testing.T) {
+		out, remapped := reconcileTokenKeysWith(tokens(), allocCosts, true)
+		if !floatEq(out["shared:llm"], 103) || !floatEq(out["vendor-a/shared:llm"], 20) || len(out) != 2 {
+			t.Errorf("out = %v, want shared:llm=103 vendor-a/shared:llm=20", out)
+		}
+		if _, ok := remapped["vendor-b/shared:llm"]; !ok || len(remapped) != 1 {
+			t.Errorf("only vendor-b/shared:llm should be remapped, got %v", remapped)
+		}
+
+		own, other := &cacheConfig{prefixCachingEnabled: true}, &cacheConfig{}
+		outConfigs, remappedConfigs := reconcileCacheConfigKeysWith(map[string]*cacheConfig{
+			"shared:llm": own, "vendor-a/shared:llm": other,
+		}, allocCosts, true)
+		if outConfigs["shared:llm"] != own || outConfigs["vendor-a/shared:llm"] != other || len(remappedConfigs) != 0 {
+			t.Errorf("cache configs were re-keyed: %v, remapped %v", outConfigs, remappedConfigs)
+		}
+	})
+
+	t.Run("without keepExact the fully-qualified key folds", func(t *testing.T) {
+		out, remapped := reconcileTokenKeysWith(tokens(), allocCosts, false)
+		if !floatEq(out["shared:llm"], 123) || len(out) != 1 {
+			t.Errorf("out = %v, want only shared:llm=123", out)
+		}
+		if len(remapped) != 2 {
+			t.Errorf("expected 2 remapped keys, got %v", remapped)
+		}
+	})
+}
+
+func TestParseKey(t *testing.T) {
+	tests := []struct {
+		key           string
+		wantModel     string
+		wantNamespace string
+	}{
+		// No colon: the whole key is the model.
+		{key: "llama-3", wantModel: "llama-3", wantNamespace: "unknown"},
+		// One colon.
+		{key: "llama-3:llm", wantModel: "llama-3", wantNamespace: "llm"},
+		{key: "org/model:llm", wantModel: "org/model", wantNamespace: "llm"},
+		{key: "llama-3:", wantModel: "llama-3", wantNamespace: ""},
+		// A model name that contains colons: the namespace is after the last.
+		{key: "org/model:fp8:llm", wantModel: "org/model:fp8", wantNamespace: "llm"},
+		{key: "registry:5000/org/model:v1:llm", wantModel: "registry:5000/org/model:v1", wantNamespace: "llm"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.key, func(t *testing.T) {
+			model, namespace := parseKey(tc.key)
+			if model != tc.wantModel || namespace != tc.wantNamespace {
+				t.Errorf("parseKey(%q) = (%q, %q), want (%q, %q)", tc.key, model, namespace, tc.wantModel, tc.wantNamespace)
+			}
+			if tc.wantNamespace != "unknown" {
+				if got := modelNamespaceKey(model, namespace); got != tc.key {
+					t.Errorf("modelNamespaceKey(parseKey(%q)) = %q", tc.key, got)
+				}
+			}
+		})
+	}
+}
+
+// TestCollector_CollectMetrics_ModelNameWithColon checks a served model name
+// that contains a colon end to end under the k8s-aibom source: allocation cost
+// and tokens meet under the full model name and the right namespace.
+func TestCollector_CollectMetrics_ModelNameWithColon(t *testing.T) {
+	setLocalCluster(t)
+	cfg := baseConfig()
+	cfg.ModelSource = ModelSourceK8sAIBOM
+
+	pods := []testPod{
+		{namespace: "llm", pod: "fp8-0", gpuCost: 4},
+		{namespace: "llm", pod: "plain-0", gpuCost: 2},
+	}
+	metricsQuerier := newMockMetricsQuerierWithInferenceMetrics(
+		map[string]float64{"org/model:fp8:llm": 1000, "org/model:llm": 500},
+		map[string]float64{"org/model:fp8:llm": 200, "org/model:llm": 100},
+		nil, nil, nil, nil,
+	)
+	metricsQuerier.SetOverride(source.QueryInferencePodModels, []*source.InferencePodModelResult{
+		{Namespace: "llm", Pod: "fp8-0", Model: "org/model", ServedModel: "org/model:fp8"},
+		{Namespace: "llm", Pod: "plain-0", Model: "org/model"},
+	})
+
+	c, err := NewCollector(cfg, &freshSetQuerier{pods: pods}, metricsQuerier)
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	end := time.Now()
+	results, err := c.CollectMetrics(context.Background(), end.Add(-5*time.Minute), end)
+	if err != nil {
+		t.Fatalf("CollectMetrics: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 models, got %d", len(results))
+	}
+
+	want := map[string]struct {
+		cost   float64
+		tokens float64
+	}{
+		"org/model:fp8": {cost: 4, tokens: 1200},
+		"org/model":     {cost: 2, tokens: 600},
+	}
+	for _, ic := range results {
+		w, ok := want[ic.Properties.ModelName]
+		if !ok {
+			t.Errorf("unexpected model %q (namespace %q)", ic.Properties.ModelName, ic.Properties.Namespace)
+			continue
+		}
+		if ic.Properties.Namespace != "llm" {
+			t.Errorf("%s: namespace = %q, want llm", ic.Properties.ModelName, ic.Properties.Namespace)
+		}
+		if math.Abs(ic.AllocationTotalCost-w.cost) > 1e-9 {
+			t.Errorf("%s: AllocationTotalCost = %v, want %v", ic.Properties.ModelName, ic.AllocationTotalCost, w.cost)
+		}
+		if ic.TotalTokens != w.tokens {
+			t.Errorf("%s: TotalTokens = %v, want %v", ic.Properties.ModelName, ic.TotalTokens, w.tokens)
+		}
+	}
+}

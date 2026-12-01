@@ -447,10 +447,16 @@ func shortNameIndex(allocCosts map[string]*allocationResult) map[string]shortNam
 // reconcileTargetKey returns the allocation key that metric key k must be
 // re-keyed to, and false when k is to be kept as is.
 //
-// A key that equals an allocation key is kept, with one exception that predates
-// the ambiguity rule: when an allocation key in short-name form exists for the
-// same short name and namespace, the fully-qualified key folds into it.
-func reconcileTargetKey(k string, allocCosts map[string]*allocationResult, index map[string]shortNameTarget) (string, bool) {
+// A key that equals an allocation key is kept when keepExact is set. Without
+// it there is one exception, the behaviour of the pod label source: when an
+// allocation key in short-name form exists for the same short name and
+// namespace, the fully-qualified key folds into it. A pod label cannot hold a
+// fully-qualified name, so there the two forms are taken to be one model.
+//
+// keepExact is set for model sources that can name "shared" and
+// "vendor-a/shared" as two models in one namespace. Folding one into the other
+// would merge their tokens and drop the cost of the folded allocation key.
+func reconcileTargetKey(k string, allocCosts map[string]*allocationResult, index map[string]shortNameTarget, keepExact bool) (string, bool) {
 	modelName, namespace := parseKey(k)
 	shortKey := modelNamespaceKey(canonicalModelName(modelName), namespace)
 
@@ -458,7 +464,7 @@ func reconcileTargetKey(k string, allocCosts map[string]*allocationResult, index
 	if !found || target.allocKey == k {
 		return "", false
 	}
-	if _, exact := allocCosts[k]; exact && !target.shortForm {
+	if _, exact := allocCosts[k]; exact && (keepExact || !target.shortForm) {
 		return "", false
 	}
 	return target.allocKey, true
@@ -483,13 +489,20 @@ func reconcileTargetKey(k string, allocCosts map[string]*allocationResult, index
 // Returns both the reconciled map and a set of keys that were remapped (to be
 // excluded later).
 func reconcileTokenKeys(tokens map[string]float64, allocCosts map[string]*allocationResult) (map[string]float64, map[string]struct{}) {
+	return reconcileTokenKeysWith(tokens, allocCosts, false)
+}
+
+// reconcileTokenKeysWith is reconcileTokenKeys with the choice of whether a
+// metric key that equals an allocation key is always kept (see
+// reconcileTargetKey).
+func reconcileTokenKeysWith(tokens map[string]float64, allocCosts map[string]*allocationResult, keepExact bool) (map[string]float64, map[string]struct{}) {
 	index := shortNameIndex(allocCosts)
 
 	out := make(map[string]float64, len(tokens))
 	remappedKeys := make(map[string]struct{})
 
 	for k, v := range tokens {
-		if allocKey, remap := reconcileTargetKey(k, allocCosts, index); remap {
+		if allocKey, remap := reconcileTargetKey(k, allocCosts, index, keepExact); remap {
 			log.Warnf("InferenceCost: remapping metric key %q → %q (model-name mismatch with allocation label)", k, allocKey)
 			out[allocKey] += v
 			remappedKeys[k] = struct{}{}
@@ -508,6 +521,13 @@ func reconcileTokenKeys(tokens map[string]float64, allocCosts map[string]*alloca
 // A config reported under the allocation key itself takes precedence over one
 // re-keyed to it.
 func reconcileCacheConfigKeys(configs map[string]*cacheConfig, allocCosts map[string]*allocationResult) (map[string]*cacheConfig, map[string]struct{}) {
+	return reconcileCacheConfigKeysWith(configs, allocCosts, false)
+}
+
+// reconcileCacheConfigKeysWith is reconcileCacheConfigKeys with the choice of
+// whether a metric key that equals an allocation key is always kept (see
+// reconcileTargetKey).
+func reconcileCacheConfigKeysWith(configs map[string]*cacheConfig, allocCosts map[string]*allocationResult, keepExact bool) (map[string]*cacheConfig, map[string]struct{}) {
 	index := shortNameIndex(allocCosts)
 
 	out := make(map[string]*cacheConfig, len(configs))
@@ -522,12 +542,12 @@ func reconcileCacheConfigKeys(configs map[string]*cacheConfig, allocCosts map[st
 	sort.Strings(keys)
 
 	for _, k := range keys {
-		if _, remap := reconcileTargetKey(k, allocCosts, index); !remap {
+		if _, remap := reconcileTargetKey(k, allocCosts, index, keepExact); !remap {
 			out[k] = configs[k]
 		}
 	}
 	for _, k := range keys {
-		allocKey, remap := reconcileTargetKey(k, allocCosts, index)
+		allocKey, remap := reconcileTargetKey(k, allocCosts, index, keepExact)
 		if !remap {
 			continue
 		}
@@ -555,31 +575,37 @@ func (c *Collector) combineMetrics(
 	// pod label uses only the short name ("model"). Re-keying fires only when a
 	// mismatch is detected; keys that already match are left unchanged.
 	// Track which keys were remapped so we can exclude them from final results.
+	//
+	// With the k8s-aibom model source a short and a fully-qualified name can be
+	// two models in one namespace, so a key that equals an allocation key is
+	// never re-keyed there.
+	keepExact := c.config.ModelSource == ModelSourceK8sAIBOM
+
 	var remappedKeys map[string]struct{}
-	promptTokens, remappedKeys = reconcileTokenKeys(promptTokens, allocCosts)
+	promptTokens, remappedKeys = reconcileTokenKeysWith(promptTokens, allocCosts, keepExact)
 
 	var remapped map[string]struct{}
-	generationTokens, remapped = reconcileTokenKeys(generationTokens, allocCosts)
+	generationTokens, remapped = reconcileTokenKeysWith(generationTokens, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
 
-	inputProcessingTime, remapped = reconcileTokenKeys(inputProcessingTime, allocCosts)
+	inputProcessingTime, remapped = reconcileTokenKeysWith(inputProcessingTime, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
 
-	outputProcessingTime, remapped = reconcileTokenKeys(outputProcessingTime, allocCosts)
+	outputProcessingTime, remapped = reconcileTokenKeysWith(outputProcessingTime, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
 
-	cachedTokens, remapped = reconcileTokenKeys(cachedTokens, allocCosts)
+	cachedTokens, remapped = reconcileTokenKeysWith(cachedTokens, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
 
-	cacheConfigs, remapped = reconcileCacheConfigKeys(cacheConfigs, allocCosts)
+	cacheConfigs, remapped = reconcileCacheConfigKeysWith(cacheConfigs, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
@@ -672,8 +698,10 @@ func modelNamespaceKey(modelName, namespace string) string {
 	return modelName + ":" + namespace
 }
 
+// parseKey splits a key built by modelNamespaceKey. The split is at the last
+// colon: a namespace cannot contain one, a model name can ("org/model:fp8").
 func parseKey(key string) (modelName, namespace string) {
-	idx := strings.IndexByte(key, ':')
+	idx := strings.LastIndexByte(key, ':')
 	if idx < 0 {
 		return key, "unknown"
 	}
