@@ -2363,6 +2363,29 @@ type SavingsPlanData struct {
 	MostRecentDate string
 }
 
+// athenaCell returns false when the cell is missing or NULL.
+func athenaCell(row athenaTypes.Row, i int) (string, bool) {
+	if i >= len(row.Data) || row.Data[i].VarCharValue == nil {
+		return "", false
+	}
+	return *row.Data[i].VarCharValue, true
+}
+
+// commitmentFromRow returns false for rows without a resource ID.
+func commitmentFromRow(row athenaTypes.Row) (resourceID, arn string, cost float64, ok bool) {
+	resourceID, ok = athenaCell(row, 2)
+	if !ok || resourceID == "" {
+		return "", "", 0, false
+	}
+	arn, _ = athenaCell(row, 1)
+	costValue, _ := athenaCell(row, 3)
+	cost, err := strconv.ParseFloat(costValue, 64)
+	if err != nil {
+		log.Infof("Error converting `%s` from float ", costValue)
+	}
+	return resourceID, arn, cost, true
+}
+
 func (aws *AWS) GetSavingsPlanDataFromAthena() error {
 	cfg, err := aws.GetConfig()
 	if err != nil {
@@ -2415,23 +2438,25 @@ func (aws *AWS) GetSavingsPlanDataFromAthena() error {
 		}
 		page++
 		for _, r := range iter {
-			d := *r.Data[0].VarCharValue
+			d, ok := athenaCell(r, 0)
+			if !ok {
+				continue
+			}
+			resourceID, arn, cost, ok := commitmentFromRow(r)
+			if !ok {
+				continue
+			}
 			if mostRecentDate == "" {
 				mostRecentDate = d
 			} else if mostRecentDate != d { // Get all most recent assignments
 				break
 			}
-			cost, err := strconv.ParseFloat(*r.Data[3].VarCharValue, 64)
-			if err != nil {
-				log.Infof("Error converting `%s` from float ", *r.Data[3].VarCharValue)
-			}
-			r := &SavingsPlanData{
-				ResourceID:     *r.Data[2].VarCharValue,
+			aws.SavingsPlanDataByInstanceID[resourceID] = &SavingsPlanData{
+				ResourceID:     resourceID,
 				EffectiveCost:  cost,
-				SavingsPlanARN: *r.Data[1].VarCharValue,
+				SavingsPlanARN: arn,
 				MostRecentDate: d,
 			}
-			aws.SavingsPlanDataByInstanceID[r.ResourceID] = r
 		}
 		log.Debugf("Found %d savings plan applied instances", len(aws.SavingsPlanDataByInstanceID))
 		for k, r := range aws.SavingsPlanDataByInstanceID {
@@ -2495,7 +2520,7 @@ func (aws *AWS) GetReservationDataFromAthena() error {
 		reservation_effective_cost
 	FROM %s as cost_data
 	WHERE line_item_usage_start_date BETWEEN date '%s' AND date '%s'
-	AND reservation_reservation_a_r_n <> '' ORDER BY
+	AND line_item_line_item_type = 'DiscountedUsage' ORDER BY
 	line_item_usage_start_date DESC`
 
 	page := 0
@@ -2519,23 +2544,25 @@ func (aws *AWS) GetReservationDataFromAthena() error {
 		}
 		page++
 		for _, r := range iter {
-			d := *r.Data[0].VarCharValue
+			d, ok := athenaCell(r, 0)
+			if !ok {
+				continue
+			}
+			resourceID, arn, cost, ok := commitmentFromRow(r)
+			if !ok {
+				continue
+			}
 			if mostRecentDate == "" {
 				mostRecentDate = d
 			} else if mostRecentDate != d { // Get all most recent assignments
 				break
 			}
-			cost, err := strconv.ParseFloat(*r.Data[3].VarCharValue, 64)
-			if err != nil {
-				log.Infof("Error converting `%s` from float ", *r.Data[3].VarCharValue)
-			}
-			r := &RIData{
-				ResourceID:     *r.Data[2].VarCharValue,
+			aws.RIPricingByInstanceID[resourceID] = &RIData{
+				ResourceID:     resourceID,
 				EffectiveCost:  cost,
-				ReservationARN: *r.Data[1].VarCharValue,
+				ReservationARN: arn,
 				MostRecentDate: d,
 			}
-			aws.RIPricingByInstanceID[r.ResourceID] = r
 		}
 		log.Debugf("Found %d reserved instances", len(aws.RIPricingByInstanceID))
 		for k, r := range aws.RIPricingByInstanceID {
