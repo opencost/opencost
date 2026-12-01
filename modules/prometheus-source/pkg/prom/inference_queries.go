@@ -2,6 +2,7 @@ package prom
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -152,18 +153,51 @@ func (pds *PrometheusMetricsQuerier) QueryInferencePodModels(start, end time.Tim
 		effectiveEnd = now
 	}
 
-	// Look back over the whole window so that a pod which ran earlier in the
-	// window but is gone at its end still resolves to its model.
-	windowMinutes := int(effectiveEnd.Sub(start).Minutes())
-	if windowMinutes < 2 {
-		windowMinutes = 2
-	}
-
-	query := fmt.Sprintf(`max by (namespace, pod, model, served_model) (last_over_time(aibom_pod_info{category="inference"}[%dm] @ %d))`, windowMinutes, effectiveEnd.Unix())
+	query := inferencePodModelsQuery(pds.promConfig, start, effectiveEnd)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, effectiveEnd.Unix(), query)
 
 	ctx := pds.promContexts.NewNamedContext(ClusterContextName)
 	return source.NewFuture(source.DecodeInferencePodModelResult, ctx.QueryAtTime(query, effectiveEnd))
+}
+
+// inferencePodModelsQuery builds the aibom_pod_info query for [start, end].
+//
+// The series names the pod it describes in its own namespace and pod labels.
+// When it is scraped without honorLabels those collide with the labels of the
+// scrape target: Prometheus keeps the series' values as exported_namespace and
+// exported_pod, and namespace and pod then name the k8s-aibom controller. The
+// two label_replace calls copy the exported values back when they are present,
+// so both scrape configurations give the namespace and pod of the model's pod.
+//
+// Like the allocation queries, the query honours the configured cluster filter
+// and groups by the configured cluster label, so that same-named pods in two
+// clusters stay apart.
+func inferencePodModelsQuery(cfg *OpenCostPrometheusConfig, start, end time.Time) string {
+	// Look back over the whole window so that a pod which ran earlier in the
+	// window but is gone at its end still resolves to its model. Rounded up to
+	// whole minutes: truncating would miss samples at the start of the window.
+	windowMinutes := int(math.Ceil(end.Sub(start).Minutes()))
+	if windowMinutes < 2 {
+		windowMinutes = 2
+	}
+
+	// ClusterFilter is empty unless the current-cluster filter is enabled, in
+	// which case it is a single matcher such as cluster_id="cluster-one".
+	selector := `category="inference"`
+	if cfg.ClusterFilter != "" {
+		selector += ", " + cfg.ClusterFilter
+	}
+
+	groupBy := "namespace, pod, model, served_model"
+	if cfg.ClusterLabel != "" {
+		groupBy = cfg.ClusterLabel + ", " + groupBy
+	}
+
+	series := fmt.Sprintf(`last_over_time(aibom_pod_info{%s}[%dm] @ %d)`, selector, windowMinutes, end.Unix())
+	series = fmt.Sprintf(`label_replace(%s, "namespace", "$1", "exported_namespace", "(.+)")`, series)
+	series = fmt.Sprintf(`label_replace(%s, "pod", "$1", "exported_pod", "(.+)")`, series)
+
+	return fmt.Sprintf(`max by (%s) (%s)`, groupBy, series)
 }
 
 // Decoder functions

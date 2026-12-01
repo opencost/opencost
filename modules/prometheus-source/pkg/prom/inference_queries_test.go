@@ -147,10 +147,10 @@ func TestQueryInferenceProcessingTime_GroupsByModelAndNamespace(t *testing.T) {
 	}
 }
 
-// TestQueryInferencePodModels_Query pins the series and the labels the pod to
-// model query reads. The collector keys pods on namespace and pod and takes the
-// model name from served_model or model, so dropping any of the four would
-// silently break the k8s-aibom model source.
+// TestQueryInferencePodModels_Query pins the pod to model query. The collector
+// keys pods on cluster, namespace and pod and takes the model name from
+// served_model or model, so dropping any of them, the exported_* normalisation
+// or the inference filter would silently break the k8s-aibom model source.
 func TestQueryInferencePodModels_Query(t *testing.T) {
 	end := time.Now()
 	start := end.Add(-time.Hour)
@@ -171,12 +171,86 @@ func TestQueryInferencePodModels_Query(t *testing.T) {
 	if len(queries) != 1 {
 		t.Fatalf("expected 1 query, got %d: %v", len(queries), queries)
 	}
-	for _, want := range []string{
-		`aibom_pod_info{category="inference"}[60m]`,
-		"by (namespace, pod, model, served_model)",
-	} {
-		if !strings.Contains(queries[0], want) {
-			t.Errorf("query does not contain %q: %s", want, queries[0])
-		}
+	want := inferencePodModelsQuery(&OpenCostPrometheusConfig{ClusterLabel: "cluster_id"}, start, end)
+	if queries[0] != want {
+		t.Errorf("query sent to Prometheus:\n%s\nwant:\n%s", queries[0], want)
+	}
+}
+
+func TestInferencePodModelsQuery(t *testing.T) {
+	end := time.Unix(1800000000, 0)
+
+	tests := []struct {
+		name   string
+		cfg    *OpenCostPrometheusConfig
+		window time.Duration
+		want   string
+	}{
+		{
+			name:   "no cluster filter",
+			cfg:    &OpenCostPrometheusConfig{ClusterLabel: "cluster_id"},
+			window: time.Hour,
+			want: `max by (cluster_id, namespace, pod, model, served_model) (` +
+				`label_replace(label_replace(` +
+				`last_over_time(aibom_pod_info{category="inference"}[60m] @ 1800000000), ` +
+				`"namespace", "$1", "exported_namespace", "(.+)"), ` +
+				`"pod", "$1", "exported_pod", "(.+)"))`,
+		},
+		{
+			name:   "cluster filter",
+			cfg:    &OpenCostPrometheusConfig{ClusterLabel: "cluster_id", ClusterFilter: `cluster_id="cluster-one"`},
+			window: time.Hour,
+			want: `max by (cluster_id, namespace, pod, model, served_model) (` +
+				`label_replace(label_replace(` +
+				`last_over_time(aibom_pod_info{category="inference", cluster_id="cluster-one"}[60m] @ 1800000000), ` +
+				`"namespace", "$1", "exported_namespace", "(.+)"), ` +
+				`"pod", "$1", "exported_pod", "(.+)"))`,
+		},
+		{
+			name:   "custom cluster label",
+			cfg:    &OpenCostPrometheusConfig{ClusterLabel: "cluster", ClusterFilter: `cluster="cluster-one"`},
+			window: time.Hour,
+			want: `max by (cluster, namespace, pod, model, served_model) (` +
+				`label_replace(label_replace(` +
+				`last_over_time(aibom_pod_info{category="inference", cluster="cluster-one"}[60m] @ 1800000000), ` +
+				`"namespace", "$1", "exported_namespace", "(.+)"), ` +
+				`"pod", "$1", "exported_pod", "(.+)"))`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := inferencePodModelsQuery(tc.cfg, end.Add(-tc.window), end); got != tc.want {
+				t.Errorf("query:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestInferencePodModelsQuery_Lookback checks that the lookback covers the
+// whole window: a window that is not a whole number of minutes is rounded up.
+func TestInferencePodModelsQuery_Lookback(t *testing.T) {
+	end := time.Unix(1800000000, 0)
+	cfg := &OpenCostPrometheusConfig{ClusterLabel: "cluster_id"}
+
+	tests := []struct {
+		window time.Duration
+		want   string
+	}{
+		{window: 2*time.Minute + 59*time.Second, want: "[3m]"},
+		{window: 2*time.Minute + time.Second, want: "[3m]"},
+		{window: 3 * time.Minute, want: "[3m]"},
+		{window: time.Hour, want: "[60m]"},
+		{window: 59*time.Minute + 30*time.Second, want: "[60m]"},
+		// The minimum lookback is two minutes.
+		{window: 30 * time.Second, want: "[2m]"},
+		{window: 0, want: "[2m]"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.window.String(), func(t *testing.T) {
+			got := inferencePodModelsQuery(cfg, end.Add(-tc.window), end)
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("window %s: query does not contain %s: %s", tc.window, tc.want, got)
+			}
+		})
 	}
 }

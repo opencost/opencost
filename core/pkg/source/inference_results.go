@@ -29,6 +29,9 @@ type InferenceCacheConfigResult struct {
 // aibom_pod_info series. A pod that serves several models has one result per
 // model.
 type InferencePodModelResult struct {
+	// Cluster is the value of the configured cluster label, empty when the
+	// series does not carry it.
+	Cluster   string
 	Namespace string
 	Pod       string
 	// Model is the model identity as the workload declares it.

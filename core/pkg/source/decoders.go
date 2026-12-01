@@ -2236,12 +2236,14 @@ func DecodeInferenceCacheConfigResult(result *QueryResult) *InferenceCacheConfig
 }
 
 func DecodeInferencePodModelResult(result *QueryResult) *InferencePodModelResult {
+	cluster, _ := result.GetCluster()
 	namespace, _ := result.GetString("namespace")
 	pod, _ := result.GetString("pod")
 	model, _ := result.GetString("model")
 	servedModel, _ := result.GetString("served_model")
 
 	return &InferencePodModelResult{
+		Cluster:     cluster,
 		Namespace:   namespace,
 		Pod:         pod,
 		Model:       model,

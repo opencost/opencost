@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/pkg/env"
@@ -16,8 +17,20 @@ import (
 // under which AggregateBy looks a pod label up.
 const sanitizedModelLabel = "llm_d_ai_model"
 
+// testCluster is the cluster of the test allocations unless a testPod names
+// another one.
+const testCluster = "cluster-one"
+
+// setLocalCluster makes testCluster the local cluster ID, which is the cluster
+// a series without a cluster label is taken to belong to.
+func setLocalCluster(t *testing.T) {
+	t.Helper()
+	t.Setenv(coreenv.ClusterIDEnvVar, testCluster)
+}
+
 // testPod describes one pod-level allocation for the model source tests.
 type testPod struct {
+	cluster   string
 	namespace string
 	pod       string
 	gpuCost   float64
@@ -32,6 +45,10 @@ func newPodAllocationSet(pods []testPod) *opencost.AllocationSet {
 	start := end.Add(-5 * time.Minute)
 	as := opencost.NewAllocationSet(start, end)
 	for _, p := range pods {
+		cluster := p.cluster
+		if cluster == "" {
+			cluster = testCluster
+		}
 		var labels opencost.AllocationLabels
 		if p.labels != nil {
 			labels = opencost.AllocationLabels{}
@@ -40,12 +57,12 @@ func newPodAllocationSet(pods []testPod) *opencost.AllocationSet {
 			}
 		}
 		as.Set(&opencost.Allocation{
-			Name:    fmt.Sprintf("cluster-one/node-1/%s/%s/server", p.namespace, p.pod),
+			Name:    fmt.Sprintf("%s/node-1/%s/%s/server", cluster, p.namespace, p.pod),
 			Start:   start,
 			End:     end,
 			GPUCost: p.gpuCost,
 			Properties: &opencost.AllocationProperties{
-				Cluster:   "cluster-one",
+				Cluster:   cluster,
 				Node:      "node-1",
 				Namespace: p.namespace,
 				Pod:       p.pod,
@@ -172,6 +189,7 @@ func TestDefaultConfig_ModelSource(t *testing.T) {
 }
 
 func TestCollector_QueryPodModels(t *testing.T) {
+	setLocalCluster(t)
 	end := time.Now()
 	start := end.Add(-5 * time.Minute)
 
@@ -191,6 +209,8 @@ func TestCollector_QueryPodModels(t *testing.T) {
 		{Namespace: "llm", Pod: "multi-0", Model: "model-a"},
 		// A workload with no attributed model has an empty identity.
 		{Namespace: "llm", Pod: "unknown-0"},
+		// A series with a cluster label keeps its cluster.
+		{Cluster: "cluster-two", Namespace: "llm", Pod: "plain-0", Model: "other/model"},
 		// Incomplete series are ignored.
 		{Namespace: "", Pod: "no-namespace", Model: "model-a"},
 		{Namespace: "llm", Pod: "", Model: "model-a"},
@@ -211,10 +231,12 @@ func TestCollector_QueryPodModels(t *testing.T) {
 
 		got := c.queryPodModels(start, end)
 		want := map[string]string{
-			"llm/aliased-0": "llama-3",
-			"llm/plain-0":   "google/gemma-3-4b-it",
-			"other/plain-0": "mistral-7b",
-			"llm/repeat-0":  "a",
+			// No cluster label on the series: the local cluster.
+			"cluster-one/llm/aliased-0": "llama-3",
+			"cluster-one/llm/plain-0":   "google/gemma-3-4b-it",
+			"cluster-one/other/plain-0": "mistral-7b",
+			"cluster-one/llm/repeat-0":  "a",
+			"cluster-two/llm/plain-0":   "other/model",
 		}
 		if len(got) != len(want) {
 			t.Fatalf("pod models = %v, want %v", got, want)
@@ -258,7 +280,7 @@ func TestApplyPodModels_DoesNotModifySharedLabels(t *testing.T) {
 	}
 	as.Set(alloc)
 
-	applyPodModels(as, map[string]string{"llm/pod-0": "org/from-series"}, "llm-d.ai/model")
+	applyPodModels(as, map[string]string{"/llm/pod-0": "org/from-series"}, "llm-d.ai/model")
 
 	if got := alloc.Properties.Labels[sanitizedModelLabel]; got != "org/from-series" {
 		t.Errorf("model label on the allocation = %q, want %q", got, "org/from-series")
@@ -274,6 +296,7 @@ func TestApplyPodModels_DoesNotModifySharedLabels(t *testing.T) {
 // TestCollector_QueryAllocationCosts_ModelSource runs the real AggregateBy
 // grouping for both model sources.
 func TestCollector_QueryAllocationCosts_ModelSource(t *testing.T) {
+	setLocalCluster(t)
 	labelled := func(model string) map[string]string {
 		return map[string]string{sanitizedModelLabel: model}
 	}
@@ -385,6 +408,7 @@ func TestCollector_QueryAllocationCosts_ModelSource(t *testing.T) {
 // TestCollector_CollectMetrics_K8sAIBOMSource checks that allocation cost
 // named from the series joins the vLLM token metrics on model_name.
 func TestCollector_CollectMetrics_K8sAIBOMSource(t *testing.T) {
+	setLocalCluster(t)
 	cfg := baseConfig()
 	cfg.ModelSource = ModelSourceK8sAIBOM
 
@@ -437,4 +461,189 @@ func TestCollector_CollectMetrics_K8sAIBOMSource(t *testing.T) {
 			t.Errorf("%s: TotalTokens = %v, want %v", ic.Properties.ModelName, ic.TotalTokens, w.tokens)
 		}
 	}
+}
+
+// TestCollector_QueryAllocationCosts_Clusters covers the cluster part of the
+// pod lookup.
+func TestCollector_QueryAllocationCosts_Clusters(t *testing.T) {
+	// The same namespace and pod name in two clusters, neither labelled.
+	pods := []testPod{
+		{cluster: "cluster-one", namespace: "llm", pod: "vllm-0", gpuCost: 4},
+		{cluster: "cluster-two", namespace: "llm", pod: "vllm-0", gpuCost: 2},
+	}
+
+	t.Run("single cluster, series without a cluster label", func(t *testing.T) {
+		setLocalCluster(t)
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		got := allocationCostsByKey(t, cfg, pods[:1], podModelsQuerier([]*source.InferencePodModelResult{
+			{Namespace: "llm", Pod: "vllm-0", Model: "org/model-a"},
+		}))
+		assertCosts(t, got, map[string]float64{"org/model-a:llm": 4})
+	})
+
+	t.Run("two clusters, only one exports the series", func(t *testing.T) {
+		setLocalCluster(t)
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		got := allocationCostsByKey(t, cfg, pods, podModelsQuerier([]*source.InferencePodModelResult{
+			{Cluster: "cluster-two", Namespace: "llm", Pod: "vllm-0", Model: "org/model-b"},
+		}))
+		// The pod in cluster-one has neither series nor label and is not
+		// attributed; it must not take the model of its namesake.
+		assertCosts(t, got, map[string]float64{"org/model-b:llm": 2})
+	})
+
+	t.Run("two clusters, each with its own model", func(t *testing.T) {
+		setLocalCluster(t)
+		cfg := baseConfig()
+		cfg.ModelSource = ModelSourceK8sAIBOM
+		got := allocationCostsByKey(t, cfg, pods, podModelsQuerier([]*source.InferencePodModelResult{
+			{Cluster: "cluster-one", Namespace: "llm", Pod: "vllm-0", Model: "org/model-a"},
+			{Cluster: "cluster-two", Namespace: "llm", Pod: "vllm-0", Model: "org/model-b"},
+		}))
+		if len(got) != 2 {
+			t.Fatalf("expected one key per model, got %v", got)
+		}
+		var total float64
+		for _, cost := range got {
+			total += cost
+		}
+		if math.Abs(total-6) > 1e-9 {
+			t.Errorf("total cost = %v, want 6", total)
+		}
+	})
+}
+
+// TestApplyPodModels_PodUIDSuffix checks that a pod named "<pod name> <uid>",
+// as the allocation layer names it with pod UID ingestion, is looked up by its
+// name and keeps its property.
+func TestApplyPodModels_PodUIDSuffix(t *testing.T) {
+	const podWithUID = "vllm-0 0f9e3c1a-8c7b-4d7e-9a53-2f1f6f0c9d11"
+
+	as := newPodAllocationSet(nil)
+	alloc := &opencost.Allocation{
+		Name: "cluster-one/node-1/llm/" + podWithUID + "/server",
+		Properties: &opencost.AllocationProperties{
+			Cluster:   "cluster-one",
+			Namespace: "llm",
+			Pod:       podWithUID,
+		},
+	}
+	as.Set(alloc)
+
+	applyPodModels(as, map[string]string{podModelKey("cluster-one", "llm", "vllm-0"): "org/model-a"}, "llm-d.ai/model")
+
+	if got := alloc.Properties.Labels[sanitizedModelLabel]; got != "org/model-a" {
+		t.Errorf("model label on the allocation = %q, want %q", got, "org/model-a")
+	}
+	if alloc.Properties.Pod != podWithUID {
+		t.Errorf("pod property was changed to %q", alloc.Properties.Pod)
+	}
+}
+
+// TestReconcileKeys_SameShortNameTwoVendors covers two allocation keys that
+// reduce to the same short model name in one namespace. Metric keys that equal
+// an allocation key stay where they are, and a key that matches neither is not
+// folded into either of them. Repeated, because the maps are walked in random
+// order and a wrong result would only show for some orders.
+func TestReconcileKeys_SameShortNameTwoVendors(t *testing.T) {
+	allocCosts := map[string]*allocationResult{
+		"vendor-a/shared:llm": {allocationTotalCost: 4, namespace: "llm"},
+		"vendor-b/shared:llm": {allocationTotalCost: 2, namespace: "llm"},
+	}
+
+	for i := 0; i < 200; i++ {
+		tokens := map[string]float64{
+			"vendor-a/shared:llm": 100,
+			"vendor-b/shared:llm": 20,
+			// Same short name, matches no allocation key: ambiguous.
+			"vendor-c/shared:llm": 3,
+		}
+		out, remapped := reconcileTokenKeys(tokens, allocCosts)
+		if len(remapped) != 0 {
+			t.Fatalf("run %d: no key may be remapped, got %v", i, remapped)
+		}
+		for key, want := range tokens {
+			if got, ok := out[key]; !ok || !floatEq(got, want) {
+				t.Fatalf("run %d: out[%q] = %v (ok=%v), want %v", i, key, got, ok, want)
+			}
+		}
+		if len(out) != len(tokens) {
+			t.Fatalf("run %d: got %d keys %v, want %d", i, len(out), out, len(tokens))
+		}
+
+		on, off := &cacheConfig{prefixCachingEnabled: true}, &cacheConfig{}
+		configs := map[string]*cacheConfig{
+			"vendor-a/shared:llm": on,
+			"vendor-b/shared:llm": off,
+			"vendor-c/shared:llm": on,
+		}
+		outConfigs, remappedConfigs := reconcileCacheConfigKeys(configs, allocCosts)
+		if len(remappedConfigs) != 0 {
+			t.Fatalf("run %d: no cache config key may be remapped, got %v", i, remappedConfigs)
+		}
+		for key, want := range configs {
+			if outConfigs[key] != want {
+				t.Fatalf("run %d: cache config for %q was replaced", i, key)
+			}
+		}
+	}
+}
+
+// TestReconcileKeys_ShortNameRemapStillApplies checks the cases the ambiguity
+// rule must not change: a single fully-qualified allocation key, and a
+// short-form allocation key next to fully-qualified ones.
+func TestReconcileKeys_ShortNameRemapStillApplies(t *testing.T) {
+	t.Run("one allocation key for the short name", func(t *testing.T) {
+		allocCosts := map[string]*allocationResult{
+			"vendor-a/shared:llm": {namespace: "llm"},
+		}
+		out, remapped := reconcileTokenKeys(map[string]float64{
+			"vendor-a/shared:llm": 100,
+			"shared:llm":          5,
+		}, allocCosts)
+		if got := out["vendor-a/shared:llm"]; !floatEq(got, 105) {
+			t.Errorf("vendor-a/shared:llm = %v, want 105", got)
+		}
+		if _, ok := remapped["shared:llm"]; !ok || len(remapped) != 1 {
+			t.Errorf("only shared:llm should be remapped, got %v", remapped)
+		}
+	})
+
+	t.Run("short-form allocation key wins over two vendors", func(t *testing.T) {
+		allocCosts := map[string]*allocationResult{
+			"shared:llm":          {namespace: "llm"},
+			"vendor-a/shared:llm": {namespace: "llm"},
+			"vendor-b/shared:llm": {namespace: "llm"},
+		}
+		for i := 0; i < 200; i++ {
+			out, remapped := reconcileTokenKeys(map[string]float64{
+				"shared:llm":          1,
+				"vendor-c/shared:llm": 10,
+			}, allocCosts)
+			if got := out["shared:llm"]; !floatEq(got, 11) {
+				t.Fatalf("run %d: shared:llm = %v, want 11", i, got)
+			}
+			if _, ok := remapped["vendor-c/shared:llm"]; !ok || len(remapped) != 1 {
+				t.Fatalf("run %d: only vendor-c/shared:llm should be remapped, got %v", i, remapped)
+			}
+		}
+	})
+
+	t.Run("cache config under the allocation key takes precedence", func(t *testing.T) {
+		allocCosts := map[string]*allocationResult{
+			"shared:llm": {namespace: "llm"},
+		}
+		own, other := &cacheConfig{prefixCachingEnabled: true}, &cacheConfig{}
+		for i := 0; i < 200; i++ {
+			out, _ := reconcileCacheConfigKeys(map[string]*cacheConfig{
+				"shared:llm":          own,
+				"vendor-a/shared:llm": other,
+			}, allocCosts)
+			if out["shared:llm"] != own || len(out) != 1 {
+				t.Fatalf("run %d: expected only the allocation key's own config, got %v", i, out)
+			}
+		}
+	})
 }

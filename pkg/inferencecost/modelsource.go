@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
 )
@@ -36,7 +37,7 @@ func parseModelSource(raw string) string {
 }
 
 // queryPodModels returns the model name of each pod that has exactly one model
-// identity in aibom_pod_info, keyed by podModelKey. It returns nil when the
+// identity in aibom_pod_info, keyed by podModelKey (cluster, namespace and pod). It returns nil when the
 // model source is the pod label, when the series cannot be queried and when no
 // series exists; a nil or empty map leaves grouping by label unchanged.
 //
@@ -73,7 +74,14 @@ func (c *Collector) queryPodModels(start, end time.Time) map[string]string {
 			continue
 		}
 
-		key := podModelKey(result.Namespace, result.Pod)
+		// A series without the cluster label belongs to the local cluster, the
+		// same default the allocation layer applies to its own query results.
+		cluster := result.Cluster
+		if cluster == "" {
+			cluster = coreenv.GetClusterID()
+		}
+
+		key := podModelKey(cluster, result.Namespace, result.Pod)
 		if existing, ok := podModels[key]; ok && existing != modelName {
 			ambiguous[key] = struct{}{}
 			continue
@@ -111,7 +119,11 @@ func applyPodModels(as *opencost.AllocationSet, podModels map[string]string, mod
 		if alloc == nil || alloc.Properties == nil || alloc.Properties.Pod == "" {
 			continue
 		}
-		modelName, ok := podModels[podModelKey(alloc.Properties.Namespace, alloc.Properties.Pod)]
+		// With pod UID ingestion the allocation layer names a pod
+		// "<pod name> <uid>"; the series knows it by name alone. The property
+		// itself is left as it is.
+		podName, _, _ := strings.Cut(alloc.Properties.Pod, " ")
+		modelName, ok := podModels[podModelKey(alloc.Properties.Cluster, alloc.Properties.Namespace, podName)]
 		if !ok {
 			continue
 		}
@@ -125,6 +137,6 @@ func applyPodModels(as *opencost.AllocationSet, podModels map[string]string, mod
 	}
 }
 
-func podModelKey(namespace, pod string) string {
-	return namespace + "/" + pod
+func podModelKey(cluster, namespace, pod string) string {
+	return cluster + "/" + namespace + "/" + pod
 }

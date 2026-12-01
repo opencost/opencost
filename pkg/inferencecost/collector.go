@@ -3,6 +3,7 @@ package inferencecost
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -401,6 +402,68 @@ func canonicalModelName(modelName string) string {
 	return modelName
 }
 
+// shortNameTarget is the allocation key that metric keys sharing one short
+// model name and namespace are re-keyed to.
+type shortNameTarget struct {
+	allocKey string
+	// shortForm is true when allocKey is itself in short-name form.
+	shortForm bool
+}
+
+// shortNameIndex maps normalizedShortName:namespace to the allocation key a
+// metric key with that short name may be re-keyed to. An allocation key that is
+// already in short-name form always wins. Otherwise the short name has a target
+// only when exactly one allocation key reduces to it: with two or more (for
+// example "vendor-a/shared" and "vendor-b/shared" in one namespace) the short
+// name is ambiguous and is left out of the index.
+func shortNameIndex(allocCosts map[string]*allocationResult) map[string]shortNameTarget {
+	index := make(map[string]shortNameTarget, len(allocCosts))
+	ambiguous := make(map[string]struct{})
+	for allocKey := range allocCosts {
+		modelName, namespace := parseKey(allocKey)
+		shortName := canonicalModelName(modelName)
+		shortKey := modelNamespaceKey(shortName, namespace)
+
+		if modelName == shortName {
+			index[shortKey] = shortNameTarget{allocKey: allocKey, shortForm: true}
+			continue
+		}
+		if existing, found := index[shortKey]; found {
+			if !existing.shortForm {
+				ambiguous[shortKey] = struct{}{}
+			}
+			continue
+		}
+		index[shortKey] = shortNameTarget{allocKey: allocKey}
+	}
+	for shortKey := range ambiguous {
+		if !index[shortKey].shortForm {
+			delete(index, shortKey)
+		}
+	}
+	return index
+}
+
+// reconcileTargetKey returns the allocation key that metric key k must be
+// re-keyed to, and false when k is to be kept as is.
+//
+// A key that equals an allocation key is kept, with one exception that predates
+// the ambiguity rule: when an allocation key in short-name form exists for the
+// same short name and namespace, the fully-qualified key folds into it.
+func reconcileTargetKey(k string, allocCosts map[string]*allocationResult, index map[string]shortNameTarget) (string, bool) {
+	modelName, namespace := parseKey(k)
+	shortKey := modelNamespaceKey(canonicalModelName(modelName), namespace)
+
+	target, found := index[shortKey]
+	if !found || target.allocKey == k {
+		return "", false
+	}
+	if _, exact := allocCosts[k]; exact && !target.shortForm {
+		return "", false
+	}
+	return target.allocKey, true
+}
+
 // reconcileTokenKeys re-keys entries only when there is a confirmed mismatch
 // between the metric key and the allocation-backed model key for the same
 // namespace.
@@ -412,83 +475,67 @@ func canonicalModelName(modelName string) string {
 //     different vendor/org prefix:
 //     "MiniMaxAI/MiniMax-M2.7:llm-d-pic" -> "MiniMax-M2.7:llm-d-pic"
 //
-// Exact matches are preserved. Keys with no matching allocation-backed target
-// are also preserved unchanged. A warning is logged for every remapped key so
+// Exact matches are preserved. Keys with no matching allocation-backed target,
+// or whose short name matches more than one allocation key, are also preserved
+// unchanged (see shortNameIndex). A warning is logged for every remapped key so
 // the mismatch is auditable.
 //
 // Returns both the reconciled map and a set of keys that were remapped (to be
 // excluded later).
 func reconcileTokenKeys(tokens map[string]float64, allocCosts map[string]*allocationResult) (map[string]float64, map[string]struct{}) {
-	// Build index: normalizedShortName:namespace -> allocKey, preferring
-	// allocation keys that are already in short-name form.
-	shortIndex := make(map[string]string, len(allocCosts))
-	for allocKey := range allocCosts {
-		modelName, namespace := parseKey(allocKey)
-		shortName := canonicalModelName(modelName)
-		shortKey := modelNamespaceKey(shortName, namespace)
-
-		if existing, found := shortIndex[shortKey]; found {
-			existingModelName, _ := parseKey(existing)
-			if existingModelName == shortName {
-				continue
-			}
-		}
-		shortIndex[shortKey] = allocKey
-	}
+	index := shortNameIndex(allocCosts)
 
 	out := make(map[string]float64, len(tokens))
 	remappedKeys := make(map[string]struct{})
 
 	for k, v := range tokens {
-		modelName, namespace := parseKey(k)
-		shortName := canonicalModelName(modelName)
-		shortKey := modelNamespaceKey(shortName, namespace)
-
-		if allocKey, found := shortIndex[shortKey]; found {
-			if k != allocKey {
-				log.Warnf("InferenceCost: remapping metric key %q → %q (model-name mismatch with allocation label)", k, allocKey)
-				out[allocKey] += v
-				remappedKeys[k] = struct{}{}
-				continue
-			}
+		if allocKey, remap := reconcileTargetKey(k, allocCosts, index); remap {
+			log.Warnf("InferenceCost: remapping metric key %q → %q (model-name mismatch with allocation label)", k, allocKey)
+			out[allocKey] += v
+			remappedKeys[k] = struct{}{}
+			continue
 		}
 
-		out[k] = v
+		// Added, not assigned: a remapped key may already have been folded
+		// into this one.
+		out[k] += v
 	}
 	return out, remappedKeys
 }
 
 // reconcileCacheConfigKeys re-keys a cacheConfig map the same way reconcileTokenKeys
 // does for float64 maps — handling fully-qualified vs short model name mismatches.
+// A config reported under the allocation key itself takes precedence over one
+// re-keyed to it.
 func reconcileCacheConfigKeys(configs map[string]*cacheConfig, allocCosts map[string]*allocationResult) (map[string]*cacheConfig, map[string]struct{}) {
-	shortIndex := make(map[string]string, len(allocCosts))
-	for allocKey := range allocCosts {
-		modelName, namespace := parseKey(allocKey)
-		shortName := canonicalModelName(modelName)
-		shortKey := modelNamespaceKey(shortName, namespace)
-		if _, exists := shortIndex[shortKey]; !exists {
-			shortIndex[shortKey] = allocKey
-		}
-	}
+	index := shortNameIndex(allocCosts)
 
 	out := make(map[string]*cacheConfig, len(configs))
 	remappedKeys := make(map[string]struct{})
 
-	for k, v := range configs {
-		modelName, namespace := parseKey(k)
-		shortName := canonicalModelName(modelName)
-		shortKey := modelNamespaceKey(shortName, namespace)
+	// Sorted so that the outcome does not depend on map order when several
+	// keys are re-keyed to the same allocation key.
+	keys := make([]string, 0, len(configs))
+	for k := range configs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 
-		if allocKey, found := shortIndex[shortKey]; found {
-			if k != allocKey {
-				log.Warnf("InferenceCost: remapping cache config key %q → %q (model-name mismatch with allocation label)", k, allocKey)
-				out[allocKey] = v
-				remappedKeys[k] = struct{}{}
-				continue
-			}
+	for _, k := range keys {
+		if _, remap := reconcileTargetKey(k, allocCosts, index); !remap {
+			out[k] = configs[k]
 		}
-
-		out[k] = v
+	}
+	for _, k := range keys {
+		allocKey, remap := reconcileTargetKey(k, allocCosts, index)
+		if !remap {
+			continue
+		}
+		log.Warnf("InferenceCost: remapping cache config key %q → %q (model-name mismatch with allocation label)", k, allocKey)
+		remappedKeys[k] = struct{}{}
+		if _, exists := out[allocKey]; !exists {
+			out[allocKey] = configs[k]
+		}
 	}
 	return out, remappedKeys
 }

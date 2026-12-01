@@ -197,6 +197,11 @@ func TestDecodeInferencePodModelResult(t *testing.T) {
 			expected: InferencePodModelResult{Namespace: "llm", Pod: "vllm-0", Model: "google/gemma-3-4b-it"},
 		},
 		{
+			name:     "cluster label present",
+			metric:   map[string]any{"cluster_id": "cluster-two", "namespace": "llm", "pod": "vllm-0", "model": "google/gemma-3-4b-it"},
+			expected: InferencePodModelResult{Cluster: "cluster-two", Namespace: "llm", Pod: "vllm-0", Model: "google/gemma-3-4b-it"},
+		},
+		{
 			name:     "no model identity",
 			metric:   map[string]any{"namespace": "llm", "pod": "vllm-0"},
 			expected: InferencePodModelResult{Namespace: "llm", Pod: "vllm-0"},

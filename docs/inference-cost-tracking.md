@@ -302,6 +302,12 @@ Only series with `category="inference"` are read. k8s-aibom exports the series f
 
 OpenCost only reads the series from the Prometheus it already queries (`PROMETHEUS_SERVER_ENDPOINT`). k8s-aibom must be installed with metrics enabled and scraped by that Prometheus; OpenCost has no other dependency on it.
 
+How a pod is matched to its series:
+
+- **Scrape configuration.** The series names the model's pod in its own `namespace` and `pod` labels. If it is scraped without `honorLabels` (the default for a Prometheus Operator `ServiceMonitor`), Prometheus renames those to `exported_namespace` and `exported_pod`. Both shapes are handled: the exported labels are used when they are present.
+- **Cluster.** The query applies the same cluster filter and cluster label as the allocation queries (`PROM_CLUSTER_ID_LABEL`, default `cluster_id`), and a pod is matched on cluster, namespace and pod name. A series without the cluster label is taken to belong to the local cluster (`CLUSTER_ID`), as allocation data is. With several clusters in one Prometheus, the series must carry the same cluster label value as the other metrics of its cluster; otherwise its pods fall back to the pod label.
+- **Pod UIDs.** With `INGEST_POD_UID=true` the match is still on the pod name; the UID is ignored.
+
 Fallback rules:
 
 - A pod with an `aibom_pod_info` series is attributed to the model named by the series, even if it also carries the model label.
