@@ -30,51 +30,52 @@ func TestClampInterval(t *testing.T) {
 		iv    observedInterval
 		start time.Time
 		end   time.Time
+		ok    bool
 	}{
-		"inside window":                 {unmountedIv(unmountedAt(2, 0), unmountedAt(5, 0)), unmountedAt(2, 0), unmountedAt(5, 0)},
-		"clamped to window start":       {unmountedIv(ws.Add(-time.Hour), unmountedAt(5, 0)), ws, unmountedAt(5, 0)},
-		"clamped to window end":         {unmountedIv(unmountedAt(20, 0), we.Add(time.Hour)), unmountedAt(20, 0), we},
-		"exactly one minute is kept":    {unmountedIv(unmountedAt(2, 0), unmountedAt(2, 1)), unmountedAt(2, 0), unmountedAt(2, 1)},
-		"not valid":                     {observedInterval{Start: unmountedAt(2, 0), End: unmountedAt(5, 0)}, ws, we},
-		"zero start":                    {unmountedIv(time.Time{}, unmountedAt(5, 0)), ws, we},
-		"zero end":                      {unmountedIv(unmountedAt(2, 0), time.Time{}), ws, we},
-		"both zero":                     {unmountedIv(time.Time{}, time.Time{}), ws, we},
-		"zero length":                   {unmountedIv(unmountedAt(2, 0), unmountedAt(2, 0)), ws, we},
-		"negative length":               {unmountedIv(unmountedAt(5, 0), unmountedAt(2, 0)), ws, we},
-		"sub-minute":                    {unmountedIv(unmountedAt(2, 0), unmountedAt(2, 0).Add(59*time.Second)), ws, we},
-		"before window":                 {unmountedIv(ws.Add(-3*time.Hour), ws.Add(-time.Hour)), ws, we},
-		"after window":                  {unmountedIv(we.Add(time.Hour), we.Add(3*time.Hour)), ws, we},
-		"touches window start only":     {unmountedIv(ws.Add(-time.Hour), ws), ws, we},
-		"sub-minute overlap with start": {unmountedIv(ws.Add(-time.Hour), ws.Add(30*time.Second)), ws, we},
+		"inside window":                 {unmountedIv(unmountedAt(2, 0), unmountedAt(5, 0)), unmountedAt(2, 0), unmountedAt(5, 0), true},
+		"clamped to window start":       {unmountedIv(ws.Add(-time.Hour), unmountedAt(5, 0)), ws, unmountedAt(5, 0), true},
+		"clamped to window end":         {unmountedIv(unmountedAt(20, 0), we.Add(time.Hour)), unmountedAt(20, 0), we, true},
+		"exactly one minute is kept":    {unmountedIv(unmountedAt(2, 0), unmountedAt(2, 1)), unmountedAt(2, 0), unmountedAt(2, 1), true},
+		"not valid":                     {observedInterval{Start: unmountedAt(2, 0), End: unmountedAt(5, 0)}, ws, we, false},
+		"zero start":                    {unmountedIv(time.Time{}, unmountedAt(5, 0)), ws, we, false},
+		"zero end":                      {unmountedIv(unmountedAt(2, 0), time.Time{}), ws, we, false},
+		"both zero":                     {unmountedIv(time.Time{}, time.Time{}), ws, we, false},
+		"zero length":                   {unmountedIv(unmountedAt(2, 0), unmountedAt(2, 0)), ws, we, false},
+		"negative length":               {unmountedIv(unmountedAt(5, 0), unmountedAt(2, 0)), ws, we, false},
+		"sub-minute":                    {unmountedIv(unmountedAt(2, 0), unmountedAt(2, 0).Add(59*time.Second)), ws, we, false},
+		"before window":                 {unmountedIv(ws.Add(-3*time.Hour), ws.Add(-time.Hour)), ws, we, false},
+		"after window":                  {unmountedIv(we.Add(time.Hour), we.Add(3*time.Hour)), ws, we, false},
+		"touches window start only":     {unmountedIv(ws.Add(-time.Hour), ws), ws, we, false},
+		"sub-minute overlap with start": {unmountedIv(ws.Add(-time.Hour), ws.Add(30*time.Second)), ws, we, false},
 	}
 
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			s, e := clampInterval(w, c.iv)
-			if !s.Equal(c.start) || !e.Equal(c.end) {
-				t.Errorf("expected [%s, %s], got [%s, %s]", c.start, c.end, s, e)
+			s, e, ok := clampInterval(w, c.iv)
+			if !s.Equal(c.start) || !e.Equal(c.end) || ok != c.ok {
+				t.Errorf("expected [%s, %s] ok=%t, got [%s, %s] ok=%t", c.start, c.end, c.ok, s, e, ok)
 			}
 		})
 	}
 
 	t.Run("nil window bounds do not clamp a usable interval", func(t *testing.T) {
-		s, e := clampInterval(opencost.NewWindow(nil, nil), unmountedIv(unmountedAt(2, 0), unmountedAt(5, 0)))
-		if !s.Equal(unmountedAt(2, 0)) || !e.Equal(unmountedAt(5, 0)) {
+		s, e, ok := clampInterval(opencost.NewWindow(nil, nil), unmountedIv(unmountedAt(2, 0), unmountedAt(5, 0)))
+		if !s.Equal(unmountedAt(2, 0)) || !e.Equal(unmountedAt(5, 0)) || !ok {
 			t.Errorf("expected [02:00, 05:00], got [%s, %s]", s, e)
 		}
 	})
 
 	t.Run("one nil window bound clamps only the other side", func(t *testing.T) {
 		start := unmountedAt(3, 0)
-		s, e := clampInterval(opencost.NewWindow(&start, nil), unmountedIv(unmountedAt(2, 0), unmountedAt(5, 0)))
-		if !s.Equal(start) || !e.Equal(unmountedAt(5, 0)) {
+		s, e, ok := clampInterval(opencost.NewWindow(&start, nil), unmountedIv(unmountedAt(2, 0), unmountedAt(5, 0)))
+		if !s.Equal(start) || !e.Equal(unmountedAt(5, 0)) || !ok {
 			t.Errorf("expected [03:00, 05:00], got [%s, %s]", s, e)
 		}
 	})
 
 	t.Run("nil window bounds and no usable interval give zero times", func(t *testing.T) {
-		s, e := clampInterval(opencost.NewWindow(nil, nil), observedInterval{})
-		if !s.IsZero() || !e.IsZero() {
+		s, e, ok := clampInterval(opencost.NewWindow(nil, nil), observedInterval{})
+		if !s.IsZero() || !e.IsZero() || ok {
 			t.Errorf("expected zero times, got [%s, %s]", s, e)
 		}
 	})
@@ -209,7 +210,8 @@ func TestGetUnmountedPod_WidenIsOrderIndependent(t *testing.T) {
 	w := unmountedTestWindow()
 	a := unmountedIv(unmountedAt(2, 0), unmountedAt(5, 0))
 	b := unmountedIv(unmountedAt(4, 0), unmountedAt(9, 0))
-	whole := observedInterval{}
+	unusable := observedInterval{}
+	whole := windowInterval(w)
 
 	t.Run("cluster", func(t *testing.T) {
 		m1, m2 := map[podKey]*pod{}, map[podKey]*pod{}
@@ -231,14 +233,21 @@ func TestGetUnmountedPod_WidenIsOrderIndependent(t *testing.T) {
 		assertUnmountedPod(t, p2, unmountedAt(2, 0), unmountedAt(9, 0))
 	})
 
-	t.Run("fallback to window widens to the window in either order", func(t *testing.T) {
+	t.Run("an unusable interval does not widen an observed span, in either order", func(t *testing.T) {
 		m1, m2 := map[podKey]*pod{}, map[podKey]*pod{}
 		getUnmountedPodForCluster(w, m1, "c1", a)
-		p1 := getUnmountedPodForCluster(w, m1, "c1", whole)
-		getUnmountedPodForCluster(w, m2, "c1", whole)
+		p1 := getUnmountedPodForCluster(w, m1, "c1", unusable)
+		getUnmountedPodForCluster(w, m2, "c1", unusable)
 		p2 := getUnmountedPodForCluster(w, m2, "c1", a)
-		assertUnmountedPod(t, p1, *w.Start(), *w.End())
-		assertUnmountedPod(t, p2, *w.Start(), *w.End())
+		assertUnmountedPod(t, p1, unmountedAt(2, 0), unmountedAt(5, 0))
+		assertUnmountedPod(t, p2, unmountedAt(2, 0), unmountedAt(5, 0))
+	})
+
+	t.Run("only unusable intervals keep the window", func(t *testing.T) {
+		m := map[podKey]*pod{}
+		getUnmountedPodForNamespace(w, m, "c1", "ns", unusable)
+		p := getUnmountedPodForNamespace(w, m, "c1", "ns", unusable)
+		assertUnmountedPod(t, p, *w.Start(), *w.End())
 	})
 
 	t.Run("existing pod is never shrunk", func(t *testing.T) {
@@ -293,8 +302,9 @@ func TestApplyUnmounted_InProgressWindow(t *testing.T) {
 	}
 }
 
-// The unmounted fallback in applyPVCsToPods must keep computing PVC hours
-// over the whole window even though the unmounted pod is now narrower.
+// The unmounted fallback in applyPVCsToPods prices the whole window, so its
+// pod spans the whole window too. That keeps dollars unchanged and keeps
+// PVBytes() (byte-hours / span) from reading higher than the PVC's bytes.
 func TestApplyPVCsToPods_UnmountedFallbackCostUnchanged(t *testing.T) {
 	w := unmountedTestWindow()
 	const gib = 1024 * 1024 * 1024
@@ -322,7 +332,7 @@ func TestApplyPVCsToPods_UnmountedFallbackCostUnchanged(t *testing.T) {
 	if ns == nil {
 		t.Fatalf("expected namespace unmounted pod")
 	}
-	assertUnmountedPod(t, ns, unmountedAt(0, 0), unmountedAt(12, 0))
+	assertUnmountedPod(t, ns, *w.Start(), *w.End())
 
 	// 24 window hours * 10 GiB * $0.1 * 0.5 coefficient, as before the change.
 	want := 24 * 10 * 0.1 * 0.5
@@ -330,4 +340,16 @@ func TestApplyPVCsToPods_UnmountedFallbackCostUnchanged(t *testing.T) {
 	if math.Abs(got-want) > 1e-9 {
 		t.Errorf("unmounted PVC cost: expected %f, got %f", want, got)
 	}
+
+	// Byte-hours cover the whole window times the coefficient, and so does the span.
+	wantBytes := 10 * gib * 0.5
+	if got := ns.Allocations[opencost.UnmountedSuffix].PVBytes(); math.Abs(got-wantBytes) > 1e-3 {
+		t.Errorf("unmounted PVBytes: expected %f, got %f", wantBytes, got)
+	}
+
+	// A narrower unmounted PVC in the same namespace does not shrink the span.
+	other := &pvc{Name: "other", Namespace: "ns1", Cluster: "c1", Start: unmountedAt(2, 0), End: unmountedAt(4, 0),
+		Volume: &pv{Cluster: "c1", Name: "pv2", CostPerGiBHour: 0.1, Bytes: gib, Start: unmountedAt(2, 0), End: unmountedAt(4, 0)}}
+	applyUnmountedPVCs(w, podMap, map[pvcKey]*pvc{other.key(): other})
+	assertUnmountedPod(t, ns, *w.Start(), *w.End())
 }

@@ -1678,6 +1678,8 @@ func getLoadBalancerCosts(lbMap map[serviceKey]*lbCost, resLBCost []*source.LBPr
 }
 
 func applyLoadBalancersToPods(window opencost.Window, podMap map[podKey]*pod, lbMap map[serviceKey]*lbCost, allocsByService map[serviceKey][]*opencost.Allocation) {
+	// One "now" for every load balancer, so their intervals are capped consistently.
+	now := time.Now().UTC()
 	for sKey, lb := range lbMap {
 		totalHours := 0.0
 		allocHours := make(map[*opencost.Allocation]float64)
@@ -1685,7 +1687,7 @@ func applyLoadBalancersToPods(window opencost.Window, podMap map[podKey]*pod, lb
 		allocs, ok := allocsByService[sKey]
 		// if there are no allocations using the service, add its cost to the Unmounted pod for its cluster
 		if !ok {
-			pod := getUnmountedPodForCluster(window, podMap, sKey.Cluster, lb.interval())
+			pod := getUnmountedPodForCluster(window, podMap, sKey.Cluster, lb.intervalAsOf(now))
 			pod.Allocations[opencost.UnmountedSuffix].LoadBalancerCost += lb.TotalCost
 			pod.Allocations[opencost.UnmountedSuffix].Properties.Services = append(pod.Allocations[opencost.UnmountedSuffix].Properties.Services, sKey.Service)
 		}
@@ -1745,7 +1747,7 @@ func applyLoadBalancersToPods(window opencost.Window, podMap map[podKey]*pod, lb
 
 		// If there was no overlap apply to Unmounted pod
 		if len(allocHours) == 0 {
-			pod := getUnmountedPodForCluster(window, podMap, sKey.Cluster, lb.interval())
+			pod := getUnmountedPodForCluster(window, podMap, sKey.Cluster, lb.intervalAsOf(now))
 			pod.Allocations[opencost.UnmountedSuffix].LoadBalancerCost += lb.TotalCost
 			pod.Allocations[opencost.UnmountedSuffix].Properties.Services = append(pod.Allocations[opencost.UnmountedSuffix].Properties.Services, sKey.Service)
 		}
@@ -2343,30 +2345,19 @@ func applyPVCsToPods(window opencost.Window, podMap map[podKey]*pod, podPVCMap m
 		// Distribute pvc costs to Allocations
 		for thisPodKey, coeffComponents := range sharedPVCCostCoefficients {
 			pod, ok2 := podMap[thisPodKey]
-			unmounted := false
 			// If pod does not exist or the pod does not have any allocations
 			// get unmounted pod for cluster
 			if !ok2 || len(pod.Allocations) == 0 {
-				// Get namespace unmounted pod, as pvc will have a namespace
-				pod = getUnmountedPodForNamespace(window, podMap, pvc.Cluster, pvc.Namespace, pvc.interval())
-				unmounted = true
+				// Get namespace unmounted pod, as pvc will have a namespace.
+				// The cost below is computed over the pod span, and this
+				// fallback has always priced the whole window, so the pod
+				// spans the whole window. Narrowing it to the PVC interval
+				// would change dollars, or, if the cost were kept, make
+				// Allocation.PVBytes() (byte-hours / span) read too high.
+				pod = getUnmountedPodForNamespace(window, podMap, pvc.Cluster, pvc.Namespace, windowInterval(window))
 			}
 			for _, alloc := range pod.Allocations {
 				s, e := pod.Start, pod.End
-				if unmounted && window.Start() != nil && window.End() != nil {
-					// The unmounted pod's Start and End are bounded by the
-					// observed interval, but its PVC cost has always been
-					// computed over the whole window. Keep that, so dollars
-					// do not change.
-					//
-					// Side effect: the allocation's Start/End span only the
-					// PVC interval while its PVC cost and byte-hours cover
-					// the whole window. Allocation.PVBytes() (JSON pvBytes,
-					// CSV export, MCP) divides byte-hours by the span, so it
-					// reads higher for this allocation (2x for a PVC that
-					// ran half the window). No dollar field is affected.
-					s, e = *window.Start(), *window.End()
-				}
 
 				minutes := e.Sub(s).Minutes()
 				hrs := minutes / 60.0
@@ -2476,16 +2467,17 @@ func applyUnmountedPVCs(window opencost.Window, podMap map[podKey]*pod, pvcMap m
 // clampInterval resolves the Start and End to use for an unmounted pod, given
 // the window and the interval over which the unmounted resource was observed.
 //
-// The observed interval is clamped to the window bounds. A nil window bound
-// does not clamp that side. The window bounds are returned instead when the
-// interval is not usable: not valid, has a zero-value time, does not end after
-// it starts, does not overlap the window, or is shorter than one minute once
-// clamped. This guarantees the unmounted allocation spans at least one minute
-// whenever the window does, so per-minute divisions downstream never see zero.
+// The observed interval is clamped to the window bounds, and ok is true. A nil
+// window bound does not clamp that side. The window bounds are returned instead,
+// with ok false, when the interval is not usable: not valid, has a zero-value
+// time, does not end after it starts, does not overlap the window, or is
+// shorter than one minute once clamped. This guarantees the unmounted
+// allocation spans at least one minute whenever the window does, so per-minute
+// divisions downstream never see zero.
 //
 // A nil window bound that has to be returned has no value, so it comes back as
 // the zero time. Callers must treat a zero time as "unset" (see widenPod).
-func clampInterval(window opencost.Window, observed observedInterval) (time.Time, time.Time) {
+func clampInterval(window opencost.Window, observed observedInterval) (start, end time.Time, ok bool) {
 	ws, we := window.Start(), window.End()
 
 	if observed.Valid && !observed.Start.IsZero() && !observed.End.IsZero() && observed.End.After(observed.Start) {
@@ -2499,18 +2491,38 @@ func clampInterval(window opencost.Window, observed observedInterval) (time.Time
 
 		// Also covers intervals with no overlap, where end is not after start.
 		if end.Sub(start) >= time.Minute {
-			return start, end
+			return start, end, true
 		}
 	}
 
-	var start, end time.Time
+	start, end = time.Time{}, time.Time{}
 	if ws != nil {
 		start = *ws
 	}
 	if we != nil {
 		end = *we
 	}
-	return start, end
+	return start, end, false
+}
+
+// applyUnmountedSpan updates an existing unmounted pod for one more observed
+// interval, as resolved by clampInterval. The pod ends up spanning the union of
+// the usable intervals, or the window if none was usable, whatever the order
+// in which resources are applied. An unusable interval never widens a pod that
+// already has an observed span: it comes from a resource with no running time
+// (and so no cost), or one seen for under a minute.
+func applyUnmountedSpan(p *pod, start, end time.Time, ok bool) {
+	if p == nil || !ok {
+		return
+	}
+	if p.unmountedSpanIsFallback {
+		p.unmountedSpanIsFallback = false
+		p.Start, p.End = time.Time{}, time.Time{}
+		if alloc, found := p.Allocations[opencost.UnmountedSuffix]; found && alloc != nil {
+			alloc.Start, alloc.End = time.Time{}, time.Time{}
+		}
+	}
+	widenPod(p, start, end)
 }
 
 // widenPod expands the pod, and its unmounted allocation, to cover [start, end]:
@@ -2542,14 +2554,14 @@ func widenSpan(curStart, curEnd, start, end time.Time) (time.Time, time.Time) {
 
 // getUnmountedPodForCluster retrieve the unmounted pod for a cluster and create it if it does not exist.
 // The pod spans the given observed interval, clamped to the window, or the whole window
-// if the interval is unusable (see clampInterval). An existing pod is widened to cover it.
+// if the interval is unusable (see clampInterval). An existing pod is updated by applyUnmountedSpan.
 func getUnmountedPodForCluster(window opencost.Window, podMap map[podKey]*pod, cluster string, observed observedInterval) *pod {
 	container := opencost.UnmountedSuffix
 	podName := opencost.UnmountedSuffix
 	namespace := opencost.UnmountedSuffix
 	node := ""
 
-	start, end := clampInterval(window, observed)
+	start, end, usable := clampInterval(window, observed)
 
 	thisPodKey := getUnmountedPodKey(cluster)
 	// Initialize pod and container if they do not already exist
@@ -2561,6 +2573,8 @@ func getUnmountedPodForCluster(window opencost.Window, podMap map[podKey]*pod, c
 			End:         end,
 			Key:         thisPodKey,
 			Allocations: map[string]*opencost.Allocation{},
+
+			unmountedSpanIsFallback: !usable,
 		}
 
 		thisPod.appendContainer(container)
@@ -2574,7 +2588,7 @@ func getUnmountedPodForCluster(window opencost.Window, podMap map[podKey]*pod, c
 
 		podMap[thisPodKey] = thisPod
 	} else {
-		widenPod(thisPod, start, end)
+		applyUnmountedSpan(thisPod, start, end, usable)
 	}
 	return thisPod
 }
@@ -2586,7 +2600,7 @@ func getUnmountedPodForNamespace(window opencost.Window, podMap map[podKey]*pod,
 	podName := fmt.Sprintf("%s-unmounted-pvcs", namespace)
 	node := ""
 
-	start, end := clampInterval(window, observed)
+	start, end, usable := clampInterval(window, observed)
 
 	thisPodKey := newPodKey(cluster, namespace, podName)
 	// Initialize pod and container if they do not already exist
@@ -2598,6 +2612,8 @@ func getUnmountedPodForNamespace(window opencost.Window, podMap map[podKey]*pod,
 			End:         end,
 			Key:         thisPodKey,
 			Allocations: map[string]*opencost.Allocation{},
+
+			unmountedSpanIsFallback: !usable,
 		}
 
 		thisPod.appendContainer(container)
@@ -2611,7 +2627,7 @@ func getUnmountedPodForNamespace(window opencost.Window, podMap map[podKey]*pod,
 
 		podMap[thisPodKey] = thisPod
 	} else {
-		widenPod(thisPod, start, end)
+		applyUnmountedSpan(thisPod, start, end, usable)
 	}
 	return thisPod
 }

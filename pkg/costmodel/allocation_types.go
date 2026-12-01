@@ -16,6 +16,11 @@ type pod struct {
 	Key         podKey
 	Node        string
 	Allocations map[string]*opencost.Allocation
+
+	// unmountedSpanIsFallback is set on an unmounted pod whose Start and End
+	// are the window fallback rather than an observed interval. The first
+	// usable observed interval replaces that span instead of widening it.
+	unmountedSpanIsFallback bool
 }
 
 func (p *pod) equal(that *pod) bool {
@@ -227,15 +232,10 @@ type lbCost struct {
 	Ip        string
 }
 
-// interval returns the observed [Start, End] of the load balancer, with End
-// capped at the current time. getLoadBalancerCosts extends End by one
-// resolution for interpolation, which can push it past now in an open window.
-// l.End itself is left alone because the cost split between allocations uses it.
-func (l *lbCost) interval() observedInterval {
-	return l.intervalAsOf(time.Now().UTC())
-}
-
-// intervalAsOf is interval with an explicit current time.
+// intervalAsOf returns the observed [Start, End] of the load balancer, with
+// End capped at now. getLoadBalancerCosts extends End by one resolution for
+// interpolation, which can push it past now in an open window. l.End itself
+// is left alone because the cost split between allocations uses it.
 func (l *lbCost) intervalAsOf(now time.Time) observedInterval {
 	if l == nil {
 		return observedInterval{}
@@ -255,4 +255,13 @@ type observedInterval struct {
 	Start time.Time
 	End   time.Time
 	Valid bool
+}
+
+// windowInterval returns the whole window as an observed interval, or an
+// invalid interval if either window bound is nil.
+func windowInterval(window opencost.Window) observedInterval {
+	if window.Start() == nil || window.End() == nil {
+		return observedInterval{}
+	}
+	return observedInterval{Start: *window.Start(), End: *window.End(), Valid: true}
 }
