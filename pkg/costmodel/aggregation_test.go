@@ -1,10 +1,14 @@
 package costmodel
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/julienschmidt/httprouter"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
 )
@@ -322,6 +326,24 @@ func TestResolveStepFromQuery(t *testing.T) {
 			accumulateBy: opencost.AccumulateOptionNone,
 			expectErr:    true,
 		},
+		{
+			name:         "zero duration errors",
+			stepRaw:      "0s",
+			accumulateBy: opencost.AccumulateOptionNone,
+			expectErr:    true,
+		},
+		{
+			name:         "bare zero errors",
+			stepRaw:      "0",
+			accumulateBy: opencost.AccumulateOptionAll,
+			expectErr:    true,
+		},
+		{
+			name:         "negative duration errors",
+			stepRaw:      "-1h",
+			accumulateBy: opencost.AccumulateOptionNone,
+			expectErr:    true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -443,5 +465,110 @@ func TestTrimAllocationSetRangeToRequestWindow(t *testing.T) {
 	}
 	if trimmed.FromStore != asr.FromStore {
 		t.Fatalf("expected FromStore to be preserved")
+	}
+}
+
+// invalidWindowRequest builds a GET request to the given path with an
+// unparseable window parameter.
+func invalidWindowRequest(path string) *http.Request {
+	r, _ := http.NewRequest(http.MethodGet, path+"?window=notawindow", nil)
+	return r
+}
+
+// The handlers must return immediately after writing the 400 for an invalid
+// window. Before the fix, execution continued with a zero-value Window: the
+// nil Model here would have caused a panic instead of a clean 400.
+func TestComputeAllocationHandler_InvalidWindow_Returns400(t *testing.T) {
+	a := &Accesses{}
+
+	w := httptest.NewRecorder()
+	a.ComputeAllocationHandler(w, invalidWindowRequest("/allocation"), httprouter.Params{})
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d", http.StatusBadRequest, w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "Invalid 'window' parameter") {
+		t.Fatalf("expected invalid window error in body, got: %q", w.Body.String())
+	}
+}
+
+func TestComputeAllocationHandler_MissingWindow_Returns400(t *testing.T) {
+	a := &Accesses{}
+
+	r, _ := http.NewRequest(http.MethodGet, "/allocation", nil)
+	w := httptest.NewRecorder()
+	a.ComputeAllocationHandler(w, r, httprouter.Params{})
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d", http.StatusBadRequest, w.Code)
+	}
+}
+
+func TestComputeAllocationHandlerSummary_InvalidWindow_Returns400(t *testing.T) {
+	a := &Accesses{}
+
+	w := httptest.NewRecorder()
+	a.ComputeAllocationHandlerSummary(w, invalidWindowRequest("/allocation/summary"), httprouter.Params{})
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d", http.StatusBadRequest, w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "Invalid 'window' parameter") {
+		t.Fatalf("expected invalid window error in body, got: %q", w.Body.String())
+	}
+}
+
+// A step of zero or less never advances the query loop, so the handlers must
+// reject it with a 400 before reaching the (nil, in this test) Model.
+func TestAllocationHandlers_NonPositiveStep_Returns400(t *testing.T) {
+	a := &Accesses{}
+	handlers := map[string]func(http.ResponseWriter, *http.Request, httprouter.Params){
+		"/allocation":         a.ComputeAllocationHandler,
+		"/allocation/summary": a.ComputeAllocationHandlerSummary,
+	}
+
+	for path, handler := range handlers {
+		for _, step := range []string{"0s", "-1h"} {
+			t.Run(path+"?step="+step, func(t *testing.T) {
+				r, _ := http.NewRequest(http.MethodGet, path+"?window=7d&step="+step, nil)
+				w := httptest.NewRecorder()
+				handler(w, r, httprouter.Params{})
+
+				if w.Code != http.StatusBadRequest {
+					t.Fatalf("expected status %d, got %d", http.StatusBadRequest, w.Code)
+				}
+				if !strings.Contains(w.Body.String(), "greater than zero") {
+					t.Fatalf("expected non-positive step error in body, got: %q", w.Body.String())
+				}
+			})
+		}
+	}
+}
+
+func TestComputeAllocationHandlerSummary_MissingWindow_Returns400(t *testing.T) {
+	a := &Accesses{}
+
+	r, _ := http.NewRequest(http.MethodGet, "/allocation/summary", nil)
+	w := httptest.NewRecorder()
+	a.ComputeAllocationHandlerSummary(w, r, httprouter.Params{})
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d", http.StatusBadRequest, w.Code)
+	}
+}
+
+func TestResolveQueryWindowForAccumulate_WeekKeepsPartialWeekAfterSundayMidnight(t *testing.T) {
+	start := time.Date(2026, 4, 5, 0, 0, 0, 0, time.UTC) // Sunday
+	end := time.Date(2026, 4, 19, 0, 30, 0, 0, time.UTC) // Sunday, 30 minutes past midnight
+	window := opencost.NewClosedWindow(start, end)
+
+	got, err := resolveQueryWindowForAccumulate(window, opencost.AccumulateOptionWeek)
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+
+	expectedEnd := time.Date(2026, 4, 26, 0, 0, 0, 0, time.UTC) // Sunday after the partial week
+	if !got.End().Equal(expectedEnd) {
+		t.Fatalf("expected rounded end %s, got %s", expectedEnd, got.End())
 	}
 }
