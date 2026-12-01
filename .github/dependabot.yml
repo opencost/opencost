@@ -9,15 +9,19 @@ updates:
       - "/modules/prometheus-source"
     schedule:
       interval: "weekly"
-    # A dependency goes in the first group it matches. Majors match no group, so each gets its own PR.
+    # Majors match no group, so each gets its own PR.
     # Patch and minor groups are auto-merged by .github/workflows/dependabot-auto-merge.yml.
     groups:
       k8s:
         patterns: ["k8s.io/*"]
+      # Dependabot puts a dependency in the most specific group it matches, and update-types counts as
+      # more specific than patterns, so k8s.io/* must be excluded here to stay in the k8s group.
       go-patch:
         update-types: ["patch"]
+        exclude-patterns: ["k8s.io/*"]
       go-minor:
         update-types: ["minor"]
+        exclude-patterns: ["k8s.io/*"]
 
   # Dependencies listed in .github/workflows/*.yml
   - package-ecosystem: "github-actions"
