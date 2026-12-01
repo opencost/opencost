@@ -4234,3 +4234,99 @@ func TestPVAndLbAllocations_AddPreservesMetadataOnNewKeys(t *testing.T) {
 			gotLB.Private, gotLB.Ip, "10.0.0.42")
 	}
 }
+
+func TestAllocationSet_AggregateBy_NilAggregateWithSharedCosts(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+
+	t.Run("SharedHourlyCosts", func(t *testing.T) {
+		as := NewAllocationSet(start, end,
+			&Allocation{
+				Name:    "cluster1/ns1/pod1/c1",
+				Start:   start,
+				End:     end,
+				CPUCost: 6.0,
+				Properties: &AllocationProperties{
+					Cluster:   "cluster1",
+					Namespace: "ns1",
+					Pod:       "pod1",
+					Container: "c1",
+				},
+			},
+			&Allocation{
+				Name:    "cluster1/ns2/pod2/c2",
+				Start:   start,
+				End:     end,
+				CPUCost: 6.0,
+				Properties: &AllocationProperties{
+					Cluster:   "cluster1",
+					Namespace: "ns2",
+					Pod:       "pod2",
+					Container: "c2",
+				},
+			},
+		)
+
+		err := as.AggregateBy(nil, &AllocationAggregationOptions{
+			ShareSplit:        ShareWeighted,
+			SharedHourlyCosts: map[string]float64{"overhead": 10.0},
+		})
+		if err != nil {
+			t.Fatalf("AggregateBy failed: %v", err)
+		}
+
+		a1 := as.Get("cluster1/ns1/pod1/c1")
+		a2 := as.Get("cluster1/ns2/pod2/c2")
+		if a1 == nil || a2 == nil {
+			t.Fatalf("expected original allocation names preserved, got keys: %v", as.Allocations)
+		}
+		if math.Abs(a1.SharedCost-5.0) > 1e-6 || math.Abs(a2.SharedCost-5.0) > 1e-6 {
+			t.Fatalf("expected SharedCost=5.0 for each allocation, got a1=%.4f a2=%.4f", a1.SharedCost, a2.SharedCost)
+		}
+	})
+
+	t.Run("ShareFilter", func(t *testing.T) {
+		as := NewAllocationSet(start, end,
+			&Allocation{
+				Name:    "cluster1/ns1/pod1/c1",
+				Start:   start,
+				End:     end,
+				CPUCost: 6.0,
+				Properties: &AllocationProperties{
+					Cluster:   "cluster1",
+					Namespace: "ns1",
+					Pod:       "pod1",
+					Container: "c1",
+				},
+			},
+			&Allocation{
+				Name:    "cluster1/kube-system/syspod/c1",
+				Start:   start,
+				End:     end,
+				CPUCost: 4.0,
+				Properties: &AllocationProperties{
+					Cluster:   "cluster1",
+					Namespace: "kube-system",
+					Pod:       "syspod",
+					Container: "c1",
+				},
+			},
+		)
+
+		err := as.AggregateBy(nil, &AllocationAggregationOptions{
+			ShareSplit: ShareWeighted,
+			Share:      ops.Eq(allocation.FieldNamespace, "kube-system"),
+		})
+		if err != nil {
+			t.Fatalf("AggregateBy failed: %v", err)
+		}
+
+		a1 := as.Get("cluster1/ns1/pod1/c1")
+		if a1 == nil {
+			t.Fatalf("expected cluster1/ns1/pod1/c1 preserved, got keys: %v", as.Allocations)
+		}
+		if math.Abs(a1.SharedCost-4.0) > 1e-6 {
+			t.Fatalf("expected SharedCost=4.0 from shared kube-system pod, got %.4f", a1.SharedCost)
+		}
+	})
+}

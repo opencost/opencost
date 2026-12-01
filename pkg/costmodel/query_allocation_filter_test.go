@@ -189,3 +189,83 @@ func TestQueryAllocation_FilterPreservesSharedIdleAndAndOrdering(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryAllocation_FilterExcludesIdleOnlyNodeWhenUnshared(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	window := opencost.NewClosedWindow(start, end)
+
+	ds := source.NewMockOpenCostDataSource()
+	ds.ResolutionValue = time.Minute
+	ds.BatchDurationValue = 24 * time.Hour
+	ds.ClusterMapValue = &stubClusterMap{
+		info: map[string]*clusters.ClusterInfo{
+			"cluster1": {ID: "cluster1", Name: "cluster1"},
+		},
+	}
+
+	pts := []*util.Vector{
+		{Timestamp: float64(start.Unix()), Value: 1},
+		{Timestamp: float64(end.Unix()), Value: 1},
+	}
+
+	// node1 has an active pod (ns1, CPU=6) and capacity 24 => node1 idle = 18.
+	// node2 has NO active pods and capacity 24 => node2 idle = 24.
+	ds.Querier.SetOverride(source.QueryPods, []*source.PodsResult{
+		{Cluster: "cluster1", Namespace: "ns1", Pod: "pod1", Data: pts},
+	})
+	ds.Querier.SetOverride(source.QueryCPUCoresAllocated, []*source.CPUCoresAllocatedResult{
+		{Cluster: "cluster1", Namespace: "ns1", Pod: "pod1", Container: "c1", Node: "node1", Data: []*util.Vector{{Timestamp: float64(end.Unix()), Value: 6}}},
+	})
+	ds.Querier.SetOverride(source.QueryNodeCPUPricePerHr, []*source.NodeCPUPricePerHrResult{
+		{Cluster: "cluster1", Node: "node1", ProviderID: "prov-node1", Data: []*util.Vector{{Timestamp: float64(end.Unix()), Value: 1}}},
+		{Cluster: "cluster1", Node: "node2", ProviderID: "prov-node2", Data: []*util.Vector{{Timestamp: float64(end.Unix()), Value: 1}}},
+	})
+	ds.Querier.SetOverride(source.QueryNodeCPUCoresCapacity, []*source.NodeCPUCoresCapacityResult{
+		{Cluster: "cluster1", Node: "node1", CPUCores: 24},
+		{Cluster: "cluster1", Node: "node2", CPUCores: 24},
+	})
+	ds.Querier.SetOverride(source.QueryNodeActiveMinutes, []*source.NodeActiveMinutesResult{
+		{Cluster: "cluster1", Node: "node1", ProviderID: "prov-node1", Data: pts},
+		{Cluster: "cluster1", Node: "node2", ProviderID: "prov-node2", Data: pts},
+	})
+
+	cm := &CostModel{
+		DataSource:    ds,
+		ClusterMap:    ds.ClusterMapValue,
+		Provider:      &mockCustomProvider{cfg: &models.CustomPricing{}},
+		BatchDuration: 24 * time.Hour,
+	}
+
+	// Filter to node1 with includeIdle=true, shareIdle=false, idleByNode=true:
+	// excluded idle-only node2 (24) must NOT leak into __idle__ (expected 18).
+	for _, filterExpr := range []string{`node:"node1"`, `namespace:"ns1"`} {
+		res, err := cm.QueryAllocation(
+			window, time.Hour, []string{opencost.AllocationNamespaceProp},
+			true, true, false, false, false, opencost.AccumulateOptionNone, false, filterExpr,
+		)
+		if err != nil {
+			t.Fatalf("QueryAllocation(%s) failed: %v", filterExpr, err)
+		}
+		idle := res.Allocations[0].Get(opencost.IdleSuffix)
+		if idle == nil {
+			t.Fatalf("QueryAllocation(%s): expected __idle__ allocation", filterExpr)
+		}
+		if math.Abs(idle.TotalCost()-18.0) > 1e-6 {
+			t.Fatalf("QueryAllocation(%s): expected __idle__ TotalCost=18.0 (node1 only), got %.4f", filterExpr, idle.TotalCost())
+		}
+	}
+
+	// Filtering directly to the idle-only node2 should retain node2's idle cost (24).
+	resNode2, err := cm.QueryAllocation(
+		window, time.Hour, []string{opencost.AllocationNamespaceProp},
+		true, true, false, false, false, opencost.AccumulateOptionNone, false, `node:"node2"`,
+	)
+	if err != nil {
+		t.Fatalf("QueryAllocation(node2) failed: %v", err)
+	}
+	idleNode2 := resNode2.Allocations[0].Get(opencost.IdleSuffix)
+	if idleNode2 == nil || math.Abs(idleNode2.TotalCost()-24.0) > 1e-6 {
+		t.Fatalf("QueryAllocation(node2): expected __idle__ TotalCost=24.0, got %v", idleNode2)
+	}
+}

@@ -2045,6 +2045,8 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 				idleAlloc.RAMByteHours *= resourceCoeffs["ram"]
 				idleAlloc.GPUCost *= resourceCoeffs["gpu"]
 				idleAlloc.GPUHours *= resourceCoeffs["gpu"]
+			} else if !filter.Matches(idleAlloc) {
+				aggSet.Delete(idleKey)
 			}
 		}
 	}
@@ -2270,8 +2272,12 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		}
 
 		// Determine the post-aggregation key under which the allocation will
-		// be shared.
-		name := alloc.generateKey(aggregateBy, options.LabelConfig)
+		// be shared. When aggregation is disabled (aggregateBy == nil),
+		// allocations retain their original names.
+		name := alloc.Name
+		if aggregateBy != nil {
+			name = alloc.generateKey(aggregateBy, options.LabelConfig)
+		}
 
 		// If the current allocation will be filtered out in step 3, contribute
 		// its share of the shared coefficient to a "__filtered__" bin, which
