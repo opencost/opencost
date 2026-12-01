@@ -2,6 +2,7 @@ package opencost
 
 import (
 	"fmt"
+	"strings"
 
 	afilter "github.com/opencost/opencost/core/pkg/filter/allocation"
 	"github.com/opencost/opencost/core/pkg/filter/ast"
@@ -221,6 +222,38 @@ func (p *allocationAliasPass) Exec(filter ast.FilterNode) (ast.FilterNode, error
 // only operations on labels and annotations that is logically equivalent to an
 // alias node from relevant data extracted from the original alias node.
 func convertAliasFilterToLabelAnnotationFilter(aliasKey string, filterValue string, op ast.FilterOp) (ast.FilterNode, error) {
+	rawKeys := strings.Split(aliasKey, ",")
+	keys := make([]string, 0, len(rawKeys))
+	for _, k := range rawKeys {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		keys = []string{""}
+	}
+
+	isUnallocated := filterValue == "" || filterValue == UnallocatedSuffix
+	nodes := make([]ast.FilterNode, 0, len(keys))
+	for _, key := range keys {
+		node, err := convertSingleAliasKeyToLabelAnnotationFilter(key, filterValue, op, isUnallocated)
+		if err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, node)
+	}
+
+	if len(nodes) == 1 {
+		return nodes[0], nil
+	}
+	if isUnallocated {
+		return &ast.AndOp{Operands: nodes}, nil
+	}
+	return &ast.OrOp{Operands: nodes}, nil
+}
+
+func convertSingleAliasKeyToLabelAnnotationFilter(aliasKey string, filterValue string, op ast.FilterOp, isUnallocated bool) (ast.FilterNode, error) {
 	labelKey := ops.WithKey(afilter.FieldLabel, aliasKey)
 	annotationKey := ops.WithKey(afilter.FieldAnnotation, aliasKey)
 
@@ -270,7 +303,7 @@ func convertAliasFilterToLabelAnnotationFilter(aliasKey string, filterValue stri
 	// what this modification to the tree handles. This matters when you're
 	// trying to drill into/identify workloads "not allocated" within that
 	// specific aliased field.
-	if filterValue == "" || filterValue == UnallocatedSuffix {
+	if isUnallocated {
 		node = ops.Or(
 			extantCaseNode,
 			ops.And(
