@@ -29,7 +29,7 @@ func (a *rateAggregator) getRunningAvgSeconds() (float64, float64) {
 	runningAvg := a.runningAvg
 	seconds := a.seconds
 	// ignore decreases and base case where only one sample has been recorded
-	if a.previous < a.current && !a.previousTime.IsZero() {
+	if a.previous <= a.current && !a.previousTime.IsZero() {
 		currentSeconds := a.currentTime.Sub(a.previousTime).Seconds()
 		// ratio used to add the rate since the last recorded timestamp into the running average
 		weightingRatio := currentSeconds / (currentSeconds + seconds)
