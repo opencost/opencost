@@ -323,11 +323,11 @@ func TestNewWalinator_restoreWorkers(t *testing.T) {
 		workers int
 		want    int
 	}{
-		// unset or below 1: the CPU limit (GOMAXPROCS), capped at 4
+		// unset or below 1: the CPU limit (GOMAXPROCS)
 		{procs: 1, workers: 0, want: 1},
 		{procs: 2, workers: 0, want: 2},
-		{procs: 8, workers: 0, want: 4},
-		{procs: 8, workers: -1, want: 4},
+		{procs: 8, workers: 0, want: 8},
+		{procs: 8, workers: -1, want: 8},
 		// set: used as given
 		{procs: 2, workers: 6, want: 6},
 		{procs: 8, workers: 1, want: 1},
