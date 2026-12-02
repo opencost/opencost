@@ -37,11 +37,15 @@ type Walinator struct {
 	restoreWorkers  int
 }
 
+// maxDefaultRestoreWorkers caps the default number of restore workers at the previous
+// maximum. Each worker can hold one decoded file in memory, and a pod without a CPU limit
+// sees every CPU on the node. COLLECTOR_RESTORE_WORKERS can still set a higher number.
+const maxDefaultRestoreWorkers = 16
+
 // defaultRestoreWorkers returns the number of CPUs the process can use, which follows the
-// container CPU limit. A pod without a CPU limit sees every CPU on the node, so set
-// COLLECTOR_RESTORE_WORKERS there to keep the restore's memory down.
+// container CPU limit, capped at maxDefaultRestoreWorkers.
 func defaultRestoreWorkers() int {
-	return runtime.GOMAXPROCS(0)
+	return min(runtime.GOMAXPROCS(0), maxDefaultRestoreWorkers)
 }
 
 // NewWalinator creates a Walinator. restoreWorkers is the number of workers that read and
