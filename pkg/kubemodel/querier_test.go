@@ -8,6 +8,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/exporter/pathing"
 	coremodel "github.com/opencost/opencost/core/pkg/model/kubemodel"
 	"github.com/opencost/opencost/core/pkg/opencost"
+	pipelineexport "github.com/opencost/opencost/core/pkg/opencost/exporter"
 	"github.com/opencost/opencost/core/pkg/storage"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/stretchr/testify/require"
@@ -116,6 +117,30 @@ func TestQuerier_Query_SingleHourlyWindow(t *testing.T) {
 	results, err := q.Query(window)
 	require.NoError(t, err)
 	require.Len(t, results, 1)
+}
+
+func TestQuerier_Query_ReadsPipelineExport(t *testing.T) {
+	store := storage.NewMemoryStorage()
+	config := pipelineexport.ComputeExporterConfig{
+		AppName:    testAppName,
+		ClusterUID: testClusterID,
+		Resolution: time.Hour,
+	}
+	writer, err := pipelineexport.NewComputePipelineExporter[coremodel.KubeModelSet](config, store)
+	require.NoError(t, err)
+
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	want := coremodel.NewMockKubeModelSet(start, end)
+	require.NoError(t, writer.Export(opencost.NewClosedWindow(start, end), want))
+
+	querier := NewQuerier(testAppName, testClusterID, store)
+	results, err := querier.Query(opencost.NewClosedWindow(start, end.Add(time.Hour)))
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, want.Window, results[0].Window)
+	require.NotNil(t, results[0].Cluster)
+	require.Equal(t, want.Cluster.UID, results[0].Cluster.UID)
 }
 
 func TestQuerier_Query_MultipleHourlySubWindows(t *testing.T) {
