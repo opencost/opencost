@@ -14,7 +14,7 @@ type CollectorConfig struct {
 	ApplicationName string
 	NetworkPort     int
 	// RestoreWorkers is the number of workers that read and decode WAL files at startup.
-	// Values below 1 use 1 worker.
+	// Values below 1 use the container CPU limit, capped at 4.
 	RestoreWorkers int
 }
 

@@ -3,6 +3,7 @@ package metric
 import (
 	"fmt"
 	"reflect"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -307,7 +308,7 @@ func TestWalinator_restoreWorkers(t *testing.T) {
 	}
 }
 
-func TestNewWalinator_restoreWorkersBelowOne(t *testing.T) {
+func TestNewWalinator_restoreWorkers(t *testing.T) {
 	res1d, _ := util.NewResolution(util.ResolutionConfiguration{
 		Interval:  "1d",
 		Retention: 3,
@@ -315,20 +316,37 @@ func TestNewWalinator_restoreWorkersBelowOne(t *testing.T) {
 	resolutions := []*util.Resolution{
 		res1d,
 	}
-	for _, workers := range []int{0, -1} {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(0))
+
+	tests := []struct {
+		procs   int
+		workers int
+		want    int
+	}{
+		// unset or below 1: the CPU limit (GOMAXPROCS), capped at 4
+		{procs: 1, workers: 0, want: 1},
+		{procs: 2, workers: 0, want: 2},
+		{procs: 8, workers: 0, want: 4},
+		{procs: 8, workers: -1, want: 4},
+		// set: used as given
+		{procs: 2, workers: 6, want: 6},
+		{procs: 8, workers: 1, want: 1},
+	}
+	for _, tt := range tests {
+		runtime.GOMAXPROCS(tt.procs)
 		wal, err := NewWalinator(
 			"test",
 			"test",
 			storage.NewMemoryStorage(),
 			resolutions,
 			NewMetricRepository(resolutions, testMetricCollector),
-			workers,
+			tt.workers,
 		)
 		if err != nil {
 			t.Fatalf("failed to create walinator: %s", err.Error())
 		}
-		if wal.restoreWorkers != 1 {
-			t.Errorf("restoreWorkers %d: got %d workers, wanted 1", workers, wal.restoreWorkers)
+		if wal.restoreWorkers != tt.want {
+			t.Errorf("GOMAXPROCS %d, restoreWorkers %d: got %d workers, wanted %d", tt.procs, tt.workers, wal.restoreWorkers, tt.want)
 		}
 	}
 }
