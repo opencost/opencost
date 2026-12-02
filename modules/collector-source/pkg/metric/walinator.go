@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -33,15 +34,30 @@ type Walinator struct {
 	exporter        exporter.EventExporter[UpdateSet]
 	limitResolution *util.Resolution
 	updater         Updater
+	restoreWorkers  int
 }
 
+// defaultRestoreWorkers returns the number of CPUs the process can use, which follows the
+// container CPU limit. A pod without a CPU limit sees every CPU on the node, so set
+// COLLECTOR_RESTORE_WORKERS there to keep the restore's memory down.
+func defaultRestoreWorkers() int {
+	return runtime.GOMAXPROCS(0)
+}
+
+// NewWalinator creates a Walinator. restoreWorkers is the number of workers that read and
+// decode WAL files in restore(); values below 1 use defaultRestoreWorkers().
 func NewWalinator(
 	clusterID string,
 	applicationName string,
 	store storage.Storage,
 	resolutions []*util.Resolution,
 	updater Updater,
+	restoreWorkers int,
 ) (*Walinator, error) {
+	if restoreWorkers < 1 {
+		restoreWorkers = defaultRestoreWorkers()
+	}
+
 	var limitResolution *util.Resolution
 	for _, resolution := range resolutions {
 		if limitResolution == nil || resolution.Limit().Before(limitResolution.Limit()) {
@@ -66,6 +82,7 @@ func NewWalinator(
 		exporter:        exp,
 		limitResolution: limitResolution,
 		updater:         updater,
+		restoreWorkers:  restoreWorkers,
 	}, nil
 }
 
@@ -82,13 +99,16 @@ func (w *Walinator) Start() {
 	}()
 }
 
-// restore applies updates from wal files to restore the state of the previous updater(repo)
+// restore applies updates from wal files to restore the state of the previous updater(repo).
+// Updates are applied in file order on one goroutine, and each worker can hold one decoded
+// file while it waits, so the restore keeps up to restoreWorkers+1 decoded files in memory.
 func (w *Walinator) restore() {
 	fileInfos, err := w.getFileInfos()
 	if err != nil {
 		log.Errorf("failed to retrieve updates files: %s", err.Error())
 	}
 	limit := w.limitResolution.Limit()
+	log.Infof("restoring %d wal files with %d workers", len(fileInfos), w.restoreWorkers)
 
 	workerFn := func(fi fileInfo) *UpdateSet {
 		if fi.timestamp.Before(limit) {
@@ -117,7 +137,7 @@ func (w *Walinator) restore() {
 	processFn := func(updateSet *UpdateSet) {
 		w.updater.Update(updateSet)
 	}
-	worker.ConcurrentOrderedProcessWith(worker.OptimalWorkerCount(), workerFn, fileInfos, processFn)
+	worker.ConcurrentOrderedProcessWith(w.restoreWorkers, workerFn, fileInfos, processFn)
 }
 
 func deserializeUpdateSet(ext string, b []byte) (*UpdateSet, error) {
