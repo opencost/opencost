@@ -124,6 +124,7 @@ var (
 	ramGv                         *prometheus.GaugeVec
 	gpuGv                         *prometheus.GaugeVec
 	gpuCountGv                    *prometheus.GaugeVec
+	defaultPricingGv              *prometheus.GaugeVec
 	pvGv                          *prometheus.GaugeVec
 	spotGv                        *prometheus.GaugeVec
 	totalGv                       *prometheus.GaugeVec
@@ -179,6 +180,14 @@ func initCostModelMetrics(clusterInfo clusters.ClusterInfoProvider, metricsConfi
 		}, []string{"instance", "node", "instance_type", "region", "provider_id", "arch", "uid"})
 		if _, disabled := disabledMetrics["node_gpu_count"]; !disabled {
 			toRegisterGV = append(toRegisterGV, gpuCountGv)
+		}
+
+		defaultPricingGv = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "node_default_pricing",
+			Help: "node_default_pricing 1 when the node price came from default pricing, 0 otherwise",
+		}, []string{"instance", "node", "instance_type", "region", "provider_id", "arch", "uid"})
+		if _, disabled := disabledMetrics["node_default_pricing"]; !disabled {
+			toRegisterGV = append(toRegisterGV, defaultPricingGv)
 		}
 
 		pvGv = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -327,6 +336,7 @@ type CostModelMetricsEmitter struct {
 	PersistentVolumePriceRecorder    *prometheus.GaugeVec
 	GPUPriceRecorder                 *prometheus.GaugeVec
 	GPUCountRecorder                 *prometheus.GaugeVec
+	DefaultPricingRecorder           *prometheus.GaugeVec
 	PVAllocationRecorder             *prometheus.GaugeVec
 	NodeSpotRecorder                 *prometheus.GaugeVec
 	NodeTotalPriceRecorder           *prometheus.GaugeVec
@@ -380,6 +390,7 @@ func NewCostModelMetricsEmitter(clusterCache clustercache.ClusterCache, provider
 		RAMPriceRecorder:                 ramGv,
 		GPUPriceRecorder:                 gpuGv,
 		GPUCountRecorder:                 gpuCountGv,
+		DefaultPricingRecorder:           defaultPricingGv,
 		PersistentVolumePriceRecorder:    pvGv,
 		NodeSpotRecorder:                 spotGv,
 		NodeTotalPriceRecorder:           totalGv,
@@ -586,6 +597,7 @@ func (cmme *CostModelMetricsEmitter) Start() bool {
 
 				cmme.GPUCountRecorder.WithLabelValues(nodeName, nodeName, nodeType, nodeRegion, node.ProviderID, node.ArchType, nodeUID).Set(gpu)
 				cmme.GPUPriceRecorder.WithLabelValues(nodeName, nodeName, nodeType, nodeRegion, node.ProviderID, node.ArchType, nodeUID).Set(gpuCost)
+				cmme.DefaultPricingRecorder.WithLabelValues(nodeName, nodeName, nodeType, nodeRegion, node.ProviderID, node.ArchType, nodeUID).Set(defaultPricingMetricValue(node.PricingType))
 
 				const outlierFactor float64 = 30
 				// don't record cpuCost, ramCost, or gpuCost in the case of wild outliers
@@ -773,6 +785,12 @@ func (cmme *CostModelMetricsEmitter) Start() bool {
 					} else {
 						log.Warnf("Failed to remove label set %v from metric node_gpu_count. Failure to remove stale metrics may result in inaccurate data.", labels)
 					}
+					ok = cmme.DefaultPricingRecorder.DeleteLabelValues(labels...)
+					if ok {
+						log.Debugf("No data observed for node with labels %v, removed from default pricing", labels)
+					} else {
+						log.Warnf("Failed to remove label set %v from metric node_default_pricing. Failure to remove stale metrics may result in inaccurate data.", labels)
+					}
 					ok = cmme.RAMPriceRecorder.DeleteLabelValues(labels...)
 					if ok {
 						log.Debugf("No data observed for node with labels %v, removed from ramprice", labels)
@@ -872,6 +890,13 @@ func gpuAllocationForRequest(request float64, node *models.Node) float64 {
 		return request
 	}
 	return request * (gpu / vgpu)
+}
+
+func defaultPricingMetricValue(pricingType models.PricingType) float64 {
+	if pricingType == models.DefaultPrices {
+		return 1
+	}
+	return 0
 }
 
 // Stop halts the metrics emission loop after the current emission is completed

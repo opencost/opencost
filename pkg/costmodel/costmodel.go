@@ -978,8 +978,9 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 				continue
 			} else {
 				cnode = &costAnalyzerCloud.Node{
-					VCPUCost: cfg.CPU,
-					RAMCost:  cfg.RAM,
+					VCPUCost:    cfg.CPU,
+					RAMCost:     cfg.RAM,
+					PricingType: costAnalyzerCloud.DefaultPrices,
 				}
 			}
 		}
