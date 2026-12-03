@@ -323,7 +323,7 @@ func (s3 *S3Storage) ReadStream(path string) (io.ReadCloser, error) {
 	// Force a metadata call and surface "not found" errors early,
 	// matching behavior in getRange().
 	if _, err := s3.client.StatObject(ctx, s3.name, path, minio.StatObjectOptions{ServerSideEncryption: sse}); err != nil {
-		if s3.isObjNotFound(err) || s3.isDoesNotExist(err) {
+		if s3.isObjNotFound(err) {
 			_ = r.Close()
 			return nil, DoesNotExistError
 		}
@@ -632,9 +632,10 @@ func (s3 *S3Storage) isDoesNotExist(err error) bool {
 	return minio.ToErrorResponse(errors.Cause(err)).Code == "NoSuchKey"
 }
 
-// isObjNotFound returns true if the error means that the object was not found
+// isObjNotFound returns true if the read error means that the object was not found.
 func (s3 *S3Storage) isObjNotFound(err error) bool {
-	return minio.ToErrorResponse(errors.Cause(err)).Code == "NotFoundObject"
+	code := minio.ToErrorResponse(errors.Cause(err)).Code
+	return code == "NoSuchKey" || code == "NotFoundObject"
 }
 
 func (s3 *S3Storage) getRange(ctx context.Context, name string, off, length int64) ([]byte, error) {
@@ -655,8 +656,7 @@ func (s3 *S3Storage) getRange(ctx context.Context, name string, off, length int6
 		}
 		return nil, err
 	}
-	// NotFoundObject error is revealed only after first Read. This does the initial GetRequest. Prefetch this here
-	// for convenience.
+	// GetObject is lazy. The first Read sends the request and can report a missing object.
 	if _, err := r.Read(nil); err != nil {
 		if s3.isObjNotFound(err) {
 			_ = r.Close()
