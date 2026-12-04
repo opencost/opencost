@@ -73,6 +73,11 @@ func TestMultiValueMerge(t *testing.T) {
 			`namespace:"a","b","c","d"`,
 		},
 		{
+			"multi-value or with negated and",
+			`namespace:"test" | (namespace!:"foo" + namespace!:"bar")`,
+			`namespace:"test" | namespace!:"foo","bar"`,
+		},
+		{
 			"positive multi-value in and does not merge",
 			`namespace:"a","b" + namespace:"c"`,
 			`namespace:"a","b" + namespace:"c"`,
