@@ -1063,10 +1063,11 @@ func (a *Allocation) RAMEfficiency() float64 {
 	return 1.0
 }
 
-// GPUEfficiency is the ratio of usage to request. If there is no usage or no
-// cost, then efficiency is zero. If there is no request, but there is usage and
-// cost, then efficiency is 100%. Without the NVIDIA DCGM exporter providing
-// Prometheus with usage metrics, GPUUsageAverage is nil and this is always zero.
+// GPUEfficiency is the ratio of usage to request, so a requested GPU with no
+// usage is 0% efficient. If there is no request, but there is usage and cost,
+// then efficiency is 100%; otherwise it is zero. Without the NVIDIA DCGM
+// exporter providing Prometheus with usage metrics, GPUUsageAverage is nil and
+// this is always zero.
 func (a *Allocation) GPUEfficiency() float64 {
 	if a == nil {
 		return 0.0
