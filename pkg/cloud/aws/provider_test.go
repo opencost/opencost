@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	athenaTypes "github.com/aws/aws-sdk-go-v2/service/athena/types"
 	ec2Types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/pkg/cloud/models"
@@ -1612,4 +1613,61 @@ func TestAWS_createNode_nilOnDemandTerm(t *testing.T) {
 			t.Fatalf("Expected an error for a product without OnDemand term, got node %+v", node)
 		}
 	})
+}
+
+func TestCommitmentFromRow(t *testing.T) {
+	cell := func(v string) athenaTypes.Datum { return athenaTypes.Datum{VarCharValue: &v} }
+	null := athenaTypes.Datum{}
+	date := cell("2026-12-01 00:00:00.000")
+	arn := cell("arn:aws:ec2:us-east-1:123456789012:reserved-instances/abc")
+
+	tests := []struct {
+		name           string
+		row            athenaTypes.Row
+		wantResourceID string
+		wantCost       float64
+		wantOK         bool
+	}{
+		{
+			name:           "instance row",
+			row:            athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, cell("i-0123456789abcdef0"), cell("0.0456")}},
+			wantResourceID: "i-0123456789abcdef0",
+			wantCost:       0.0456,
+			wantOK:         true,
+		},
+		{
+			name: "RI fee row with a NULL resource ID",
+			row:  athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, null, cell("1234.5")}},
+		},
+		{
+			name: "empty resource ID",
+			row:  athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, cell(""), cell("1")}},
+		},
+		{
+			name: "short row",
+			row:  athenaTypes.Row{Data: []athenaTypes.Datum{date}},
+		},
+		{
+			name: "NULL cost",
+			row:  athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, cell("i-0123456789abcdef0"), null}},
+		},
+		{
+			name: "unparseable cost",
+			row:  athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, cell("i-0123456789abcdef0"), cell("n/a")}},
+		},
+		{
+			name:           "zero cost",
+			row:            athenaTypes.Row{Data: []athenaTypes.Datum{date, arn, cell("i-0123456789abcdef0"), cell("0")}},
+			wantResourceID: "i-0123456789abcdef0",
+			wantOK:         true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resourceID, _, cost, ok := commitmentFromRow(tt.row)
+			if ok != tt.wantOK || resourceID != tt.wantResourceID || cost != tt.wantCost {
+				t.Errorf("commitmentFromRow() = %q, %v, %v, want %q, %v, %v", resourceID, cost, ok, tt.wantResourceID, tt.wantCost, tt.wantOK)
+			}
+		})
+	}
 }
