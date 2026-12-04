@@ -4072,10 +4072,10 @@ func TestGPUAllocation_Equal(t *testing.T) {
 }
 
 // TestAllocation_GPUEfficiency covers the nil and zero guards and the
-// single-GPU ratio. Two cases are left out on purpose until their intended
-// result is agreed: a request with zero usage and a non-zero GPU cost, and
-// containers with more than one GPU, where the unit of GPUUsageAverage
-// depends on the data source. See #4118.
+// single-GPU ratio, including a requested GPU that sits idle. Containers with
+// more than one GPU are left out on purpose until their intended result is
+// agreed, because the unit of GPUUsageAverage depends on the data source.
+// See #4118.
 func TestAllocation_GPUEfficiency(t *testing.T) {
 	f := func(v float64) *float64 { return &v }
 	gpu := func(request, usage *float64) *GPUAllocation {
@@ -4095,6 +4095,9 @@ func TestAllocation_GPUEfficiency(t *testing.T) {
 		"fractional request":       {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(0.5), f(0.25))}, want: 0.5},
 		"zero request and no cost": {alloc: &Allocation{GPUAllocation: gpu(f(0), f(0.5))}, want: 0},
 		"zero usage and no cost":   {alloc: &Allocation{GPUAllocation: gpu(f(1), f(0))}, want: 0},
+		"idle GPU with cost":       {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(0))}, want: 0},
+		"idle shared GPU":          {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(0.5), f(0))}, want: 0},
+		"zero request with usage":  {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(0), f(0.5))}, want: 1},
 	}
 
 	for name, tc := range cases {
