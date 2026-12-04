@@ -276,7 +276,9 @@ metadata:
     llm-d.ai/model: "Qwen3-32B"   # must match --served-model-name (or --model if --served-model-name is not set)
 ```
 
-`--served-model-name` controls the exact string vLLM uses as the `model_name` label in Prometheus metrics. Set the pod label to that same value. If `--served-model-name` is not set, vLLM uses the fully-qualified `--model` path (e.g. `Qwen/Qwen3-32B`) as `model_name`, so the pod label must match that instead. SGLang behaves the same way: `--served-model-name`, or the `--model-path` value when it is not set.
+`--served-model-name` controls the exact string vLLM uses as the `model_name` label in Prometheus metrics. Set the pod label to that same value. SGLang behaves the same way: `--served-model-name`, or the `--model-path` value when it is not set.
+
+If `--served-model-name` is not set, `model_name` is the fully-qualified model path (e.g. `Qwen/Qwen3-32B`). Kubernetes label values cannot contain `/`, so label the pod with the part after the last `/` (`Qwen3-32B`): OpenCost matches `Qwen/Qwen3-32B` metrics to that label (see the remapping warning below). Setting a label-safe `--served-model-name` avoids the remapping.
 
 If this label is missing or the value differs from `model_name` in vLLM metrics, the allocation join fails: **token counts will appear in the API response but all cost fields will be zero** and `allocationMethod` will be empty.
 
