@@ -1,7 +1,11 @@
 package env
 
 import (
+	"strconv"
+	"strings"
+
 	"github.com/opencost/opencost/core/pkg/env"
+	"github.com/opencost/opencost/core/pkg/log"
 )
 
 const (
@@ -18,9 +22,26 @@ func GetNetworkPort() int {
 	return env.GetInt(NetworkPortEnvVar, 3001)
 }
 
-// GetDCGMExporterPort returns the port dcgm-exporter serves metrics on.
+// DefaultDCGMExporterPort is the port dcgm-exporter serves metrics on by default.
+const DefaultDCGMExporterPort = 9400
+
+// GetDCGMExporterPort returns the port dcgm-exporter serves metrics on. When the
+// variable is unset it returns DefaultDCGMExporterPort. When it is set to anything
+// other than a port number from 1 to 65535, it logs a warning and returns
+// DefaultDCGMExporterPort.
 func GetDCGMExporterPort() int {
-	return env.GetInt(DCGMExporterPortEnvVar, 9400)
+	raw := strings.TrimSpace(env.Get(DCGMExporterPortEnvVar, ""))
+	if raw == "" {
+		return DefaultDCGMExporterPort
+	}
+
+	port, err := strconv.Atoi(raw)
+	if err != nil || port < 1 || port > 65535 {
+		log.Warnf("invalid %s %q, using %d", DCGMExporterPortEnvVar, raw, DefaultDCGMExporterPort)
+		return DefaultDCGMExporterPort
+	}
+
+	return port
 }
 
 // GetDCGMExporterLabelSelector returns a Kubernetes label selector for dcgm-exporter
