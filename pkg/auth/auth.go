@@ -132,6 +132,11 @@ func New(cfg Config) (*Authenticator, error) {
 		if a.secretHeader == "" {
 			return nil, errors.New("proxy auth secret requires a secret header")
 		}
+		// The user and groups are echoed back by /me, so the secret must not
+		// share a header with them.
+		if strings.EqualFold(a.secretHeader, a.userHeader) || strings.EqualFold(a.secretHeader, a.groupsHeader) {
+			return nil, errors.New("proxy auth secret header must differ from the user and groups headers")
+		}
 		a.secret = []byte(cfg.Secret)
 	}
 

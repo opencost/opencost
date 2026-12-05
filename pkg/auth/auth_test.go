@@ -39,6 +39,8 @@ func TestNew(t *testing.T) {
 		"proxy with invalid IP":   {cfg: Config{Mode: ModeProxy, UserHeader: "X-User", TrustedCIDRs: []string{"not-an-ip"}}, wantErr: true},
 		"proxy without user hdr":  {cfg: Config{Mode: ModeProxy, TrustedCIDRs: []string{"10.0.0.0/8"}}, wantErr: true},
 		"secret without header":   {cfg: Config{Mode: ModeProxy, UserHeader: "X-User", Secret: "s3cret"}, wantErr: true},
+		"secret header is user":   {cfg: Config{Mode: ModeProxy, UserHeader: "X-User", SecretHeader: "x-user", Secret: "s3cret"}, wantErr: true},
+		"secret header is groups": {cfg: Config{Mode: ModeProxy, UserHeader: "X-User", GroupsHeader: "X-Groups", SecretHeader: "X-GROUPS", Secret: "s3cret"}, wantErr: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
