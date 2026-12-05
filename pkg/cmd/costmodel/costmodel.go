@@ -22,6 +22,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/errors"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/version"
+	"github.com/opencost/opencost/pkg/auth"
 	"github.com/opencost/opencost/pkg/costmodel"
 	"github.com/opencost/opencost/pkg/env"
 	"github.com/opencost/opencost/pkg/filemanager"
@@ -44,6 +45,14 @@ func Execute(conf *Config) error {
 	defer cancel()
 
 	router := httprouter.New()
+
+	authenticator, err := auth.New(auth.ConfigFromEnv())
+	if err != nil {
+		return fmt.Errorf("invalid auth configuration: %w", err)
+	}
+	log.Infof("Auth mode: %s", authenticator.Mode())
+	router.GET("/me", authenticator.MeHandler())
+
 	var a *costmodel.Accesses
 
 	if conf.KubernetesEnabled {
