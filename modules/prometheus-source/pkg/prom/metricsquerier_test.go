@@ -145,6 +145,7 @@ func TestQueryClusterFilter(t *testing.T) {
 
 	t.Setenv("PROMETHEUS_SERVER_ENDPOINT", "nowhere")
 	t.Setenv("CLUSTER_ID", "cluster-one")
+	t.Setenv("PROM_CLUSTER_ID_LABEL", "cluster_id")
 	t.Setenv("CURRENT_CLUSTER_ID_FILTER_ENABLED", "true")
 
 	config, err := NewOpenCostPrometheusConfigFromEnv()
