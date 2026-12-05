@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1612,4 +1614,120 @@ func TestAWS_createNode_nilOnDemandTerm(t *testing.T) {
 			t.Fatalf("Expected an error for a product without OnDemand term, got node %+v", node)
 		}
 	})
+}
+
+func TestAWS_createFargateNode_scalesToNodeCapacity(t *testing.T) {
+	pricing := NewFargatePricing()
+	pricing.regions["us-east-1"] = testRegionPricing
+	aws := &AWS{
+		FargatePricing: pricing,
+		Clientset: &clustercache.MockClusterCache{Pods: []*clustercache.Pod{{
+			Name:        "karpenter-0",
+			Annotations: map[string]string{fargatePodCapacityAnnotation: "1vCPU 2GB"},
+			Spec:        clustercache.PodSpec{NodeName: "fargate-ip-10-0-0-1"},
+		}}},
+	}
+	labels := map[string]string{
+		eksComputeTypeLabel:    "fargate",
+		v1.LabelTopologyRegion: "us-east-1",
+		nodeOSLabel:            "linux",
+		nodeArchLabel:          "amd64",
+	}
+	const billed = 1*0.04048 + 2*0.004445
+
+	tests := []struct {
+		name             string
+		cpuCapacity      float64
+		ramCapacityBytes float64
+		wantVCPU         float64
+		wantRAMGiB       float64
+	}{
+		{name: "VM larger than the billed pod", cpuCapacity: 2, ramCapacityBytes: 8 * 1024 * 1024 * 1024, wantVCPU: 2, wantRAMGiB: 8},
+		{name: "node capacity unknown keeps the billed size", wantVCPU: 1, wantRAMGiB: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key := &awsKey{Name: "fargate-ip-10-0-0-1", Labels: labels, CPUCapacity: tt.cpuCapacity, RAMCapacityBytes: tt.ramCapacityBytes}
+			node, _, err := aws.createFargateNode(key, "ondemand")
+			if err != nil {
+				t.Fatalf("createFargateNode: %v", err)
+			}
+			f := func(s string) float64 { v, _ := strconv.ParseFloat(s, 64); return v }
+			if got := f(node.VCPU); math.Abs(got-tt.wantVCPU) > 1e-9 {
+				t.Errorf("VCPU = %v, want %v", got, tt.wantVCPU)
+			}
+			if got := f(node.RAMBytes) / 1024 / 1024 / 1024; math.Abs(got-tt.wantRAMGiB) > 1e-9 {
+				t.Errorf("RAM GiB = %v, want %v", got, tt.wantRAMGiB)
+			}
+			// what the cost model computes downstream: unit price x reported capacity
+			downstream := f(node.VCPU)*f(node.VCPUCost) + f(node.RAMBytes)/1024/1024/1024*f(node.RAMCost)
+			if math.Abs(downstream-billed) > 1e-9 || math.Abs(f(node.Cost)-billed) > 1e-9 {
+				t.Errorf("capacity x price = %v, Cost = %v, want billed %v", downstream, node.Cost, billed)
+			}
+		})
+	}
+}
+
+func TestAddSavingsPlanRow_latestPerInstanceAndType(t *testing.T) {
+	byInstance := map[string]*SavingsPlanData{}
+	byType := map[string]*SavingsPlanData{}
+	// newest first, as the Athena query orders them; the newest hour is partial (only i-b)
+	rows := [][]string{
+		{"2024-05-02 10:00:00.000", "arn", "i-b", "0.20", "m5.large", "us-east-1b", "RunInstances"},
+		{"2024-05-02 09:00:00.000", "arn", "i-a", "0.10", "m5.large", "us-east-1a", "RunInstances"},
+		{"2024-05-02 09:00:00.000", "arn", "i-b", "0.25", "m5.large", "us-east-1b", "RunInstances"},
+		{"2024-05-02 08:00:00.000", "arn", "i-a", "0.11", "m5.large", "us-east-1a", "RunInstances"},
+		{"2024-05-02 09:00:00.000", "arn", "i-w", "0.90", "m5.xlarge", "us-east-1a", "RunInstances:0002"},
+		{"2024-05-02 09:00:00.000", "arn", "arn:aws:ecs:us-east-1:111:task/x", "0.03", "", "", "FargateTask"},
+		{"2024-05-02 09:00:00.000", "arn", "i-lz", "0.30", "m5.large", "us-west-2-lax-1a", "RunInstances"},
+	}
+	for _, r := range rows {
+		addSavingsPlanRow(byInstance, byType, r[0], r[1], r[2], r[3], r[4], r[5], r[6])
+	}
+
+	if got := byInstance["i-a"]; got == nil || got.EffectiveCost != 0.10 || got.MostRecentDate != "2024-05-02 09:00:00.000" {
+		t.Errorf("i-a: want its latest rate 0.10 from 09:00, got %+v", got)
+	}
+	if got := byInstance["i-b"]; got == nil || got.EffectiveCost != 0.20 {
+		t.Errorf("i-b: want 0.20, got %+v", got)
+	}
+	if got := byType[savingsPlanTypeKey("m5.large", "us-east-1")]; got == nil || got.EffectiveCost != 0.20 {
+		t.Errorf("m5.large/us-east-1: want the newest rate 0.20, got %+v", got)
+	}
+	if _, ok := byType[savingsPlanTypeKey("m5.xlarge", "us-east-1")]; ok {
+		t.Errorf("a non-Linux operation must not set the instance type rate")
+	}
+	if got := byType[savingsPlanTypeKey("m5.large", "us-west-2")]; got == nil || got.EffectiveCost != 0.30 {
+		t.Errorf("a Local Zone row must be keyed by its parent region us-west-2, got %+v", got)
+	}
+	if len(byType) != 2 {
+		t.Errorf("want 2 instance type entries, got %d", len(byType))
+	}
+}
+
+func TestAWS_savingsPlanPricingByType(t *testing.T) {
+	aws := &AWS{SavingsPlanDataByInstanceType: map[string]*SavingsPlanData{
+		savingsPlanTypeKey("m5.large", "us-east-1"): {EffectiveCost: 0.05},
+	}}
+	key := func(labels map[string]string) *awsKey { return &awsKey{Labels: labels} }
+	linux := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "us-east-1", nodeOSLabel: "linux"}
+	if sp, ok := aws.savingsPlanPricingByType(key(linux)); !ok || sp.EffectiveCost != 0.05 {
+		t.Errorf("linux m5.large/us-east-1: want 0.05, got %v %v", sp, ok)
+	}
+	windows := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "us-east-1", nodeOSLabel: "windows"}
+	if _, ok := aws.savingsPlanPricingByType(key(windows)); ok {
+		t.Errorf("windows nodes must not use the Linux rate")
+	}
+	betaWindows := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "us-east-1", "beta.kubernetes.io/os": "windows"}
+	if _, ok := aws.savingsPlanPricingByType(key(betaWindows)); ok {
+		t.Errorf("windows nodes with only the deprecated OS label must not use the Linux rate")
+	}
+	noOS := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "us-east-1"}
+	if _, ok := aws.savingsPlanPricingByType(key(noOS)); ok {
+		t.Errorf("nodes with no OS label must not use the Linux rate")
+	}
+	other := map[string]string{v1.LabelInstanceTypeStable: "m5.large", v1.LabelTopologyRegion: "eu-west-1", nodeOSLabel: "linux"}
+	if _, ok := aws.savingsPlanPricingByType(key(other)); ok {
+		t.Errorf("another region must not match")
+	}
 }
