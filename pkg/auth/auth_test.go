@@ -186,6 +186,18 @@ func TestIdentify(t *testing.T) {
 			headers:    map[string][]string{"X-Forwarded-User": {"alice"}},
 			want:       &Identity{User: "alice"},
 		},
+		"IPv6 link-local peer with zone": {
+			cfg:        Config{Mode: ModeProxy, UserHeader: "X-Forwarded-User", TrustedCIDRs: []string{"fe80::/10"}},
+			remoteAddr: "[fe80::1%eth0]:4567",
+			headers:    map[string][]string{"X-Forwarded-User": {"alice"}},
+			want:       &Identity{User: "alice"},
+		},
+		"IPv6 zone outside trusted range": {
+			cfg:        Config{Mode: ModeProxy, UserHeader: "X-Forwarded-User", TrustedCIDRs: []string{"fe80::/10"}},
+			remoteAddr: "[2001:db8::1%eth0]:4567",
+			headers:    map[string][]string{"X-Forwarded-User": {"alice"}},
+			wantErr:    ErrUntrustedSource,
+		},
 		"none mode ignores headers": {
 			cfg:        Config{Mode: ModeNone},
 			remoteAddr: "10.1.2.3:4567",

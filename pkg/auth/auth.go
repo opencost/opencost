@@ -115,29 +115,16 @@ func New(cfg Config) (*Authenticator, error) {
 		return nil, errors.New("proxy auth requires a user header")
 	}
 
-	for _, c := range cfg.TrustedCIDRs {
-		c = strings.TrimSpace(c)
-		if c == "" {
-			continue
-		}
-		ipNet, err := parseCIDR(c)
-		if err != nil {
-			return nil, fmt.Errorf("invalid trusted CIDR %q: %w", c, err)
-		}
-		a.trusted = append(a.trusted, ipNet)
+	trusted, err := parseTrustedCIDRs(cfg.TrustedCIDRs)
+	if err != nil {
+		return nil, err
 	}
+	a.trusted = trusted
 
 	if cfg.Secret != "" {
-		a.secretHeader = strings.TrimSpace(cfg.SecretHeader)
-		if a.secretHeader == "" {
-			return nil, errors.New("proxy auth secret requires a secret header")
+		if err := a.setSecret(cfg.SecretHeader, cfg.Secret); err != nil {
+			return nil, err
 		}
-		// The user and groups are echoed back by /me, so the secret must not
-		// share a header with them.
-		if strings.EqualFold(a.secretHeader, a.userHeader) || strings.EqualFold(a.secretHeader, a.groupsHeader) {
-			return nil, errors.New("proxy auth secret header must differ from the user and groups headers")
-		}
-		a.secret = []byte(cfg.Secret)
 	}
 
 	if len(a.trusted) == 0 && a.secret == nil {
@@ -151,6 +138,39 @@ func New(cfg Config) (*Authenticator, error) {
 	}
 
 	return a, nil
+}
+
+func parseTrustedCIDRs(cidrs []string) ([]*net.IPNet, error) {
+	var trusted []*net.IPNet
+	for _, c := range cidrs {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		ipNet, err := parseCIDR(c)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted CIDR %q: %w", c, err)
+		}
+		trusted = append(trusted, ipNet)
+	}
+	return trusted, nil
+}
+
+// setSecret validates and stores the shared secret. It must be called after
+// the user and groups headers are set.
+func (a *Authenticator) setSecret(header, secret string) error {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return errors.New("proxy auth secret requires a secret header")
+	}
+	// The user and groups are echoed back by /me, so the secret must not
+	// share a header with them.
+	if strings.EqualFold(header, a.userHeader) || strings.EqualFold(header, a.groupsHeader) {
+		return errors.New("proxy auth secret header must differ from the user and groups headers")
+	}
+	a.secretHeader = header
+	a.secret = []byte(secret)
+	return nil
 }
 
 // Mode returns the configured mode.
@@ -231,6 +251,11 @@ func remoteIP(r *http.Request) net.IP {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
+	}
+	// Link-local IPv6 peers carry a zone, e.g. fe80::1%eth0, which ParseIP
+	// rejects. CIDR matching only uses the address, so drop the zone.
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
 	}
 	return net.ParseIP(host)
 }
