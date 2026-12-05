@@ -2,10 +2,13 @@ package prom
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/source"
+	"github.com/opencost/opencost/core/pkg/util"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	prometheus "github.com/prometheus/client_golang/api"
 )
@@ -1163,7 +1166,6 @@ func (pds *PrometheusMetricsQuerier) QueryCPUUsageMax(start, end time.Time) *sou
 
 func (pds *PrometheusMetricsQuerier) QueryGPUsRequested(start, end time.Time) *source.Future[source.GPUsRequestedResult] {
 	const queryName = "QueryGPUsRequested"
-	const queryFmtGPUsRequested = `avg(avg_over_time(kube_pod_container_resource_requests{resource=~"nvidia_com_gpu|nvidia[.]com/gpu", container!="",container!="POD", node!="", %s}[%s])) by (container, pod, namespace, node, uid, %s)`
 
 	cfg := pds.promConfig
 
@@ -1172,11 +1174,48 @@ func (pds *PrometheusMetricsQuerier) QueryGPUsRequested(start, end time.Time) *s
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryGPUsRequested := fmt.Sprintf(queryFmtGPUsRequested, cfg.ClusterFilter, durStr, cfg.ClusterLabel)
+	queryGPUsRequested := gpusRequestedQuery(cfg.ClusterFilter, durStr, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryGPUsRequested)
 
 	ctx := pds.promContexts.NewNamedContext(AllocationContextName)
 	return source.NewFuture(source.DecodeGPUsRequestedResult, ctx.QueryAtTime(queryGPUsRequested, end))
+}
+
+// gpusRequestedQuery builds the GPU requests query for NVIDIA GPUs and other
+// vendors' accelerators (AMD, Intel, Google Cloud TPU).
+//
+// One selector reads every GPU resource name. Each series is tagged with a
+// "gpu_resource" label naming its resource in Kubernetes form, so the raw and
+// sanitized label forms of one resource ("amd.com/gpu" and "amd_com_gpu")
+// share a value; the original "resource" label is kept, so no two series
+// collide. The series are averaged per resource, which merges the two forms and
+// any duplicate series as the NVIDIA-only query did, and the per-resource
+// averages are summed, because different resource names are different devices:
+// a container requesting 1 "gpu.intel.com/i915" and 2 "gpu.intel.com/xe"
+// requests 3 GPUs, not 1.5. For NVIDIA-only clusters the result is unchanged.
+//
+// Unlike the Kubernetes API paths, which give NVIDIA precedence, this query
+// sums NVIDIA and other vendors' requests for a container (see
+// util.AcceleratorResourceNames). Giving NVIDIA precedence here would need a
+// second selector.
+func gpusRequestedQuery(clusterFilter, durStr, clusterLabel string) string {
+	names := append([]string{"nvidia.com/gpu"}, util.AcceleratorResourceNames...)
+
+	regexes := make([]string, 0, len(names))
+	for _, name := range names {
+		regexes = append(regexes, util.ResourceNameRegex(name))
+	}
+
+	query := fmt.Sprintf(
+		`avg_over_time(kube_pod_container_resource_requests{resource=~%s, container!="",container!="POD", node!="", %s}[%s])`,
+		strconv.Quote(strings.Join(regexes, "|")), clusterFilter, durStr,
+	)
+	for i, name := range names {
+		query = fmt.Sprintf(`label_replace(%s, "gpu_resource", %s, "resource", %s)`, query, strconv.Quote(name), strconv.Quote(regexes[i]))
+	}
+
+	keys := "container, pod, namespace, node, uid, " + clusterLabel
+	return fmt.Sprintf(`sum(avg(%s) by (%s, gpu_resource)) by (%s)`, query, keys, keys)
 }
 
 func (pds *PrometheusMetricsQuerier) QueryGPUsUsageAvg(start, end time.Time) *source.Future[source.GPUsUsageAvgResult] {

@@ -15,6 +15,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloud/utils"
+	v1 "k8s.io/api/core/v1"
 )
 
 type NodePrice struct {
@@ -284,6 +285,13 @@ func (cp *CustomProvider) GetKey(labels map[string]string, n *clustercache.Node)
 		} else if vgpu, ok := n.Status.Capacity["k8s.amazonaws.com/vgpu"]; ok && vgpu.Value() > 0 {
 			gpuTypeName = "k8s.amazonaws.com/vgpu"
 			gpuCount = int(vgpu.Value())
+		} else if count, ok := util.AcceleratorCapacity(n.Status.Capacity); ok {
+			// Other vendors' accelerators (AMD, Intel, Google Cloud TPU) use the
+			// configured GPU price, like NVIDIA GPUs. Without this the node gets
+			// no GPU price, and GetNodeCost's "GPU without cost" path would take
+			// the per-core CPU price as the whole node price.
+			gpuTypeName = firstAcceleratorResourceName(n.Status.Capacity)
+			gpuCount = int(count)
 		}
 	}
 
@@ -296,6 +304,17 @@ func (cp *CustomProvider) GetKey(labels map[string]string, n *clustercache.Node)
 		GPUCountValue:  gpuCount,
 		Labels:         labels,
 	}
+}
+
+// firstAcceleratorResourceName returns the first of util.AcceleratorResourceNames
+// with a non-zero quantity in resources, or "" if there is none.
+func firstAcceleratorResourceName(resources v1.ResourceList) string {
+	for _, name := range util.AcceleratorResourceNames {
+		if q, ok := resources[v1.ResourceName(name)]; ok && q.Value() != 0 {
+			return name
+		}
+	}
+	return ""
 }
 
 // ExternalAllocations represents tagged assets outside the scope of kubernetes.
