@@ -13,6 +13,9 @@ import (
 	"time"
 
 	mcp_sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/opencost/opencost/core/pkg/autocomplete"
+	"github.com/opencost/opencost/core/pkg/opencost"
+	"github.com/opencost/opencost/pkg/cloudcost"
 	"github.com/opencost/opencost/pkg/costmodel"
 	"github.com/opencost/opencost/pkg/env"
 	opencost_mcp "github.com/opencost/opencost/pkg/mcp"
@@ -257,4 +260,105 @@ func TestMCPToolsList(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestParsePositiveStepDuration(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "empty", input: "", want: 0},
+		{name: "one hour", input: "1h", want: time.Hour},
+		{name: "thirty minutes", input: "30m", want: 30 * time.Minute},
+		{name: "invalid format", input: "not-a-duration", wantErr: true},
+		{name: "zero duration", input: "0s", wantErr: true},
+		{name: "negative duration", input: "-1h", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parsePositiveStepDuration(tc.input)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for input %q, got nil", tc.input)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for input %q: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+type mockCloudCostQuerier struct {
+	err error
+}
+
+func (m *mockCloudCostQuerier) Query(ctx context.Context, req cloudcost.QueryRequest) (*opencost.CloudCostSetRange, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	acc := req.Accumulate
+	if acc == "" {
+		acc = opencost.AccumulateOptionDay
+	}
+	return opencost.NewCloudCostSetRange(req.Start, req.End, acc, "")
+}
+
+func (m *mockCloudCostQuerier) QueryCloudCostAutocomplete(ctx context.Context, req autocomplete.Request) (*autocomplete.Response, error) {
+	return &autocomplete.Response{}, nil
+}
+
+func TestMCPHandlers(t *testing.T) {
+	cancelledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	t.Run("allocation handler", func(t *testing.T) {
+		handler := makeAllocationCostsHandler(opencost_mcp.NewMCPServer(nil, nil, nil))
+		if _, _, err := handler(t.Context(), nil, AllocationArgs{Window: "1d", Step: "bad"}); err == nil {
+			t.Fatal("expected error for invalid step duration")
+		}
+		if _, _, err := handler(cancelledCtx, nil, AllocationArgs{Window: "1d", Step: "1h", Aggregate: "namespace"}); err == nil {
+			t.Fatal("expected error from ProcessMCPRequest with cancelled context")
+		}
+	})
+
+	t.Run("asset handler", func(t *testing.T) {
+		handler := makeAssetCostsHandler(opencost_mcp.NewMCPServer(nil, nil, nil))
+		if _, _, err := handler(cancelledCtx, nil, AssetArgs{Window: "1d"}); err == nil {
+			t.Fatal("expected error from ProcessMCPRequest with cancelled context")
+		}
+	})
+
+	t.Run("cloud cost handler", func(t *testing.T) {
+		okHandler := makeCloudCostsHandler(opencost_mcp.NewMCPServer(nil, nil, &mockCloudCostQuerier{}))
+		_, resp, err := okHandler(t.Context(), nil, CloudCostArgs{Window: "1d", Provider: "AWS", Service: "AmazonEC2"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if resp == nil {
+			t.Fatal("expected non-nil response")
+		}
+
+		errHandler := makeCloudCostsHandler(opencost_mcp.NewMCPServer(nil, nil, &mockCloudCostQuerier{err: errors.New("boom")}))
+		if _, _, err := errHandler(t.Context(), nil, CloudCostArgs{Window: "1d"}); err == nil {
+			t.Fatal("expected error when cloud querier fails")
+		}
+	})
+
+	t.Run("efficiency handler", func(t *testing.T) {
+		handler := makeEfficiencyHandler(opencost_mcp.NewMCPServer(nil, nil, nil))
+		if _, _, err := handler(t.Context(), nil, EfficiencyArgs{Window: "1d", Step: "0s"}); err == nil {
+			t.Fatal("expected error for non-positive step duration")
+		}
+		if _, _, err := handler(cancelledCtx, nil, EfficiencyArgs{Window: "1d", Step: "1h"}); err == nil {
+			t.Fatal("expected error from ProcessMCPRequest with cancelled context")
+		}
+	})
 }
