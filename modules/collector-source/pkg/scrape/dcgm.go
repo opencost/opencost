@@ -3,6 +3,7 @@ package scrape
 import (
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/core/pkg/log"
@@ -11,12 +12,27 @@ import (
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
 	"github.com/opencost/opencost/modules/collector-source/pkg/scrape/target"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 var dcgmRegex = regexp.MustCompile("(?i)(.*dcgm-exporter.*)")
 
-func newDCGMScrapper(clusterCache clustercache.ClusterCache) Scraper {
-	tp := newDCGMTargetProvider(clusterCache)
+// DefaultDCGMPort is the port dcgm-exporter serves metrics on by default.
+const DefaultDCGMPort = 9400
+
+// DCGMConfig controls how the collector finds dcgm-exporter pods.
+type DCGMConfig struct {
+	// Port is the port dcgm-exporter serves metrics on. Values outside
+	// 1-65535 use DefaultDCGMPort.
+	Port int
+	// LabelSelector is a Kubernetes label selector, such as "app=gpu-metrics".
+	// When empty or invalid, pods are found by the default dcgm-exporter name
+	// match on their app labels.
+	LabelSelector string
+}
+
+func newDCGMScrapper(clusterCache clustercache.ClusterCache, config DCGMConfig) Scraper {
+	tp := newDCGMTargetProvider(clusterCache, config)
 	return newDCGMTargetScraper(tp, podUIDEnricher(clusterCache))
 }
 
@@ -57,13 +73,41 @@ func podUIDEnricher(clusterCache clustercache.ClusterCache) UpdateEnricher {
 type DCGMTargetProvider struct {
 	clusterCache clustercache.ClusterCache
 	port         int
+	// selector selects dcgm-exporter pods. When nil, isDCGM is used.
+	selector labels.Selector
 }
 
-func newDCGMTargetProvider(clusterCache clustercache.ClusterCache) *DCGMTargetProvider {
-	return &DCGMTargetProvider{
+func newDCGMTargetProvider(clusterCache clustercache.ClusterCache, config DCGMConfig) *DCGMTargetProvider {
+	p := &DCGMTargetProvider{
 		clusterCache: clusterCache,
-		port:         9400,
+		port:         config.Port,
 	}
+
+	if p.port < 1 || p.port > 65535 {
+		if p.port != 0 {
+			log.Warnf("DCGM: invalid dcgm-exporter port %d, using %d", p.port, DefaultDCGMPort)
+		}
+		p.port = DefaultDCGMPort
+	}
+
+	if s := strings.TrimSpace(config.LabelSelector); s != "" {
+		selector, err := labels.Parse(s)
+		if err != nil {
+			log.Errorf("DCGM: invalid dcgm-exporter label selector %q, using the default name match: %v", s, err)
+		} else {
+			p.selector = selector
+		}
+	}
+
+	return p
+}
+
+// matches reports whether a pod with these labels is a dcgm-exporter pod.
+func (p *DCGMTargetProvider) matches(podLabels map[string]string) bool {
+	if p.selector != nil {
+		return p.selector.Matches(labels.Set(podLabels))
+	}
+	return isDCGM(podLabels)
 }
 
 func (p *DCGMTargetProvider) GetTargets() []target.ScrapeTarget {
@@ -76,7 +120,7 @@ func (p *DCGMTargetProvider) GetTargets() []target.ScrapeTarget {
 
 	var targets []target.ScrapeTarget
 	for _, pod := range pods {
-		if pod.Status.Phase == v1.PodRunning && isDCGM(pod.Labels) {
+		if pod.Status.Phase == v1.PodRunning && p.matches(pod.Labels) {
 			log.Debugf("DCGM: found target: http://%s:%d/metrics", pod.Status.PodIP, p.port)
 
 			t := target.NewUrlTarget(fmt.Sprintf("http://%s:%d/metrics", pod.Status.PodIP, p.port))

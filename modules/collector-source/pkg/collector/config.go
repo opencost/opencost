@@ -13,6 +13,9 @@ type CollectorConfig struct {
 	ClusterName     string
 	ApplicationName string
 	NetworkPort     int
+	// DCGMPort and DCGMLabelSelector control how dcgm-exporter pods are found.
+	DCGMPort          int
+	DCGMLabelSelector string
 	// RestoreWorkers is the number of workers that read and decode WAL files at startup.
 	// Values below 1 use the container CPU limit, capped at 16.
 	RestoreWorkers int
@@ -34,11 +37,13 @@ func NewOpenCostCollectorConfigFromEnv(clusterUID string) CollectorConfig {
 				Retention: env.GetCollectionResolution1dRetention(),
 			},
 		},
-		ScrapeInterval:  env.GetCollectorScrapeIntervalSeconds(),
-		ClusterUID:      clusterUID,
-		ClusterName:     coreenv.GetClusterID(),
-		ApplicationName: coreenv.GetAppName(),
-		NetworkPort:     env.GetNetworkPort(),
-		RestoreWorkers:  env.GetCollectorRestoreWorkers(),
+		ScrapeInterval:    env.GetCollectorScrapeIntervalSeconds(),
+		ClusterUID:        clusterUID,
+		ClusterName:       coreenv.GetClusterID(),
+		ApplicationName:   coreenv.GetAppName(),
+		NetworkPort:       env.GetNetworkPort(),
+		DCGMPort:          env.GetDCGMExporterPort(),
+		DCGMLabelSelector: env.GetDCGMExporterLabelSelector(),
+		RestoreWorkers:    env.GetCollectorRestoreWorkers(),
 	}
 }
