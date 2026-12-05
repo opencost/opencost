@@ -292,46 +292,46 @@ func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 	return done
 }
 
-func newMCPSDKServer(mcpServer *opencost_mcp.MCPServer) *mcp_sdk.Server {
-	// Create MCP SDK server
-	sdkServer := mcp_sdk.NewServer(&mcp_sdk.Implementation{
-		Name:    "opencost-mcp-server",
-		Version: version.Version,
-	}, nil)
+const mcpKeyParametersHeader = "Key parameters:\n"
 
-	// Define tool handlers
-	handleAllocationCosts := func(ctx context.Context, req *mcp_sdk.CallToolRequest, args AllocationArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
-		var step time.Duration
-		if args.Step != "" {
-			var err error
-			step, err = timeutil.ParseDuration(args.Step)
-			if err != nil {
-				return nil, nil, fmt.Errorf("invalid step duration '%s': %w", args.Step, err)
-			}
-			if step <= 0 {
-				return nil, nil, fmt.Errorf("invalid step duration '%s': must be > 0", args.Step)
-			}
-		}
+func parsePositiveStepDuration(stepStr string) (time.Duration, error) {
+	if stepStr == "" {
+		return 0, nil
+	}
+	step, err := timeutil.ParseDuration(stepStr)
+	if err != nil {
+		return 0, fmt.Errorf("invalid step duration '%s': %w", stepStr, err)
+	}
+	if step <= 0 {
+		return 0, fmt.Errorf("invalid step duration '%s': must be > 0", stepStr)
+	}
+	return step, nil
+}
 
-		queryRequest := &opencost_mcp.OpenCostQueryRequest{
-			QueryType: opencost_mcp.AllocationQueryType,
-			Window:    args.Window,
-			AllocationParams: &opencost_mcp.AllocationQuery{
-				Step:                                  step,
-				Accumulate:                            args.Accumulate,
-				ShareIdle:                             args.ShareIdle,
-				Aggregate:                             args.Aggregate,
-				IncludeIdle:                           args.IncludeIdle,
-				IdleByNode:                            args.IdleByNode,
-				IncludeProportionalAssetResourceCosts: args.IncludeProportionalAssetResourceCosts,
-				IncludeAggregatedMetadata:             args.IncludeAggregatedMetadata,
-				ShareLB:                               args.ShareLB,
-				Filter:                                args.Filter,
-			},
+func makeAllocationCostsHandler(mcpServer *opencost_mcp.MCPServer) func(context.Context, *mcp_sdk.CallToolRequest, AllocationArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
+	return func(ctx context.Context, req *mcp_sdk.CallToolRequest, args AllocationArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
+		step, err := parsePositiveStepDuration(args.Step)
+		if err != nil {
+			return nil, nil, err
 		}
 
 		mcpReq := &opencost_mcp.MCPRequest{
-			Query: queryRequest,
+			Query: &opencost_mcp.OpenCostQueryRequest{
+				QueryType: opencost_mcp.AllocationQueryType,
+				Window:    args.Window,
+				AllocationParams: &opencost_mcp.AllocationQuery{
+					Step:                                  step,
+					Accumulate:                            args.Accumulate,
+					ShareIdle:                             args.ShareIdle,
+					Aggregate:                             args.Aggregate,
+					IncludeIdle:                           args.IncludeIdle,
+					IdleByNode:                            args.IdleByNode,
+					IncludeProportionalAssetResourceCosts: args.IncludeProportionalAssetResourceCosts,
+					IncludeAggregatedMetadata:             args.IncludeAggregatedMetadata,
+					ShareLB:                               args.ShareLB,
+					Filter:                                args.Filter,
+				},
+			},
 		}
 
 		mcpResp, err := mcpServer.ProcessMCPRequest(ctx, mcpReq)
@@ -341,16 +341,16 @@ func newMCPSDKServer(mcpServer *opencost_mcp.MCPServer) *mcp_sdk.Server {
 
 		return nil, mcpResp, nil
 	}
+}
 
-	handleAssetCosts := func(ctx context.Context, req *mcp_sdk.CallToolRequest, args AssetArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
-		queryRequest := &opencost_mcp.OpenCostQueryRequest{
-			QueryType:   opencost_mcp.AssetQueryType,
-			Window:      args.Window,
-			AssetParams: &opencost_mcp.AssetQuery{},
-		}
-
+func makeAssetCostsHandler(mcpServer *opencost_mcp.MCPServer) func(context.Context, *mcp_sdk.CallToolRequest, AssetArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
+	return func(ctx context.Context, req *mcp_sdk.CallToolRequest, args AssetArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
 		mcpReq := &opencost_mcp.MCPRequest{
-			Query: queryRequest,
+			Query: &opencost_mcp.OpenCostQueryRequest{
+				QueryType:   opencost_mcp.AssetQueryType,
+				Window:      args.Window,
+				AssetParams: &opencost_mcp.AssetQuery{},
+			},
 		}
 
 		mcpResp, err := mcpServer.ProcessMCPRequest(ctx, mcpReq)
@@ -360,25 +360,25 @@ func newMCPSDKServer(mcpServer *opencost_mcp.MCPServer) *mcp_sdk.Server {
 
 		return nil, mcpResp, nil
 	}
+}
 
-	handleCloudCosts := func(ctx context.Context, req *mcp_sdk.CallToolRequest, args CloudCostArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
-		queryRequest := &opencost_mcp.OpenCostQueryRequest{
-			QueryType: opencost_mcp.CloudCostQueryType,
-			Window:    args.Window,
-			CloudCostParams: &opencost_mcp.CloudCostQuery{
-				Aggregate:  args.Aggregate,
-				Accumulate: args.Accumulate,
-				Filter:     args.Filter,
-				Provider:   args.Provider,
-				Service:    args.Service,
-				Category:   args.Category,
-				Region:     args.Region,
-				AccountID:  args.Account,
-			},
-		}
-
+func makeCloudCostsHandler(mcpServer *opencost_mcp.MCPServer) func(context.Context, *mcp_sdk.CallToolRequest, CloudCostArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
+	return func(ctx context.Context, req *mcp_sdk.CallToolRequest, args CloudCostArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
 		mcpReq := &opencost_mcp.MCPRequest{
-			Query: queryRequest,
+			Query: &opencost_mcp.OpenCostQueryRequest{
+				QueryType: opencost_mcp.CloudCostQueryType,
+				Window:    args.Window,
+				CloudCostParams: &opencost_mcp.CloudCostQuery{
+					Aggregate:  args.Aggregate,
+					Accumulate: args.Accumulate,
+					Filter:     args.Filter,
+					Provider:   args.Provider,
+					Service:    args.Service,
+					Category:   args.Category,
+					Region:     args.Region,
+					AccountID:  args.Account,
+				},
+			},
 		}
 
 		mcpResp, err := mcpServer.ProcessMCPRequest(ctx, mcpReq)
@@ -388,33 +388,26 @@ func newMCPSDKServer(mcpServer *opencost_mcp.MCPServer) *mcp_sdk.Server {
 
 		return nil, mcpResp, nil
 	}
+}
 
-	handleEfficiency := func(ctx context.Context, req *mcp_sdk.CallToolRequest, args EfficiencyArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
-		var step time.Duration
-		if args.Step != "" {
-			var err error
-			step, err = timeutil.ParseDuration(args.Step)
-			if err != nil {
-				return nil, nil, fmt.Errorf("invalid step duration '%s': %w", args.Step, err)
-			}
-			if step <= 0 {
-				return nil, nil, fmt.Errorf("invalid step duration '%s': must be > 0", args.Step)
-			}
-		}
-
-		queryRequest := &opencost_mcp.OpenCostQueryRequest{
-			QueryType: opencost_mcp.EfficiencyQueryType,
-			Window:    args.Window,
-			EfficiencyParams: &opencost_mcp.EfficiencyQuery{
-				Step:                       step,
-				Aggregate:                  args.Aggregate,
-				Filter:                     args.Filter,
-				EfficiencyBufferMultiplier: args.BufferMultiplier,
-			},
+func makeEfficiencyHandler(mcpServer *opencost_mcp.MCPServer) func(context.Context, *mcp_sdk.CallToolRequest, EfficiencyArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
+	return func(ctx context.Context, req *mcp_sdk.CallToolRequest, args EfficiencyArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
+		step, err := parsePositiveStepDuration(args.Step)
+		if err != nil {
+			return nil, nil, err
 		}
 
 		mcpReq := &opencost_mcp.MCPRequest{
-			Query: queryRequest,
+			Query: &opencost_mcp.OpenCostQueryRequest{
+				QueryType: opencost_mcp.EfficiencyQueryType,
+				Window:    args.Window,
+				EfficiencyParams: &opencost_mcp.EfficiencyQuery{
+					Step:                       step,
+					Aggregate:                  args.Aggregate,
+					Filter:                     args.Filter,
+					EfficiencyBufferMultiplier: args.BufferMultiplier,
+				},
+			},
 		}
 
 		mcpResp, err := mcpServer.ProcessMCPRequest(ctx, mcpReq)
@@ -424,13 +417,21 @@ func newMCPSDKServer(mcpServer *opencost_mcp.MCPServer) *mcp_sdk.Server {
 
 		return nil, mcpResp, nil
 	}
+}
+
+func newMCPSDKServer(mcpServer *opencost_mcp.MCPServer) *mcp_sdk.Server {
+	// Create MCP SDK server
+	sdkServer := mcp_sdk.NewServer(&mcp_sdk.Implementation{
+		Name:    "opencost-mcp-server",
+		Version: version.Version,
+	}, nil)
 
 	// Register tools
 	mcp_sdk.AddTool(sdkServer, &mcp_sdk.Tool{
 		Name: "get_allocation_costs",
 		Description: "Retrieves Kubernetes workload cost allocation data broken down by Kubernetes concepts such as namespace, controller, pod, container, or service. Workload costs include CPU, memory (RAM), GPU, persistent volume (PV) storage, and network costs calculated from max(request, usage) and underlying node/cloud pricing.\n\n" +
 			"When to use: Use this tool when analyzing costs attributed to software workloads or applications running inside Kubernetes. Prefer this over get_asset_costs (which returns underlying infrastructure spend like physical nodes and disks) and get_cloud_costs (which returns out-of-cluster cloud provider billing like RDS, S3, or account-level bills). Use get_efficiency when seeking rightsizing or cost savings recommendations.\n\n" +
-			"Key parameters:\n" +
+			mcpKeyParametersHeader +
 			"- window (required): Time window for the query (e.g., 'today', 'yesterday', '7d', '30d', 'lastweek', or RFC 3339 range '2023-01-01T00:00:00Z,2023-01-02T00:00:00Z').\n" +
 			"- aggregate: Comma-separated list of dimensions to group by (e.g., 'namespace', 'controller', 'controllerKind', 'pod', 'container', 'cluster', 'node', 'department', 'label:<name>', 'annotation:<name>').\n" +
 			"- filter: Filter expression to limit allocations (e.g., 'namespace:\"kube-system\"', 'cluster:\"prod\"', 'label[app]:\"frontend\"').\n" +
@@ -439,39 +440,39 @@ func newMCPSDKServer(mcpServer *opencost_mcp.MCPServer) *mcp_sdk.Server {
 			"- share_idle, include_idle, idle_by_node: Options to allocate or report unallocated cluster idle capacity (note: share_idle requires include_idle=true).\n" +
 			"- include_proportional_asset_resource_costs, share_lb: Advanced internal asset cost options (require include_idle=true; details omitted from MCP results).\n" +
 			"- include_aggregated_metadata: Internal aggregation option to preserve labels and annotations (details omitted from MCP results).",
-	}, handleAllocationCosts)
+	}, makeAllocationCostsHandler(mcpServer))
 
 	mcp_sdk.AddTool(sdkServer, &mcp_sdk.Tool{
 		Name: "get_asset_costs",
 		Description: "Retrieves infrastructure-level asset cost data for Kubernetes cluster components: nodes (virtual machines or bare metal), disks (attached storage volumes / EBS / persistent disks), load balancers, and network assets. Asset costs reflect the actual underlying cloud infrastructure spend and hardware resource allocation (e.g., VM instance hours, disk byte-hours).\n\n" +
 			"When to use: Use this tool when inspecting underlying infrastructure spend, comparing node costs across clusters, assessing host-level idle capacity, or analyzing disk and load balancer infrastructure. Prefer get_allocation_costs when attributing costs to Kubernetes workloads (pods, namespaces, controllers) and get_cloud_costs for non-Kubernetes or cloud-account-wide billing.\n\n" +
-			"Key parameters:\n" +
+			mcpKeyParametersHeader +
 			"- window (required): Time window for the query (e.g., 'today', 'yesterday', '7d', '30d', 'lastweek', or RFC 3339 range '2023-01-01T00:00:00Z,2023-01-02T00:00:00Z').",
-	}, handleAssetCosts)
+	}, makeAssetCostsHandler(mcpServer))
 
 	mcp_sdk.AddTool(sdkServer, &mcp_sdk.Tool{
 		Name: "get_cloud_costs",
 		Description: "Retrieves cloud-provider billing and cost data directly from integrated cloud billing APIs (e.g., AWS Cost and Usage Report / CUR via Athena, GCP BigQuery Cloud Billing Export, Azure Cost Management Export).\n\n" +
 			"When to use: Use this tool when analyzing cloud provider billing spend, non-Kubernetes cloud services (such as Amazon RDS, Google Cloud SQL, S3, Cloud Storage, DynamoDB), or whole-account multi-cloud costs. Prefer get_allocation_costs for Kubernetes workload costs and get_asset_costs for cluster infrastructure assets.\n\n" +
-			"Key parameters:\n" +
+			mcpKeyParametersHeader +
 			"- window (required): Time window for the query (e.g., 'today', 'yesterday', '7d', '30d', 'lastweek', or RFC 3339 range '2023-01-01T00:00:00Z,2023-01-02T00:00:00Z').\n" +
 			"- aggregate: Comma-separated list of cloud cost dimensions to group by (e.g., 'provider', 'accountID', 'service', 'category', 'regionID', 'invoiceEntityID', 'providerID', 'label:<name>').\n" +
 			"- accumulate: Aggregation interval for accumulation: 'day', 'week', 'month', or 'true' (to sum across the entire window).\n" +
 			"- filter: Filter expression for cloud costs (e.g., 'provider:\"AWS\"', 'service:\"AmazonEC2\"', 'category:\"Compute\"', 'regionID:\"us-east-1\"'). When filter is set, direct shortcut parameters (provider, service, category, account) are ignored and all filter constraints must be specified inside this expression.\n" +
 			"- provider, service, category, account: Direct filter shortcuts used only when filter is omitted (note: ignored if filter is set; for region filtering, use filter: 'regionID:\"us-east-1\"').",
-	}, handleCloudCosts)
+	}, makeCloudCostsHandler(mcpServer))
 
 	mcp_sdk.AddTool(sdkServer, &mcp_sdk.Tool{
 		Name: "get_efficiency",
 		Description: "Retrieves resource efficiency metrics with rightsizing recommendations and cost savings analysis. Computes CPU and memory efficiency (usage/request ratio), provides recommended resource requests, and calculates potential cost savings.\n\n" +
 			"When to use: Use this tool when looking for workload rightsizing, overprovisioning, or cost savings opportunities across pods, namespaces, or controllers. Prefer get_allocation_costs for standard cost attribution without rightsizing recommendations.\n\n" +
-			"Key parameters:\n" +
+			mcpKeyParametersHeader +
 			"- window (required): Time window for the query (e.g., 'today', 'yesterday', '7d', '30d', 'lastweek').\n" +
 			"- aggregate: Aggregation level (e.g., 'pod', 'namespace', 'controller', 'container').\n" +
 			"- filter: Filter expression to limit allocations (same syntax as get_allocation_costs, e.g., 'namespace:\"default\"').\n" +
 			"- buffer_multiplier: Headroom buffer multiplier for resource recommendations (default: 1.2 for 20% headroom, e.g., 1.4 for 40% headroom).\n" +
 			"- step: Query step size (e.g., '1h', '6h') to control peak memory by batching large windows.",
-	}, handleEfficiency)
+	}, makeEfficiencyHandler(mcpServer))
 
 	return sdkServer
 }
@@ -506,7 +507,7 @@ type CloudCostArgs struct {
 	Accumulate string `json:"accumulate,omitempty" jsonschema:"Aggregation interval for accumulation: 'day', 'week', 'month', or 'true' (to sum across the entire window)"`
 	Filter     string `json:"filter,omitempty" jsonschema:"Filter expression for cloud costs (e.g., 'provider:\"AWS\"', 'service:\"AmazonEC2\"', 'category:\"Compute\"', 'regionID:\"us-east-1\"'). When filter is set, direct shortcut parameters (provider, service, category, account) are ignored and all filter constraints must be specified inside this expression"`
 	Provider   string `json:"provider,omitempty" jsonschema:"Filter shortcut by cloud provider name (e.g., 'AWS', 'GCP', 'Azure'); ignored if filter is set"`
-	Service    string `json:"service,omitempty" jsonschema:"Filter shortcut by cloud service name (e.g., 'AmazonEC2', 'Cloud Storage', 'Virtual Machines'); ignored if filter is set"`
+	Service    string `json:"service,omitempty" jsonschema:"Filter shortcut by cloud service name (e.g., 'AmazonEC2', 'Cloud Storage', 'Microsoft.Compute'); ignored if filter is set"`
 	Category   string `json:"category,omitempty" jsonschema:"Filter shortcut by spending category (e.g., 'Compute', 'Storage', 'Network', 'Management', 'Other'); ignored if filter is set"`
 	Region     string `json:"region,omitempty" jsonschema:"Ignored by query filter; use filter parameter with regionID (e.g., filter: 'regionID:\"us-east-1\"') instead"`
 	Account    string `json:"account,omitempty" jsonschema:"Filter shortcut by cloud account or subscription ID (e.g., AWS account ID, GCP project ID); ignored if filter is set"`

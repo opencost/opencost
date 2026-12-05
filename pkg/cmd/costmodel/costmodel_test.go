@@ -224,6 +224,10 @@ func TestMCPToolsList(t *testing.T) {
 			if !strings.Contains(regionDesc, "Ignored") || !strings.Contains(regionDesc, "regionID") {
 				t.Errorf("get_cloud_costs region description should note it is ignored and suggest regionID filter: %s", regionDesc)
 			}
+			serviceDesc := rawSchema.Properties["service"].(map[string]interface{})["description"].(string)
+			if !strings.Contains(serviceDesc, "Microsoft.Compute") || strings.Contains(serviceDesc, "Virtual Machines") {
+				t.Errorf("get_cloud_costs service description should use Microsoft.Compute instead of Virtual Machines: %s", serviceDesc)
+			}
 		case "get_allocation_costs":
 			if strings.Contains(tool.Description, "include_aggregated_metadata: Advanced internal calculation options (require include_idle=true") {
 				t.Errorf("get_allocation_costs description should not couple include_aggregated_metadata with include_idle=true")
