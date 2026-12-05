@@ -1,11 +1,14 @@
 package scrape
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
+	"github.com/opencost/opencost/modules/collector-source/pkg/scrape/target"
+	v1 "k8s.io/api/core/v1"
 )
 
 func Test_isDCGM(t *testing.T) {
@@ -210,5 +213,75 @@ func assertLabels(t *testing.T, got, want map[string]string) {
 		if got[k] != v {
 			t.Errorf("label %q = %q, want %q", k, got[k], v)
 		}
+	}
+}
+
+func TestDCGMTargetProvider_GetTargets(t *testing.T) {
+	pod := func(ip string, phase v1.PodPhase, podLabels map[string]string) *clustercache.Pod {
+		return &clustercache.Pod{
+			Labels: podLabels,
+			Status: clustercache.PodStatus{PodIP: ip, Phase: phase},
+		}
+	}
+	cache := &clustercache.MockClusterCache{
+		Pods: []*clustercache.Pod{
+			pod("10.0.0.1", v1.PodRunning, map[string]string{"app": "nvidia-dcgm-exporter"}),
+			pod("10.0.0.2", v1.PodRunning, map[string]string{"app": "gpu-metrics", "tier": "monitoring"}),
+			pod("10.0.0.3", v1.PodPending, map[string]string{"app": "gpu-metrics"}),
+			pod("10.0.0.4", v1.PodRunning, map[string]string{"app": "web"}),
+		},
+	}
+
+	tests := map[string]struct {
+		config DCGMConfig
+		want   []target.ScrapeTarget
+	}{
+		"defaults": {
+			config: DCGMConfig{},
+			want:   []target.ScrapeTarget{target.NewUrlTarget("http://10.0.0.1:9400/metrics")},
+		},
+		"custom port": {
+			config: DCGMConfig{Port: 9500},
+			want:   []target.ScrapeTarget{target.NewUrlTarget("http://10.0.0.1:9500/metrics")},
+		},
+		"out of range port uses default": {
+			config: DCGMConfig{Port: 70000},
+			want:   []target.ScrapeTarget{target.NewUrlTarget("http://10.0.0.1:9400/metrics")},
+		},
+		"negative port uses default": {
+			config: DCGMConfig{Port: -1},
+			want:   []target.ScrapeTarget{target.NewUrlTarget("http://10.0.0.1:9400/metrics")},
+		},
+		"label selector replaces the name match": {
+			config: DCGMConfig{Port: 9500, LabelSelector: "app=gpu-metrics"},
+			want:   []target.ScrapeTarget{target.NewUrlTarget("http://10.0.0.2:9500/metrics")},
+		},
+		"set-based selector": {
+			config: DCGMConfig{LabelSelector: " app in (gpu-metrics, nvidia-dcgm-exporter) "},
+			want: []target.ScrapeTarget{
+				target.NewUrlTarget("http://10.0.0.1:9400/metrics"),
+				target.NewUrlTarget("http://10.0.0.2:9400/metrics"),
+			},
+		},
+		"selector matching nothing": {
+			config: DCGMConfig{LabelSelector: "app=none"},
+			want:   nil,
+		},
+		"invalid selector uses the name match": {
+			config: DCGMConfig{LabelSelector: "app in (gpu-metrics"},
+			want:   []target.ScrapeTarget{target.NewUrlTarget("http://10.0.0.1:9400/metrics")},
+		},
+		"blank selector uses the name match": {
+			config: DCGMConfig{LabelSelector: "   "},
+			want:   []target.ScrapeTarget{target.NewUrlTarget("http://10.0.0.1:9400/metrics")},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := newDCGMTargetProvider(cache, tt.config).GetTargets()
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("GetTargets() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

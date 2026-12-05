@@ -9,10 +9,24 @@ const (
 	CollectorScrapeInterval = "COLLECTOR_SCRAPE_INTERVAL"
 	CollectorRestoreWorkers = "COLLECTOR_RESTORE_WORKERS"
 	NetworkPortEnvVar       = "NETWORK_PORT"
+
+	DCGMExporterPortEnvVar          = "DCGM_EXPORTER_PORT"
+	DCGMExporterLabelSelectorEnvVar = "DCGM_EXPORTER_LABEL_SELECTOR"
 )
 
 func GetNetworkPort() int {
 	return env.GetInt(NetworkPortEnvVar, 3001)
+}
+
+// GetDCGMExporterPort returns the port dcgm-exporter serves metrics on.
+func GetDCGMExporterPort() int {
+	return env.GetInt(DCGMExporterPortEnvVar, 9400)
+}
+
+// GetDCGMExporterLabelSelector returns a Kubernetes label selector for dcgm-exporter
+// pods. When empty, pods are found by the default dcgm-exporter name match.
+func GetDCGMExporterLabelSelector() string {
+	return env.Get(DCGMExporterLabelSelectorEnvVar, "")
 }
 
 func GetCollectorResolution10mRetention() int {
