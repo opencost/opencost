@@ -212,3 +212,158 @@ func assertLabels(t *testing.T, got, want map[string]string) {
 		}
 	}
 }
+
+func Test_newDCGMTargetScraper_CreatesValidScraper(t *testing.T) {
+	cache := &clustercache.MockClusterCache{}
+	provider := newDCGMTargetProvider(cache)
+	scraper := newDCGMTargetScraper(provider, podUIDEnricher(cache))
+
+	if scraper == nil {
+		t.Fatal("newDCGMTargetScraper returned nil")
+	}
+
+	// Verify scraper is of correct type
+	if scraper == (*TargetScraper)(nil) {
+		t.Error("newDCGMTargetScraper should return a non-nil *TargetScraper")
+	}
+}
+
+func Test_newDCGMTargetProvider(t *testing.T) {
+	cache := &clustercache.MockClusterCache{}
+	provider := newDCGMTargetProvider(cache)
+
+	if provider == nil {
+		t.Fatal("newDCGMTargetProvider returned nil")
+	}
+
+	if provider.clusterCache == nil {
+		t.Error("DCGMTargetProvider.clusterCache should not be nil")
+	}
+
+	if provider.port != 9400 {
+		t.Errorf("DCGMTargetProvider.port = %d, want 9400", provider.port)
+	}
+}
+
+func Test_DCGMTargetProvider_GetTargets(t *testing.T) {
+	tests := map[string]struct {
+		pods    []*clustercache.Pod
+		wantLen int
+	}{
+		"no pods": {
+			pods:    []*clustercache.Pod{},
+			wantLen: 0,
+		},
+		"single running DCGM pod": {
+			pods: []*clustercache.Pod{
+				{
+					Name:      "dcgm-exporter-abc",
+					Namespace: "default",
+					Status: clustercache.PodStatus{
+						Phase: "Running",
+						PodIP: "10.0.0.1",
+					},
+					Labels: map[string]string{"app": "dcgm-exporter"},
+				},
+			},
+			wantLen: 1,
+		},
+		"multiple running DCGM pods": {
+			pods: []*clustercache.Pod{
+				{
+					Name:      "dcgm-exporter-1",
+					Namespace: "default",
+					Status: clustercache.PodStatus{
+						Phase: "Running",
+						PodIP: "10.0.0.1",
+					},
+					Labels: map[string]string{"app": "dcgm-exporter"},
+				},
+				{
+					Name:      "dcgm-exporter-2",
+					Namespace: "default",
+					Status: clustercache.PodStatus{
+						Phase: "Running",
+						PodIP: "10.0.0.2",
+					},
+					Labels: map[string]string{"app.kubernetes.io/name": "dcgm-exporter"},
+				},
+			},
+			wantLen: 2,
+		},
+		"pending DCGM pod is ignored": {
+			pods: []*clustercache.Pod{
+				{
+					Name:      "dcgm-exporter-pending",
+					Namespace: "default",
+					Status: clustercache.PodStatus{
+						Phase: "Pending",
+						PodIP: "10.0.0.1",
+					},
+					Labels: map[string]string{"app": "dcgm-exporter"},
+				},
+			},
+			wantLen: 0,
+		},
+		"non-DCGM running pod is ignored": {
+			pods: []*clustercache.Pod{
+				{
+					Name:      "other-exporter",
+					Namespace: "default",
+					Status: clustercache.PodStatus{
+						Phase: "Running",
+						PodIP: "10.0.0.1",
+					},
+					Labels: map[string]string{"app": "prometheus-exporter"},
+				},
+			},
+			wantLen: 0,
+		},
+		"mixed pods returns only running DCGM": {
+			pods: []*clustercache.Pod{
+				{
+					Name:      "dcgm-exporter-running",
+					Namespace: "default",
+					Status: clustercache.PodStatus{
+						Phase: "Running",
+						PodIP: "10.0.0.1",
+					},
+					Labels: map[string]string{"app": "dcgm-exporter"},
+				},
+				{
+					Name:      "dcgm-exporter-pending",
+					Namespace: "default",
+					Status: clustercache.PodStatus{
+						Phase: "Pending",
+						PodIP: "10.0.0.2",
+					},
+					Labels: map[string]string{"app": "dcgm-exporter"},
+				},
+				{
+					Name:      "other-exporter",
+					Namespace: "default",
+					Status: clustercache.PodStatus{
+						Phase: "Running",
+						PodIP: "10.0.0.3",
+					},
+					Labels: map[string]string{"app": "other"},
+				},
+			},
+			wantLen: 1,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			cache := &clustercache.MockClusterCache{
+				Pods: tt.pods,
+			}
+			provider := newDCGMTargetProvider(cache)
+			targets := provider.GetTargets()
+
+			if len(targets) != tt.wantLen {
+				t.Errorf("GetTargets() returned %d targets, want %d", len(targets), tt.wantLen)
+			}
+		})
+	}
+}

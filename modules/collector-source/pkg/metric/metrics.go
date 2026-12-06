@@ -63,6 +63,17 @@ const (
 	// DCGM Metrics
 	DCGMFIPROFGRENGINEACTIVE = "DCGM_FI_PROF_GR_ENGINE_ACTIVE"
 	DCGMFIDEVDECUTIL         = "DCGM_FI_DEV_DEC_UTIL"
+	// DCGM Efficiency Metrics - added for GPU utilization analysis
+	DCGMFIPROFTENSORUTILRATIO  = "DCGM_FI_PROF_TENSOR_UTIL_RATIO"  // Tensor core utilization ratio (critical for LLM inference)
+	DCGMFIPROFSMUTILRATIO      = "DCGM_FI_PROF_SM_UTIL_RATIO"      // SM utilization ratio (compute efficiency)
+	DCGMFIPROFSMOCCUPANCYRATIO = "DCGM_FI_PROF_SM_OCCUPANCY_RATIO" // SM occupancy ratio (parallelism efficiency)
+	DCGMFIPROFDRAMILRATIO      = "DCGM_FI_PROF_DRAM_UTIL_RATIO"    // Memory bandwidth utilization ratio
+	DCGMFIDEVGPUUTILRATIO      = "DCGM_FI_DEV_GPU_UTIL_RATIO"      // GPU utilization ratio (overall compute)
+	DCGMFIDEVMEMORYUTILRATIO   = "DCGM_FI_DEV_MEMORY_UTIL_RATIO"   // Memory controller utilization ratio
+	DCGMFIDEVBOARDPOWERWATTS   = "DCGM_FI_DEV_BOARD_POWER_WATTS"   // GPU power draw in watts
+	DCGMFIDEVFBUSED            = "DCGM_FI_DEV_FB_USED"             // Frame buffer memory used (MB)
+	DCGMFIDEVFBFREE            = "DCGM_FI_DEV_FB_FREE"             // Frame buffer memory free (MB)
+	DCGMFIDEVGPUTEMPCELSIUS    = "DCGM_FI_DEV_GPU_TEMP_CELSIUS"    // GPU temperature in Celsius
 
 	// Network Metrics
 	KubecostPodNetworkEgressBytesTotal  = "kubecost_pod_network_egress_bytes_total"
