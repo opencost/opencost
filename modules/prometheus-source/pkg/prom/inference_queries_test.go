@@ -566,8 +566,9 @@ func engineSeries(pod, v string) string {
 func TestQueryCounterDelta_BaselineLookbackScalesWithWindow(t *testing.T) {
 	querier, client := newRecordingQuerier()
 
-	start := time.Now().Add(-10 * time.Minute)
-	end := time.Now()
+	// Whole-second endpoints so the pinned span is exactly 600s.
+	start := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	end := time.Now().Truncate(time.Second)
 	if _, err := querier.QueryInferencePromptTokens(start, end).Await(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -644,8 +645,9 @@ func TestQueryInferenceDimensionTokens_StartLookbackScalesWithWindow(t *testing.
 
 	querier, client := newRecordingQuerier()
 
-	start := time.Now().Add(-10 * time.Minute)
-	end := time.Now()
+	// Whole-second endpoints so the pinned span is exactly 600s.
+	start := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	end := time.Now().Truncate(time.Second)
 	if _, err := querier.QueryInferenceDimensionTokens(start, end).Await(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -804,5 +806,39 @@ func TestQueryCounterDelta_ChunkedRawSamples(t *testing.T) {
 	}
 	if client.queries != 4 { // baseline + 3 chunks
 		t.Errorf("queries want 4 (baseline + 3 chunks), got %d", client.queries)
+	}
+}
+
+// The chunk span must come from the pinned integer endpoints, not from
+// truncating the fractional duration: with start at X.9s and end at
+// (X+60).8s the elapsed time is 59.9s, but the pinned span is
+// 1060 - 1000 = 60. The truncated-duration span (59) pinned the only chunk
+// at 1059, leaving the increment scraped in (1059, 1060] uncounted.
+func TestQueryCounterDelta_SpanFromPinnedEndpoints(t *testing.T) {
+	start := time.Unix(1000, 900*int64(time.Millisecond))
+	end := time.Unix(1060, 800*int64(time.Millisecond))
+
+	client := &chunkedPromClient{
+		baseline: `[` + engineSeries("a:4000", "100") + `]`,
+		chunks: map[int64]string{
+			// The chunk pinned at 1060 (the endpoint-derived span); the
+			// truncated-duration span would query 1059 instead and find
+			// nothing.
+			1060: `[{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"values":[[1,"130"]]}]`,
+		},
+	}
+	cfg := &OpenCostPrometheusConfig{ClusterLabel: "cluster_id"}
+	querier := newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg))
+
+	res, err := querier.QueryInferencePromptTokens(start, end).Await()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got float64
+	for _, r := range res {
+		got += r.Values["gemma:llm-prod"]
+	}
+	if got != 30 {
+		t.Errorf("endpoint-derived span must count the final pinned second (baseline 100, sample 130), got %v", got)
 	}
 }

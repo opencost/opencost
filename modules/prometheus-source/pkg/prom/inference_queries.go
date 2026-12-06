@@ -300,10 +300,21 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 		effectiveEnd = now
 	}
 	startUnix := start.Unix()
+	endUnix := effectiveEnd.Unix()
 
-	windowSeconds := int64(effectiveEnd.Sub(start).Seconds())
+	// The span is derived from the pinned integer endpoints, NOT by
+	// truncating the fractional duration: the chunk ranges below tile
+	// (startUnix, endUnix] exactly, so an increment scraped near a
+	// fractional boundary — a now-clamped window end, or a sub-step enlarged
+	// by the long-window cap to a fractional duration — cannot fall between
+	// the two independent truncations. With a truncated duration (say 59 for
+	// 59.9 elapsed seconds between .9 and .8 fractional endpoints) the walk
+	// stopped a full second short of endUnix and the last increment was
+	// lost. Windows whose pinned endpoints coincide span less than a second
+	// and carry no computable delta.
+	windowSeconds := endUnix - startUnix
 	if windowSeconds < 1 {
-		windowSeconds = 1
+		return []*source.QueryResult{}, []float64{}, nil
 	}
 
 	// Baseline at the window start: the series' last sample before the window
