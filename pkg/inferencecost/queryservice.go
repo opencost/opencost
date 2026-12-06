@@ -79,13 +79,13 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 			return
 		}
 
-		if !isAdmin {
+		if !exposeUserRows(isAdmin) {
 			setRange.mergeAcrossUsers()
 		}
 
 		// Accumulate all step-windows into a single total set.
 		total := accumulate(setRange.InferenceCostSets)
-		if !isAdmin {
+		if !exposeUserRows(isAdmin) {
 			total.mergeAcrossUsers()
 		}
 
@@ -110,6 +110,16 @@ func userDimensionGate(req *QueryRequest, isAdmin bool) (proto.HTTPError, bool) 
 		return protocol.Forbidden("user_id aggregation and filtering requires admin authentication"), true
 	}
 	return proto.HTTPError{}, false
+}
+
+// exposeUserRows reports whether a response may carry per-user rows: the
+// caller must be admin AND the deployment must have opted in via
+// INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED. This mirrors
+// userDimensionGate: an admin alone (with the flag disabled) must not see
+// user-level data through tenant or workload filters — the natural-key
+// response carries one row per user — and a non-admin never does.
+func exposeUserRows(isAdmin bool) bool {
+	return isAdmin && isInferenceAttributionUserAggregationEnabled()
 }
 
 // GetInferenceCostTimeseriesHandler returns an httprouter-compatible handler
@@ -143,7 +153,7 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 			return
 		}
 
-		if !isAdmin {
+		if !exposeUserRows(isAdmin) {
 			setRange.mergeAcrossUsers()
 		}
 

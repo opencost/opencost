@@ -1002,3 +1002,103 @@ func TestQuery_AttributionSubSteps_PersistentUsageCostReconciles(t *testing.T) {
 		t.Errorf("usage basis: sum over tenant_id ($%f) != model total ($%f)", total, modelUsage)
 	}
 }
+
+// TestQueryService_AdminWithoutUserFlagCollapsesUsers verifies that admin
+// authentication alone does not expose per-user rows: the response rows are
+// merged across users unless the caller is admin AND the deployment opted in
+// via INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED. An admin filtering by
+// tenant with the flag disabled used to receive one row per user through the
+// natural-key response, bypassing the user_id gate.
+func TestQueryService_AdminWithoutUserFlagCollapsesUsers(t *testing.T) {
+	t.Setenv("ADMIN_TOKEN", "secret-admin-token")
+
+	modelName := "llama-3-70b"
+	namespace := "llm-prod"
+
+	cfg := baseConfig()
+	cfg.AttributionEnabled = true
+	cfg.MaxAttributionStep = time.Hour // single pass over the window
+
+	as := opencost.NewAllocationSet(time.Now().Add(-time.Hour), time.Now())
+	as.Set(&opencost.Allocation{
+		Name:    modelName,
+		GPUCost: 30.0,
+		Properties: &opencost.AllocationProperties{
+			Namespace: namespace,
+			Labels:    opencost.AllocationLabels{"llm_d_ai_model": modelName},
+		},
+	})
+	querier := &mockQuerier{set: as}
+
+	metricsQuerier := source.NewMockMetricsQuerier()
+	metricsQuerier.SetOverride(source.QueryInferencePromptTokens, []*source.InferenceTokensResult{
+		{Values: map[string]float64{modelName + ":" + namespace: 1000000}},
+	})
+	metricsQuerier.SetOverride(source.QueryInferenceGenerationTokens, []*source.InferenceTokensResult{
+		{Values: map[string]float64{modelName + ":" + namespace: 1000000}},
+	})
+	metricsQuerier.SetOverride(source.QueryInferenceDimensionTokens, []*source.InferenceDimensionResult{
+		{
+			Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+				{Producer: "default", TenantID: "acme", WorkloadID: "w1", UserID: "alice", ServingModel: modelName, Namespace: namespace}: {
+					PromptTokens:     500000,
+					CompletionTokens: 500000,
+				},
+				{Producer: "default", TenantID: "acme", WorkloadID: "w1", UserID: "bob", ServingModel: modelName, Namespace: namespace}: {
+					PromptTokens:     500000,
+					CompletionTokens: 500000,
+				},
+			},
+		},
+	})
+
+	collector, err := NewCollector(cfg, querier, metricsQuerier)
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	handler := NewQueryService(collector, NewCalculator(cfg)).GetInferenceCostTotalHandler()
+
+	// Admin request filtered by tenant only — no user_id reference, so the
+	// userDimensionGate does not reject it; the collapse must.
+	requestUsers := func() map[string]bool {
+		req, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total?window=2024-01-01T00:00:00Z,2024-01-01T01:00:00Z&filter=tenant_id:acme", nil)
+		req.Header.Set("Authorization", "Bearer secret-admin-token")
+		rr := httptest.NewRecorder()
+		handler(rr, req, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Data struct {
+				InferenceCosts map[string]struct {
+					Properties struct {
+						UserID string `json:"user_id"`
+					} `json:"properties"`
+				} `json:"inferenceCosts"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshalling response: %v", err)
+		}
+		users := map[string]bool{}
+		for _, ic := range resp.Data.InferenceCosts {
+			if ic.Properties.UserID != "" {
+				users[ic.Properties.UserID] = true
+			}
+		}
+		return users
+	}
+
+	// Flag disabled: even an admin must get user-collapsed rows.
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "false")
+	if users := requestUsers(); len(users) != 0 {
+		t.Errorf("admin with user aggregation disabled must not receive per-user rows, got users: %v", users)
+	}
+
+	// Flag enabled and admin: per-user rows are exposed.
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "true")
+	users := requestUsers()
+	if !users["alice"] || !users["bob"] {
+		t.Errorf("admin with user aggregation enabled must see per-user rows, got users: %v", users)
+	}
+}
