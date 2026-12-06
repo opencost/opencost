@@ -324,6 +324,16 @@ func counterIncrease(baseline float64, samples []*util.Vector) float64 {
 	return total
 }
 
+// maxRawSampleChunkSeconds bounds the raw-sample range query in
+// queryDimensionSeriesDeltas. The reset-aware delta needs every sample in the
+// window, but a single query over a long window downloads an unbounded number
+// of samples — a 30-day window at a 15s scrape is ~173k samples per series
+// per counter. Windows longer than the chunk are walked in consecutive
+// chunks, accumulating the increase and carrying each series' last sample
+// value into the next chunk as its baseline, so reset-awareness is preserved
+// with bounded memory. A var (not a const) so tests can shrink it.
+var maxRawSampleChunkSeconds int64 = 6 * 3600
+
 // queryDimensionSeriesDeltas returns, for every series of a counter, the exact
 // increase between start and end together with the series' labels.
 //
@@ -334,6 +344,8 @@ func counterIncrease(baseline float64, samples []*util.Vector) float64 {
 // raw samples in the window are fetched and the increase is summed between
 // consecutive samples, starting from last_over_time at the window start, so the
 // result is exact and counter resets anywhere in the window are accounted for.
+// Long windows are fetched in chunks of at most maxRawSampleChunkSeconds (see
+// there for why), accumulating per series across chunks.
 //
 // The delta is taken per series, before any grouping, so a counter reset on one
 // replica does not corrupt the others. A series with no sample at the start of
@@ -343,34 +355,21 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 	if now := time.Now(); end.After(now) {
 		effectiveEnd = now
 	}
-	endUnix := effectiveEnd.Unix()
 	startUnix := start.Unix()
 
-	// Raw samples inside the window, so a series that was active earlier in the
-	// window but is idle at its end is still found and resets are visible.
 	windowSeconds := int64(effectiveEnd.Sub(start).Seconds())
 	if windowSeconds < 1 {
 		windowSeconds = 1
 	}
 
-	endQuery := fmt.Sprintf("%s[%ds] @ %d", metric, windowSeconds, endUnix)
-	rawEnd, _, err := ctx.query(endQuery, effectiveEnd)
-	if err != nil {
-		return nil, nil, fmt.Errorf("window query for %s: %w", metric, err)
-	}
-	endResults := NewQueryResults(endQuery, rawEnd, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
-	if endResults.Error != nil {
-		return nil, nil, endResults.Error
-	}
-
 	// Baseline at the window start: the series' last sample before the window
 	// opens lies within one scrape interval of the start, so the lookback is
-	// sized to the window duration — the same assumption the end query makes
-	// (a scrape interval longer than the window leaves the window without
-	// samples anyway, so no delta can be computed for it either way). A stale
-	// sample found by the wider lookback is the correct baseline for a
-	// monotonic counter: a series with no in-window samples is excluded by
-	// the end query, and a reset between the baseline and the window is
+	// sized to the window duration — the same assumption the chunked sample
+	// queries make (a scrape interval longer than the window leaves the window
+	// without samples anyway, so no delta can be computed for it either way).
+	// A stale sample found by the wider lookback is the correct baseline for a
+	// monotonic counter: a series with no in-window samples is excluded by the
+	// chunk queries, and a reset between the baseline and the window is
 	// handled by counterIncrease.
 	startLookbackSeconds := windowSeconds
 	if startLookbackSeconds < minBoundaryLookbackSeconds {
@@ -394,14 +393,69 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 		startValues[seriesIdentity(r.Metric)] = r.Values[0].Value
 	}
 
-	series := make([]*source.QueryResult, 0, len(endResults.Results))
-	deltas := make([]float64, 0, len(endResults.Results))
-	for _, r := range endResults.Results {
-		if len(r.Values) == 0 {
-			continue
+	// Raw samples inside the window, in bounded chunks, so a series that was
+	// active earlier in the window but is idle at its end is still found and
+	// resets are visible — without downloading an unbounded number of samples
+	// for long windows. Chunk boundaries are derived from the integer window
+	// span so sub-second drift between start/end time.Time values cannot
+	// spawn a degenerate trailing chunk.
+	chunkSeconds := windowSeconds
+	if chunkSeconds > maxRawSampleChunkSeconds {
+		chunkSeconds = maxRawSampleChunkSeconds
+	}
+
+	// seriesState accumulates one series' increase across chunks: prev is the
+	// last observed sample value (the baseline before the first chunk), and
+	// result keeps the labels of the first chunk that observed the series.
+	type seriesState struct {
+		result *source.QueryResult
+		prev   float64
+		total  float64
+	}
+	states := make(map[string]*seriesState)
+
+	for offset := int64(0); offset < windowSeconds; {
+		chunkDur := chunkSeconds
+		if remaining := windowSeconds - offset; remaining < chunkDur {
+			chunkDur = remaining
 		}
-		series = append(series, r)
-		deltas = append(deltas, counterIncrease(startValues[seriesIdentity(r.Metric)], r.Values))
+		if chunkDur < 1 {
+			chunkDur = 1
+		}
+		chunkStart := start.Add(time.Duration(offset) * time.Second)
+		chunkEnd := chunkStart.Add(time.Duration(chunkDur) * time.Second)
+
+		chunkQuery := fmt.Sprintf("%s[%ds] @ %d", metric, chunkDur, chunkEnd.Unix())
+		rawChunk, _, err := ctx.query(chunkQuery, chunkEnd)
+		if err != nil {
+			return nil, nil, fmt.Errorf("window query for %s: %w", metric, err)
+		}
+		chunkResults := NewQueryResults(chunkQuery, rawChunk, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
+		if chunkResults.Error != nil {
+			return nil, nil, chunkResults.Error
+		}
+
+		for _, r := range chunkResults.Results {
+			if len(r.Values) == 0 {
+				continue
+			}
+			id := seriesIdentity(r.Metric)
+			st, ok := states[id]
+			if !ok {
+				st = &seriesState{result: r, prev: startValues[id]}
+				states[id] = st
+			}
+			st.total += counterIncrease(st.prev, r.Values)
+			st.prev = r.Values[len(r.Values)-1].Value
+		}
+		offset += chunkDur
+	}
+
+	series := make([]*source.QueryResult, 0, len(states))
+	deltas := make([]float64, 0, len(states))
+	for _, st := range states {
+		series = append(series, st.result)
+		deltas = append(deltas, st.total)
 	}
 	return series, deltas, nil
 }

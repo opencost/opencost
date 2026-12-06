@@ -730,3 +730,79 @@ func TestQueryInferenceDimensionTokens_EstimatedOnlyProducer(t *testing.T) {
 		t.Fatal("estimated-only producer was dropped: no dimension result returned")
 	}
 }
+
+// chunkedPromClient answers the baseline query from a fixed result and each
+// raw-sample chunk query from a map keyed by the chunk's end timestamp, so
+// tests can exercise the chunked accumulation in queryDimensionSeriesDeltas.
+type chunkedPromClient struct {
+	baseline string           // result for the last_over_time baseline query
+	chunks   map[int64]string // chunk-end unix seconds -> result
+	queries  int
+}
+
+func (c *chunkedPromClient) URL(ep string, args map[string]string) *url.URL {
+	return &url.URL{Scheme: "http", Host: "localhost:9090", Path: ep}
+}
+
+func (c *chunkedPromClient) Do(_ context.Context, req *http.Request) (*http.Response, []byte, error) {
+	q := req.URL.Query().Get("query")
+	c.queries++
+	result := "[]"
+	if strings.HasPrefix(q, "last_over_time(") {
+		result = c.baseline
+	} else if i := strings.Index(q, "@ "); i >= 0 {
+		if ts, err := strconv.ParseInt(strings.TrimRight(q[i+2:], ")"), 10, 64); err == nil {
+			if r, ok := c.chunks[ts]; ok {
+				result = r
+			}
+		}
+	}
+	body := []byte(`{"status":"success","data":{"resultType":"vector","result":` + result + `}}`)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, body, nil
+}
+
+// Long windows are walked in bounded chunks: the increase accumulates across
+// chunks with each series' last sample carried as the next chunk's baseline,
+// preserving reset-awareness (a reset inside the first chunk is not lost)
+// without downloading the whole window in one query.
+func TestQueryCounterDelta_ChunkedRawSamples(t *testing.T) {
+	orig := maxRawSampleChunkSeconds
+	maxRawSampleChunkSeconds = 3600
+	defer func() { maxRawSampleChunkSeconds = orig }()
+
+	// A 3-hour window at 1-hour chunks: one baseline query plus three chunk
+	// queries. Baseline 100; chunk 1 holds 180 then a reset to 0; chunks 2
+	// and 3 hold 300 and 450. Total increase: 80 + 0 + 300 + 150 = 530.
+	start := time.Now().Add(-3 * time.Hour).Truncate(time.Second)
+	end := start.Add(3 * time.Hour)
+
+	matrix := func(values string) string {
+		return `{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"values":[` + values + `]}`
+	}
+	client := &chunkedPromClient{
+		baseline: `[` + engineSeries("a:4000", "100") + `]`,
+		chunks: map[int64]string{
+			start.Add(1 * time.Hour).Unix(): `[` + matrix(`[1,"180"],[2,"0"]`) + `]`,
+			start.Add(2 * time.Hour).Unix(): `[` + matrix(`[1,"300"]`) + `]`,
+			start.Add(3 * time.Hour).Unix(): `[` + matrix(`[1,"450"]`) + `]`,
+		},
+	}
+
+	cfg := &OpenCostPrometheusConfig{ClusterLabel: "cluster_id"}
+	querier := newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg))
+
+	res, err := querier.QueryInferencePromptTokens(start, end).Await()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got float64
+	for _, r := range res {
+		got += r.Values["gemma:llm-prod"]
+	}
+	if got != 530 {
+		t.Errorf("chunked delta want 530, got %v", got)
+	}
+	if client.queries != 4 { // baseline + 3 chunks
+		t.Errorf("queries want 4 (baseline + 3 chunks), got %d", client.queries)
+	}
+}
