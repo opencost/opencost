@@ -591,15 +591,23 @@ func TestApplyGPUHelpers_IdleGPUDetection(t *testing.T) {
 			}, nil)
 
 			alloc := podMap[podKey1].Allocations["container1"]
-			if alloc == nil || alloc.GPUAllocation == nil {
+			if alloc == nil || alloc.GPUAllocation == nil || alloc.RawAllocationOnly == nil {
 				t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
 			}
 
+			// Assert stored values match input
+			assertFloatPtr(t, "GPUUsageAverage", alloc.GPUAllocation.GPUUsageAverage, tc.usageAvg)
+			assertFloatPtr(t, "GPUUsageMax", alloc.RawAllocationOnly.GPUUsageMax, tc.usageMax)
+
+			// Idle detection from stored allocation metrics (not test fixture)
 			// Idle detection logic: avg < 10% AND max < 15%
-			isIdle := tc.usageAvg < 0.10 && tc.usageMax < 0.15
+			storedAvg := *alloc.GPUAllocation.GPUUsageAverage
+			storedMax := *alloc.RawAllocationOnly.GPUUsageMax
+			isIdle := storedAvg < 0.10 && storedMax < 0.15
+
 			if isIdle != tc.wantIdle {
-				t.Errorf("idle detection mismatch: got idle=%v, want idle=%v (avg=%f, max=%f)",
-					isIdle, tc.wantIdle, tc.usageAvg, tc.usageMax)
+				t.Errorf("idle detection mismatch: got idle=%v, want idle=%v (storedAvg=%f, storedMax=%f)",
+					isIdle, tc.wantIdle, storedAvg, storedMax)
 			}
 		})
 	}
@@ -700,10 +708,11 @@ func TestApplyGPUHelpers_MIGSharedGPU(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
 
-			// For MIG resources, treat as shared
+			// MIG resources (nvidia.com/mig-*) are treated as shared GPUs in production
+			// Map to nvidia_com_gpu_shared to match production behavior
 			resource := tc.resource
 			if tc.resource != "nvidia_com_gpu" {
-				resource = "nvidia_com_gpu_shared" // Map MIG to shared resource type
+				resource = "nvidia_com_gpu_shared"
 			}
 
 			applyGPUUsageShared(podMap, []*source.IsGPUSharedResult{
@@ -801,12 +810,23 @@ func TestApplyGPUHelpers_ZeroGPUValues(t *testing.T) {
 			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(0)},
 		}, nil)
 
-		// Zero GPU allocation should not create an allocation entry
+		// Zero GPU allocation should not create a GPU allocation entry
 		alloc := podMap[podKey1].Allocations["container1"]
-		if alloc != nil && alloc.GPUAllocation != nil {
-			if alloc.GPUAllocation.GPURequestAverage != nil && *alloc.GPUAllocation.GPURequestAverage != 0 {
-				t.Errorf("expected zero or nil GPURequestAverage for zero allocation, got %f", *alloc.GPUAllocation.GPURequestAverage)
-			}
+		if alloc == nil || alloc.GPUAllocation == nil {
+			t.Fatal("expected allocation with GPUAllocation, got nil")
+		}
+
+		// Assert request is zero
+		assertFloatPtr(t, "GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, 0)
+
+		// Assert GPUHours is also zero (zero request should produce zero GPU-hours)
+		if !util.IsApproximately(alloc.GPUHours, 0) {
+			t.Errorf("expected GPUHours 0, got %f", alloc.GPUHours)
+		}
+
+		// Verify usage fields are also zero or nil
+		if alloc.GPUAllocation.GPUUsageAverage != nil && *alloc.GPUAllocation.GPUUsageAverage != 0 {
+			t.Errorf("expected zero or nil GPUUsageAverage for zero allocation, got %f", *alloc.GPUAllocation.GPUUsageAverage)
 		}
 	})
 }
@@ -859,11 +879,24 @@ func TestApplyGPUHelpers_UsageExceedsRequest(t *testing.T) {
 				t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
 			}
 
-			// Verify that usage exceeding request is captured correctly
+			// Assert request, average, and maximum for every case (not just when exceeding)
+			assertFloatPtr(t, "GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, tc.requested)
+			assertFloatPtr(t, "GPUUsageAverage", alloc.GPUAllocation.GPUUsageAverage, tc.usageAvg)
+
+			// Verify RawAllocationOnly has GPUUsageMax
+			if alloc.RawAllocationOnly == nil {
+				t.Fatal("expected RawAllocationOnly with GPU maximum usage")
+			}
+			assertFloatPtr(t, "GPUUsageMax", alloc.RawAllocationOnly.GPUUsageMax, tc.usageMax)
+
+			// Additional validation when usage exceeds request
 			if tc.wantWarning && tc.usageAvg > tc.requested {
-				// System should handle this gracefully - no crash
-				if alloc.GPUAllocation.GPUUsageAverage == nil {
-					t.Errorf("expected usage average to be recorded even when exceeding request")
+				// System should handle this gracefully without crash
+				if *alloc.GPUAllocation.GPUUsageAverage <= tc.requested {
+					t.Errorf("expected usage average (%f) to exceed request (%f)", *alloc.GPUAllocation.GPUUsageAverage, tc.requested)
+				}
+				if *alloc.RawAllocationOnly.GPUUsageMax <= tc.requested {
+					t.Errorf("expected usage max (%f) to exceed request (%f)", *alloc.RawAllocationOnly.GPUUsageMax, tc.requested)
 				}
 			}
 		})
@@ -880,11 +913,19 @@ func TestApplyGPUHelpers_NegativeAndInvalidValues(t *testing.T) {
 			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(-0.5)},
 		}, nil)
 
-		// Should not crash, may ignore negative values
+		// Should not crash, verify system handles negative values
 		alloc := podMap[podKey1].Allocations["container1"]
-		if alloc != nil && alloc.GPUAllocation != nil && alloc.GPUAllocation.GPUUsageAverage != nil {
-			// If recorded, should be handled appropriately
-			t.Logf("Negative usage recorded as: %f", *alloc.GPUAllocation.GPUUsageAverage)
+		if alloc == nil || alloc.GPUAllocation == nil {
+			t.Fatal("expected GPU allocation to be created even with negative usage")
+		}
+		if alloc.GPUAllocation.GPUUsageAverage == nil {
+			t.Error("expected GPUUsageAverage to be set (even if negative)")
+		} else {
+			// Document current behavior: negative values are recorded as-is
+			// In production, these should ideally be clamped to zero or rejected
+			if *alloc.GPUAllocation.GPUUsageAverage >= 0 {
+				t.Errorf("expected negative usage to be recorded or clamped, got %f", *alloc.GPUAllocation.GPUUsageAverage)
+			}
 		}
 	})
 
@@ -896,11 +937,19 @@ func TestApplyGPUHelpers_NegativeAndInvalidValues(t *testing.T) {
 		}, nil)
 
 		// Current behavior: system records negative values as-is
-		// This test documents the behavior; ideally negative values should be rejected
+		// This test verifies the system doesn't crash and documents the behavior
 		alloc := podMap[podKey1].Allocations["container1"]
-		if alloc != nil && alloc.GPUAllocation != nil && alloc.GPUAllocation.GPURequestAverage != nil {
-			// Log the behavior for awareness (future improvement opportunity)
-			t.Logf("Negative GPU allocation recorded as: %f (consider validation in future)", *alloc.GPUAllocation.GPURequestAverage)
+		if alloc == nil || alloc.GPUAllocation == nil {
+			t.Fatal("expected GPU allocation to be created even with negative count")
+		}
+		if alloc.GPUAllocation.GPURequestAverage == nil {
+			t.Error("expected GPURequestAverage to be set (even if negative)")
+		} else {
+			// Verify negative value is handled (recorded or clamped)
+			// Future improvement: should validate and reject negative allocations
+			if *alloc.GPUAllocation.GPURequestAverage >= 0 {
+				t.Errorf("expected negative allocation to be recorded or clamped, got %f", *alloc.GPUAllocation.GPURequestAverage)
+			}
 		}
 	})
 
@@ -913,9 +962,20 @@ func TestApplyGPUHelpers_NegativeAndInvalidValues(t *testing.T) {
 		}, nil)
 
 		alloc := podMap[podKey1].Allocations["container1"]
-		if alloc != nil && alloc.GPUAllocation != nil {
-			// Should handle large values without overflow
-			t.Logf("Large GPU allocation handled: %v", alloc.GPUAllocation.GPURequestAverage)
+		if alloc == nil || alloc.GPUAllocation == nil {
+			t.Fatal("expected GPU allocation to be created for large values")
+		}
+		if alloc.GPUAllocation.GPURequestAverage == nil {
+			t.Error("expected GPURequestAverage to be set for large allocation")
+		} else {
+			// Verify large value is recorded correctly without overflow
+			if *alloc.GPUAllocation.GPURequestAverage != 999 {
+				t.Errorf("expected GPURequestAverage=999, got %f", *alloc.GPUAllocation.GPURequestAverage)
+			}
+			// Ensure no overflow occurred (value should still be positive and reasonable)
+			if *alloc.GPUAllocation.GPURequestAverage < 0 || *alloc.GPUAllocation.GPURequestAverage > 10000 {
+				t.Errorf("large value may have overflowed: got %f", *alloc.GPUAllocation.GPURequestAverage)
+			}
 		}
 	})
 }
