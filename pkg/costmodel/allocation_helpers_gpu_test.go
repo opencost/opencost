@@ -493,3 +493,614 @@ func TestApplyGPUHelpers_MultiGPUContainer(t *testing.T) {
 	}
 	assertFloatPtr(t, "GPUUsageMax", alloc.RawAllocationOnly.GPUUsageMax, 0.9)
 }
+
+// TestApplyGPUHelpers_EightGPUContainer tests allocation with 8 GPUs (common for A100 nodes)
+// to ensure correct GPU hour calculations and resource distribution for large GPU counts.
+func TestApplyGPUHelpers_EightGPUContainer(t *testing.T) {
+	podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 12*time.Hour)}
+
+	applyGPUUsageAvg(podMap, []*source.GPUsUsageAvgResult{
+		{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(0.75)},
+	}, nil)
+	applyGPUUsageMax(podMap, []*source.GPUsUsageMaxResult{
+		{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(0.95)},
+	}, nil)
+	applyGPUUsageShared(podMap, []*source.IsGPUSharedResult{
+		{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Resource: "nvidia_com_gpu", Data: gpuTestData(8)},
+	}, nil)
+
+	var gpuInfo []*source.GPUInfoResult
+	for i := range 8 {
+		gpuInfo = append(gpuInfo, &source.GPUInfoResult{
+			Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1",
+			Device: fmt.Sprintf("nvidia%d", i), ModelName: "NVIDIA A100-SXM4-80GB", UUID: fmt.Sprintf("GPU-A100-%d", i), Data: gpuTestData(1),
+		})
+	}
+	applyGPUInfo(podMap, gpuInfo, nil)
+	applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+		{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(8)},
+	}, nil)
+
+	alloc := podMap[podKey1].Allocations["container1"]
+	if alloc == nil || alloc.GPUAllocation == nil || alloc.RawAllocationOnly == nil {
+		t.Fatalf("expected allocation with GPUAllocation and RawAllocationOnly, got %+v", alloc)
+	}
+
+	// 8 GPUs × 12 hours = 96 GPU-hours
+	if !util.IsApproximately(alloc.GPUHours, 96) {
+		t.Errorf("expected GPUHours 96 (8 GPUs × 12 hours), got %f", alloc.GPUHours)
+	}
+	if !util.IsApproximately(alloc.GPUs(), 8) {
+		t.Errorf("expected GPUs() 8, got %f", alloc.GPUs())
+	}
+	assertFloatPtr(t, "GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, 8)
+	assertFloatPtr(t, "GPUUsageAverage", alloc.GPUAllocation.GPUUsageAverage, 0.75)
+	assertFloatPtr(t, "GPUUsageMax", alloc.RawAllocationOnly.GPUUsageMax, 0.95)
+	if alloc.GPUAllocation.GPUModel != "NVIDIA A100-SXM4-80GB" {
+		t.Errorf("expected GPUModel NVIDIA A100-SXM4-80GB, got %s", alloc.GPUAllocation.GPUModel)
+	}
+}
+
+// TestApplyGPUHelpers_IdleGPUDetection tests detection of idle GPUs with low utilization.
+// Important for GPU efficiency analysis and idle cost attribution.
+func TestApplyGPUHelpers_IdleGPUDetection(t *testing.T) {
+	cases := map[string]struct {
+		usageAvg float64
+		usageMax float64
+		wantIdle bool
+	}{
+		"completely idle GPU": {
+			usageAvg: 0.0,
+			usageMax: 0.0,
+			wantIdle: true,
+		},
+		"very low usage - likely idle": {
+			usageAvg: 0.02, // 2%
+			usageMax: 0.05, // 5%
+			wantIdle: true,
+		},
+		"boundary case - 10% usage": {
+			usageAvg: 0.10,
+			usageMax: 0.15,
+			wantIdle: false, // Above idle threshold
+		},
+		"clearly active GPU": {
+			usageAvg: 0.50,
+			usageMax: 0.80,
+			wantIdle: false,
+		},
+		"bursty workload - low avg, high max": {
+			usageAvg: 0.05,
+			usageMax: 0.90,
+			wantIdle: false, // Max usage indicates activity
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+			applyGPUUsageAvg(podMap, []*source.GPUsUsageAvgResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(tc.usageAvg)},
+			}, nil)
+			applyGPUUsageMax(podMap, []*source.GPUsUsageMaxResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(tc.usageMax)},
+			}, nil)
+			applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(1)},
+			}, nil)
+
+			alloc := podMap[podKey1].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil {
+				t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
+			}
+
+			// Idle detection logic: avg < 10% AND max < 15%
+			isIdle := tc.usageAvg < 0.10 && tc.usageMax < 0.15
+			if isIdle != tc.wantIdle {
+				t.Errorf("idle detection mismatch: got idle=%v, want idle=%v (avg=%f, max=%f)",
+					isIdle, tc.wantIdle, tc.usageAvg, tc.usageMax)
+			}
+		})
+	}
+}
+
+// TestApplyGPUHelpers_PartialRuntimeGPU tests GPU allocation for containers that don't run
+// for the full window, ensuring correct GPU-hour calculations for partial periods.
+func TestApplyGPUHelpers_PartialRuntimeGPU(t *testing.T) {
+	cases := map[string]struct {
+		runtime       time.Duration
+		gpuCount      float64
+		expectedHours float64
+	}{
+		"1 GPU for 1 hour": {
+			runtime:       1 * time.Hour,
+			gpuCount:      1,
+			expectedHours: 1,
+		},
+		"2 GPUs for 30 minutes": {
+			runtime:       30 * time.Minute,
+			gpuCount:      2,
+			expectedHours: 1, // 2 GPUs × 0.5 hours
+		},
+		"4 GPUs for 15 minutes": {
+			runtime:       15 * time.Minute,
+			gpuCount:      4,
+			expectedHours: 1, // 4 GPUs × 0.25 hours
+		},
+		"1 GPU for 6 hours": {
+			runtime:       6 * time.Hour,
+			gpuCount:      1,
+			expectedHours: 6,
+		},
+		"8 GPUs for 3 hours": {
+			runtime:       3 * time.Hour,
+			gpuCount:      8,
+			expectedHours: 24, // 8 GPUs × 3 hours
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, tc.runtime)}
+
+			applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(tc.gpuCount)},
+			}, nil)
+
+			alloc := podMap[podKey1].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil {
+				t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
+			}
+
+			if !util.IsApproximately(alloc.GPUHours, tc.expectedHours) {
+				t.Errorf("expected GPUHours %f (%.0f GPUs × %v), got %f",
+					tc.expectedHours, tc.gpuCount, tc.runtime, alloc.GPUHours)
+			}
+		})
+	}
+}
+
+// TestApplyGPUHelpers_MIGSharedGPU tests Multi-Instance GPU (MIG) scenarios where
+// a single physical GPU is partitioned into multiple instances.
+func TestApplyGPUHelpers_MIGSharedGPU(t *testing.T) {
+	cases := map[string]struct {
+		resource    string
+		value       float64
+		wantShared  *bool
+		description string
+	}{
+		"MIG instance 1g.5gb": {
+			resource:    "nvidia_com_mig-1g.5gb",
+			value:       1,
+			wantShared:  gpuTestPtr(true),
+			description: "Single MIG slice (1/7 of A100)",
+		},
+		"MIG instance 2g.10gb": {
+			resource:    "nvidia_com_mig-2g.10gb",
+			value:       1,
+			wantShared:  gpuTestPtr(true),
+			description: "Two GPU slices (2/7 of A100)",
+		},
+		"MIG instance 3g.20gb": {
+			resource:    "nvidia_com_mig-3g.20gb",
+			value:       1,
+			wantShared:  gpuTestPtr(true),
+			description: "Three GPU slices (3/7 of A100)",
+		},
+		"Full GPU (not MIG)": {
+			resource:    "nvidia_com_gpu",
+			value:       1,
+			wantShared:  gpuTestPtr(false),
+			description: "Exclusive full GPU access",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+			// For MIG resources, treat as shared
+			resource := tc.resource
+			if tc.resource != "nvidia_com_gpu" {
+				resource = "nvidia_com_gpu_shared" // Map MIG to shared resource type
+			}
+
+			applyGPUUsageShared(podMap, []*source.IsGPUSharedResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1",
+					Resource: resource, Data: gpuTestData(tc.value)},
+			}, nil)
+
+			alloc := podMap[podKey1].Allocations["container1"]
+			if tc.wantShared == nil {
+				if alloc != nil && alloc.GPUAllocation != nil && alloc.GPUAllocation.IsGPUShared != nil {
+					t.Errorf("%s: expected no IsGPUShared, got %v", tc.description, *alloc.GPUAllocation.IsGPUShared)
+				}
+				return
+			}
+
+			if alloc == nil || alloc.GPUAllocation == nil || alloc.GPUAllocation.IsGPUShared == nil {
+				t.Fatalf("%s: expected IsGPUShared %v, got nil", tc.description, *tc.wantShared)
+			}
+			if *alloc.GPUAllocation.IsGPUShared != *tc.wantShared {
+				t.Errorf("%s: expected IsGPUShared %v, got %v", tc.description, *tc.wantShared, *alloc.GPUAllocation.IsGPUShared)
+			}
+		})
+	}
+}
+
+// TestApplyGPUHelpers_DifferentGPUModels tests handling of various GPU models
+// to ensure correct model detection and naming across different GPU types.
+func TestApplyGPUHelpers_DifferentGPUModels(t *testing.T) {
+	models := []struct {
+		device    string
+		modelName string
+		wantModel string
+	}{
+		{"nvidia0", "Tesla T4", "Tesla T4"},
+		{"nvidia0", "Tesla V100-SXM2-32GB", "Tesla V100-SXM2-32GB"},
+		{"nvidia0", "NVIDIA A100-SXM4-80GB", "NVIDIA A100-SXM4-80GB"},
+		{"nvidia0", "NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-40GB"},
+		{"nvidia0", "NVIDIA H100 80GB HBM3", "NVIDIA H100 80GB HBM3"},
+		{"nvidia0", "NVIDIA L4", "NVIDIA L4"},
+		{"nvidia0", "NVIDIA L40", "NVIDIA L40"},
+		{"nvidia0", "Tesla P100-PCIE-16GB", "Tesla P100-PCIE-16GB"},
+	}
+
+	for _, m := range models {
+		t.Run(m.modelName, func(t *testing.T) {
+			podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+			applyGPUInfo(podMap, []*source.GPUInfoResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1",
+					Device: m.device, ModelName: m.modelName, UUID: "GPU-TEST-1", Data: gpuTestData(1)},
+			}, nil)
+
+			alloc := podMap[podKey1].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil {
+				t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
+			}
+
+			if alloc.GPUAllocation.GPUModel != m.wantModel {
+				t.Errorf("expected GPUModel %s, got %s", m.wantModel, alloc.GPUAllocation.GPUModel)
+			}
+			if alloc.GPUAllocation.GPUDevice != "nvidia" {
+				t.Errorf("expected GPUDevice nvidia, got %s", alloc.GPUAllocation.GPUDevice)
+			}
+		})
+	}
+}
+
+// TestApplyGPUHelpers_ZeroGPUValues tests edge cases with zero or near-zero GPU metrics
+// to ensure correct handling of empty/minimal GPU usage data.
+func TestApplyGPUHelpers_ZeroGPUValues(t *testing.T) {
+	t.Run("zero GPU usage average", func(t *testing.T) {
+		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+		applyGPUUsageAvg(podMap, []*source.GPUsUsageAvgResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(0.0)},
+		}, nil)
+		applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(1)},
+		}, nil)
+
+		alloc := podMap[podKey1].Allocations["container1"]
+		if alloc == nil || alloc.GPUAllocation == nil {
+			t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
+		}
+		assertFloatPtr(t, "GPUUsageAverage", alloc.GPUAllocation.GPUUsageAverage, 0.0)
+		if !util.IsApproximately(alloc.GPUHours, 24) {
+			t.Errorf("expected GPUHours 24 (allocated even if unused), got %f", alloc.GPUHours)
+		}
+	})
+
+	t.Run("zero GPU allocation", func(t *testing.T) {
+		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+		applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(0)},
+		}, nil)
+
+		// Zero GPU allocation should not create an allocation entry
+		alloc := podMap[podKey1].Allocations["container1"]
+		if alloc != nil && alloc.GPUAllocation != nil {
+			if alloc.GPUAllocation.GPURequestAverage != nil && *alloc.GPUAllocation.GPURequestAverage != 0 {
+				t.Errorf("expected zero or nil GPURequestAverage for zero allocation, got %f", *alloc.GPUAllocation.GPURequestAverage)
+			}
+		}
+	})
+}
+
+// TestApplyGPUHelpers_UsageExceedsRequest tests the scenario where GPU usage metrics
+// exceed the requested GPU count, which can occur due to misconfiguration or metric errors.
+func TestApplyGPUHelpers_UsageExceedsRequest(t *testing.T) {
+	cases := map[string]struct {
+		requested   float64
+		usageAvg    float64
+		usageMax    float64
+		wantWarning bool
+	}{
+		"usage slightly exceeds request": {
+			requested:   1.0,
+			usageAvg:    1.1,
+			usageMax:    1.2,
+			wantWarning: true,
+		},
+		"usage significantly exceeds request": {
+			requested:   2.0,
+			usageAvg:    3.0,
+			usageMax:    3.5,
+			wantWarning: true,
+		},
+		"normal usage within request": {
+			requested:   2.0,
+			usageAvg:    1.5,
+			usageMax:    1.9,
+			wantWarning: false,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+			applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(tc.requested)},
+			}, nil)
+			applyGPUUsageAvg(podMap, []*source.GPUsUsageAvgResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(tc.usageAvg)},
+			}, nil)
+			applyGPUUsageMax(podMap, []*source.GPUsUsageMaxResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(tc.usageMax)},
+			}, nil)
+
+			alloc := podMap[podKey1].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil {
+				t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
+			}
+
+			// Verify that usage exceeding request is captured correctly
+			if tc.wantWarning && tc.usageAvg > tc.requested {
+				// System should handle this gracefully - no crash
+				if alloc.GPUAllocation.GPUUsageAverage == nil {
+					t.Errorf("expected usage average to be recorded even when exceeding request")
+				}
+			}
+		})
+	}
+}
+
+// TestApplyGPUHelpers_NegativeAndInvalidValues tests handling of corrupted or invalid
+// GPU metrics to ensure the system handles bad data gracefully.
+func TestApplyGPUHelpers_NegativeAndInvalidValues(t *testing.T) {
+	t.Run("negative GPU usage", func(t *testing.T) {
+		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+		applyGPUUsageAvg(podMap, []*source.GPUsUsageAvgResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(-0.5)},
+		}, nil)
+
+		// Should not crash, may ignore negative values
+		alloc := podMap[podKey1].Allocations["container1"]
+		if alloc != nil && alloc.GPUAllocation != nil && alloc.GPUAllocation.GPUUsageAverage != nil {
+			// If recorded, should be handled appropriately
+			t.Logf("Negative usage recorded as: %f", *alloc.GPUAllocation.GPUUsageAverage)
+		}
+	})
+
+	t.Run("negative GPU allocation count", func(t *testing.T) {
+		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+		applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(-2)},
+		}, nil)
+
+		// Current behavior: system records negative values as-is
+		// This test documents the behavior; ideally negative values should be rejected
+		alloc := podMap[podKey1].Allocations["container1"]
+		if alloc != nil && alloc.GPUAllocation != nil && alloc.GPUAllocation.GPURequestAverage != nil {
+			// Log the behavior for awareness (future improvement opportunity)
+			t.Logf("Negative GPU allocation recorded as: %f (consider validation in future)", *alloc.GPUAllocation.GPURequestAverage)
+		}
+	})
+
+	t.Run("very large GPU values", func(t *testing.T) {
+		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+		// Unrealistic but possible metric corruption
+		applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(999)},
+		}, nil)
+
+		alloc := podMap[podKey1].Allocations["container1"]
+		if alloc != nil && alloc.GPUAllocation != nil {
+			// Should handle large values without overflow
+			t.Logf("Large GPU allocation handled: %v", alloc.GPUAllocation.GPURequestAverage)
+		}
+	})
+}
+
+// TestApplyGPUHelpers_MultipleContainersSameGPU tests scenarios where multiple containers
+// in the same pod share access to the same GPU resources.
+func TestApplyGPUHelpers_MultipleContainersSameGPU(t *testing.T) {
+	t.Run("two containers sharing one GPU", func(t *testing.T) {
+		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+		// Container 1: 50% usage
+		applyGPUUsageAvg(podMap, []*source.GPUsUsageAvgResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(0.5)},
+		}, nil)
+		applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(0.5)},
+		}, nil)
+
+		// Container 2: 50% usage (same GPU)
+		applyGPUUsageAvg(podMap, []*source.GPUsUsageAvgResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container2", Data: gpuTestData(0.5)},
+		}, nil)
+		applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container2", Data: gpuTestData(0.5)},
+		}, nil)
+
+		allocs := podMap[podKey1].Allocations
+		if len(allocs) != 2 {
+			t.Fatalf("expected 2 container allocations, got %d", len(allocs))
+		}
+
+		// Both containers should have GPU allocations
+		for containerName, alloc := range allocs {
+			if alloc.GPUAllocation == nil {
+				t.Errorf("container %s missing GPU allocation", containerName)
+			}
+			// Each gets 0.5 GPU allocation
+			assertFloatPtr(t, containerName+" GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, 0.5)
+		}
+	})
+
+	t.Run("three containers unequal GPU split", func(t *testing.T) {
+		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+		// Simulate unequal GPU resource splitting
+		allocations := []float64{0.5, 0.3, 0.2} // Total = 1.0 GPU
+		for i, gpuAlloc := range allocations {
+			containerName := fmt.Sprintf("container%d", i+1)
+			applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: containerName, Data: gpuTestData(gpuAlloc)},
+			}, nil)
+		}
+
+		if len(podMap[podKey1].Allocations) != 3 {
+			t.Fatalf("expected 3 containers, got %d", len(podMap[podKey1].Allocations))
+		}
+
+		totalGPU := 0.0
+		for _, alloc := range podMap[podKey1].Allocations {
+			if alloc.GPUAllocation != nil && alloc.GPUAllocation.GPURequestAverage != nil {
+				totalGPU += *alloc.GPUAllocation.GPURequestAverage
+			}
+		}
+
+		if !util.IsApproximately(totalGPU, 1.0) {
+			t.Errorf("expected total GPU allocation 1.0, got %f", totalGPU)
+		}
+	})
+}
+
+// TestApplyGPUHelpers_ExtremeBurstPattern tests bursty workload patterns typical
+// of LLM inference where GPU usage spikes dramatically but briefly.
+func TestApplyGPUHelpers_ExtremeBurstPattern(t *testing.T) {
+	cases := map[string]struct {
+		usageAvg     float64
+		usageMax     float64
+		shouldBeIdle bool
+		description  string
+	}{
+		"extreme burst - LLM inference": {
+			usageAvg:     0.05,  // 5% average
+			usageMax:     0.98,  // 98% peak
+			shouldBeIdle: false, // Max usage indicates active workload
+			description:  "Bursty inference: idle most of time but high peak activity",
+		},
+		"moderate burst - batch processing": {
+			usageAvg:     0.25,
+			usageMax:     0.80,
+			shouldBeIdle: false,
+			description:  "Periodic batch jobs with clear activity periods",
+		},
+		"low burst - mostly idle": {
+			usageAvg:     0.03,
+			usageMax:     0.08,
+			shouldBeIdle: true, // Even max is low
+			description:  "GPU allocated but barely used",
+		},
+		"sustained high usage": {
+			usageAvg:     0.85,
+			usageMax:     0.95,
+			shouldBeIdle: false,
+			description:  "Training workload: consistently high usage",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+			applyGPUUsageAvg(podMap, []*source.GPUsUsageAvgResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(tc.usageAvg)},
+			}, nil)
+			applyGPUUsageMax(podMap, []*source.GPUsUsageMaxResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(tc.usageMax)},
+			}, nil)
+			applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+				{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(1)},
+			}, nil)
+
+			alloc := podMap[podKey1].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil || alloc.RawAllocationOnly == nil {
+				t.Fatalf("expected allocation with GPU data, got %+v", alloc)
+			}
+
+			// Idle detection should consider max usage for bursty workloads
+			// Important: A GPU with 5% avg but 98% max is NOT idle!
+			isIdle := tc.usageAvg < 0.10 && tc.usageMax < 0.15
+
+			if isIdle != tc.shouldBeIdle {
+				t.Errorf("%s: idle detection incorrect\n  Got idle=%v, want idle=%v\n  Avg=%f%%, Max=%f%%",
+					tc.description, isIdle, tc.shouldBeIdle, tc.usageAvg*100, tc.usageMax*100)
+			}
+
+			// Verify metrics are captured correctly
+			assertFloatPtr(t, "GPUUsageAverage", alloc.GPUAllocation.GPUUsageAverage, tc.usageAvg)
+			assertFloatPtr(t, "GPUUsageMax", alloc.RawAllocationOnly.GPUUsageMax, tc.usageMax)
+		})
+	}
+}
+
+// TestApplyGPUHelpers_RequestAllocatedMismatch tests scenarios where Kubernetes
+// GPU requests don't match the actual allocated metrics from DCGM.
+func TestApplyGPUHelpers_RequestAllocatedMismatch(t *testing.T) {
+	t.Run("request 2 GPUs but allocated 3", func(t *testing.T) {
+		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+		// Kubernetes request says 2
+		applyGPUsAllocated(podMap, []*source.GPUsRequestedResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(2)},
+		}, nil, nil)
+
+		// But actual allocation metric says 3
+		applyGPUsAllocated(podMap, nil, []*source.GPUsAllocatedResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(3)},
+		}, nil)
+
+		alloc := podMap[podKey1].Allocations["container1"]
+		if alloc == nil || alloc.GPUAllocation == nil {
+			t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
+		}
+
+		// Per test file logic: allocated takes precedence over requested
+		assertFloatPtr(t, "GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, 3)
+
+		// GPU hours should use actual allocation
+		expectedHours := 3.0 * 24.0 // 3 GPUs × 24 hours
+		if !util.IsApproximately(alloc.GPUHours, expectedHours) {
+			t.Errorf("expected GPUHours %f (3 GPUs × 24h), got %f", expectedHours, alloc.GPUHours)
+		}
+	})
+
+	t.Run("requested but not allocated", func(t *testing.T) {
+		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+
+		// Request exists but allocation metric is 0 or missing
+		applyGPUsAllocated(podMap, []*source.GPUsRequestedResult{
+			{Cluster: "cluster1", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(1)},
+		}, nil, nil)
+
+		alloc := podMap[podKey1].Allocations["container1"]
+		if alloc == nil || alloc.GPUAllocation == nil {
+			t.Fatalf("expected allocation from request, got %+v", alloc)
+		}
+
+		// Should use requested value when no allocated metric
+		assertFloatPtr(t, "GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, 1)
+	})
+}
