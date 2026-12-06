@@ -25,7 +25,9 @@ func NewExporter() *Exporter {
 				Name: "llm_total_hourly_cost",
 				Help: "Hourly infrastructure cost attributed to an LLM model. " +
 					"cost_basis=allocation reconciles to the infrastructure bill (includes idle and shared infra costs). " +
-					"cost_basis=usage reflects active compute only; idle and shared infra costs are excluded and it does NOT reconcile to the bill.",
+					"cost_basis=usage reflects active compute only; idle and shared infra costs are excluded, except persistent costs " +
+					"without an activity signal (PV storage, reserved GPUs without utilisation metrics), which are included. " +
+					"It does NOT reconcile to the bill.",
 			},
 			[]string{"model_name", "model_version", "namespace", "cost_basis", "workload_type"},
 		),

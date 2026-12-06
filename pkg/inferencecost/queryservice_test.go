@@ -924,3 +924,67 @@ func TestQuery_AttributionSubSteps_StopOnCancellation(t *testing.T) {
 		t.Errorf("allocation queries continued after cancellation: %d calls", allocQ.calls)
 	}
 }
+
+// TestQuery_AttributionSubSteps_PersistentUsageCostReconciles is the
+// regression test for persistent usage costs: cost with no activity signal
+// (PV billed by provisioned capacity, reserved GPUs without utilisation
+// metrics) flows into the usage basis in token-less sub-windows too. The
+// calculator used to zero usage in token-less sub-windows, so tenant totals
+// fell below the model-level total. With the zeroing removed, the idle
+// sub-window's usage lands in the __unmetered__ row and both views agree,
+// while the tenant still pays only for the sub-window with traffic.
+func TestQuery_AttributionSubSteps_PersistentUsageCostReconciles(t *testing.T) {
+	qs, allocQ, _ := newSubStepTestService(t, 30*time.Minute)
+	start, end := subStepWindow()
+
+	// Persistent cost: the usage query returns the full cost for every
+	// window regardless of traffic — no utilisation signal to scale it.
+	allocQ.usageScale = func(_, _ time.Time) float64 { return 1.0 }
+
+	// Model-level usage: $60/hour with no utilisation scaling = $60.
+	modelReq := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisUsage,
+		AggregateBy: []string{"model_name"},
+		Step:        time.Hour,
+	}
+	modelRange, err := qs.query(context.Background(), modelReq)
+	if err != nil {
+		t.Fatalf("model query error: %v", err)
+	}
+	var modelUsage float64
+	for _, resp := range accumulate(modelRange.InferenceCostSets).InferenceCosts {
+		modelUsage += resp.TotalCost
+	}
+	if math.Abs(modelUsage-60.0) > 1e-6 {
+		t.Fatalf("model-level usage want $60, got $%f", modelUsage)
+	}
+
+	// Tenant-level usage: the busy sub-window's $30 is attributed to
+	// tenant-a; the idle sub-window's $30 has no attributed tokens and must
+	// land in __unmetered__ rather than vanish. Totals reconcile.
+	set := tenantTotalBasis(t, qs, start, end, CostBasisUsage)
+	tenant := set.InferenceCosts["tenant-a"]
+	if tenant == nil {
+		t.Fatalf("expected tenant-a row, got keys: %v", keysOf(set))
+	}
+	if math.Abs(tenant.TotalCost-30.0) > 1e-6 {
+		t.Errorf("tenant-a usage want $30 (only the busy sub-window), got $%f", tenant.TotalCost)
+	}
+	unmetered := set.InferenceCosts["__unmetered__"]
+	if unmetered == nil {
+		t.Fatalf("expected __unmetered__ row carrying the idle sub-window's persistent usage, got keys: %v", keysOf(set))
+	}
+	if math.Abs(unmetered.TotalCost-30.0) > 1e-6 {
+		t.Errorf("__unmetered__ usage want $30 (idle sub-window's persistent cost), got $%f", unmetered.TotalCost)
+	}
+
+	var total float64
+	for _, resp := range set.InferenceCosts {
+		total += resp.TotalCost
+	}
+	if math.Abs(total-modelUsage) > 1e-6 {
+		t.Errorf("usage basis: sum over tenant_id ($%f) != model total ($%f)", total, modelUsage)
+	}
+}

@@ -304,7 +304,7 @@ Returns a single aggregated `InferenceCostSet` covering the full requested windo
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `window` | Yes | Time window: RFC3339 `start,end` or named range (e.g. `7d`, `24h`, `2025-01-01T00:00:00Z,2025-01-02T00:00:00Z`) |
-| `costBasis` | No | `allocation` (default) or `usage` |
+| `costBasis` | No | `allocation` (default) or `usage`. `usage` reflects active compute and excludes idle and shared infra costs; persistent costs without an activity signal (PV storage, reserved GPUs without utilisation metrics) are included and, in token-less windows, land in the `__unmetered__` row. |
 | `aggregate` | No | Comma-separated dimensions: `model_name`, `model_version`, `namespace`, `cluster`, `pod`, `controller`, `controller_kind`, `container`, `workload_type`, `tenant_id`, `workload_id`, `user_id` |
 | `accumulate` | No | Step size within the window: `hour`, `day`, `week`, `month` (results are then accumulated into one total) |
 | `filter` | No | `prop:value` pairs joined with `+` for AND logic, e.g. `namespace:default+model_name:llama3+tenant_id:acme` |
