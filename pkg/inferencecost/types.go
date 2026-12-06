@@ -1,6 +1,10 @@
 package inferencecost
 
-import "time"
+import (
+	"time"
+
+	"github.com/opencost/opencost/core/pkg/attribution"
+)
 
 // CostBasis defines whether costs are usage-based or allocation-based.
 type CostBasis string
@@ -133,29 +137,14 @@ type InferenceCost struct {
 	Timestamp time.Time
 }
 
-// ProducerScope defines scope filtering for an attribution producer.
-type ProducerScope struct {
-	ServingModels        []string `yaml:"servingModels" json:"servingModels"`
-	ExcludeServingModels []string `yaml:"excludeServingModels" json:"excludeServingModels"`
-	Namespaces           []string `yaml:"namespaces" json:"namespaces"`
-}
+// ProducerScope and ProducerMapping are the attribution producer-mapping
+// configuration, shared with the metrics sources that query attribution
+// series. The definition lives in core/pkg/attribution so the collector and
+// the sources parse the same file format with one implementation; the
+// aliases preserve this package's exported API.
+type ProducerScope = attribution.ProducerScope
 
-// ProducerMapping defines the configuration for a single attribution producer.
-type ProducerMapping struct {
-	Name                        string        `yaml:"name" json:"name"`
-	InputTokensSeries           string        `yaml:"inputTokensSeries" json:"inputTokensSeries"`
-	OutputTokensSeries          string        `yaml:"outputTokensSeries" json:"outputTokensSeries"`
-	InputTokensEstimatedSeries  string        `yaml:"inputTokensEstimatedSeries" json:"inputTokensEstimatedSeries"`
-	OutputTokensEstimatedSeries string        `yaml:"outputTokensEstimatedSeries" json:"outputTokensEstimatedSeries"`
-	TenantLabel                 string        `yaml:"tenantLabel" json:"tenantLabel"`
-	WorkloadLabel               string        `yaml:"workloadLabel" json:"workloadLabel"`
-	UserLabel                   string        `yaml:"userLabel" json:"userLabel"`
-	ModelLabel                  string        `yaml:"modelLabel" json:"modelLabel"`
-	NamespaceLabel              string        `yaml:"namespaceLabel" json:"namespaceLabel"`
-	IdentitySentinel            string        `yaml:"identitySentinel" json:"identitySentinel"`
-	UserSentinel                string        `yaml:"userSentinel" json:"userSentinel"`
-	Scope                       ProducerScope `yaml:"scope" json:"scope"`
-}
+type ProducerMapping = attribution.ProducerMapping
 
 // Config holds configuration for the inference cost collector.
 type Config struct {

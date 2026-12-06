@@ -2,46 +2,16 @@ package prom
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/attribution"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
 	"github.com/opencost/opencost/modules/prometheus-source/pkg/env"
-	"gopkg.in/yaml.v2"
 )
-
-// ProducerScope defines scope filtering for an attribution producer.
-type ProducerScope struct {
-	ServingModels        []string `yaml:"servingModels" json:"servingModels"`
-	ExcludeServingModels []string `yaml:"excludeServingModels" json:"excludeServingModels"`
-	Namespaces           []string `yaml:"namespaces" json:"namespaces"`
-}
-
-// ProducerMapping defines the configuration for a single attribution producer.
-type ProducerMapping struct {
-	Name                        string        `yaml:"name" json:"name"`
-	InputTokensSeries           string        `yaml:"inputTokensSeries" json:"inputTokensSeries"`
-	OutputTokensSeries          string        `yaml:"outputTokensSeries" json:"outputTokensSeries"`
-	InputTokensEstimatedSeries  string        `yaml:"inputTokensEstimatedSeries" json:"inputTokensEstimatedSeries"`
-	OutputTokensEstimatedSeries string        `yaml:"outputTokensEstimatedSeries" json:"outputTokensEstimatedSeries"`
-	TenantLabel                 string        `yaml:"tenantLabel" json:"tenantLabel"`
-	WorkloadLabel               string        `yaml:"workloadLabel" json:"workloadLabel"`
-	UserLabel                   string        `yaml:"userLabel" json:"userLabel"`
-	ModelLabel                  string        `yaml:"modelLabel" json:"modelLabel"`
-	NamespaceLabel              string        `yaml:"namespaceLabel" json:"namespaceLabel"`
-	IdentitySentinel            string        `yaml:"identitySentinel" json:"identitySentinel"`
-	UserSentinel                string        `yaml:"userSentinel" json:"userSentinel"`
-	Scope                       ProducerScope `yaml:"scope" json:"scope"`
-}
-
-// AttributionConfigFile represents the YAML configuration file for multiple producers.
-type AttributionConfigFile struct {
-	Producers []ProducerMapping `yaml:"producers" json:"producers"`
-}
 
 // QueryInferencePromptTokens implements MetricsQuerier.QueryInferencePromptTokens
 func (pds *PrometheusMetricsQuerier) QueryInferencePromptTokens(start, end time.Time) *source.Future[source.InferenceTokensResult] {
@@ -222,24 +192,16 @@ func (pds *PrometheusMetricsQuerier) QueryInferenceDimensionTokens(start, end ti
 	return source.NewFuture(source.DecodeInferenceDimensionResult, resultsChan)
 }
 
-func loadProducerMappings() ([]*ProducerMapping, error) {
+// loadProducerMappings returns the attribution producer mappings: from the
+// config file (memoized on its modification time — this runs per attribution
+// sub-window, so re-reading the file per call would cost hundreds of reads
+// and parses per long query), or from the environment when no file is set.
+// The mapping types and file format are shared with the inference-cost
+// collector via core/pkg/attribution, so the two cannot diverge.
+func loadProducerMappings() ([]*attribution.ProducerMapping, error) {
 	configPath := env.GetInferenceAttributionConfigPath()
 	if configPath != "" {
-		data, err := os.ReadFile(configPath)
-		if err != nil {
-			return nil, fmt.Errorf("reading attribution config file at %s: %w", configPath, err)
-		}
-		var cfg AttributionConfigFile
-		if err := yaml.Unmarshal(data, &cfg); err != nil {
-			return nil, fmt.Errorf("parsing attribution config YAML: %w", err)
-		}
-		var mappings []*ProducerMapping
-		for i := range cfg.Producers {
-			p := cfg.Producers[i]
-			applyProducerDefaults(&p)
-			mappings = append(mappings, &p)
-		}
-		return mappings, nil
+		return attribution.LoadFileCached(configPath)
 	}
 
 	inputSeries := env.GetInferenceAttributionInputTokensSeries()
@@ -253,7 +215,7 @@ func loadProducerMappings() ([]*ProducerMapping, error) {
 		return nil, nil
 	}
 
-	mapping := &ProducerMapping{
+	mapping := &attribution.ProducerMapping{
 		Name:                        "default",
 		InputTokensSeries:           inputSeries,
 		OutputTokensSeries:          outputSeries,
@@ -267,26 +229,8 @@ func loadProducerMappings() ([]*ProducerMapping, error) {
 		IdentitySentinel:            env.GetInferenceAttributionIdentitySentinel(),
 		UserSentinel:                env.GetInferenceAttributionUserSentinel(),
 	}
-	applyProducerDefaults(mapping)
-	return []*ProducerMapping{mapping}, nil
-}
-
-func applyProducerDefaults(p *ProducerMapping) {
-	if p.Name == "" {
-		p.Name = "default"
-	}
-	if p.TenantLabel == "" {
-		p.TenantLabel = "tenant_id"
-	}
-	if p.ModelLabel == "" {
-		p.ModelLabel = "serving_model"
-	}
-	if p.NamespaceLabel == "" {
-		p.NamespaceLabel = "deployment_namespace"
-	}
-	if p.IdentitySentinel == "" {
-		p.IdentitySentinel = "unattributed"
-	}
+	attribution.ApplyDefaults(mapping)
+	return []*attribution.ProducerMapping{mapping}, nil
 }
 
 // seriesIdentity returns a stable identifier for a Prometheus series built from
@@ -462,7 +406,7 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 
 func queryDimensionSeries(
 	ctx *Context,
-	mapping *ProducerMapping,
+	mapping *attribution.ProducerMapping,
 	metric string,
 	start, end time.Time,
 	isInput bool,

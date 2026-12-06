@@ -4,16 +4,15 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
 	"strings"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/attribution"
 	"github.com/opencost/opencost/core/pkg/filter/allocation"
 	"github.com/opencost/opencost/core/pkg/filter/ops"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
-	"gopkg.in/yaml.v2"
 )
 
 // AllocationQuerier is the subset of the cost model needed to fetch per-model
@@ -717,39 +716,16 @@ func mergeDimensionResults(results []*source.InferenceDimensionResult) *source.I
 	return out
 }
 
+// loadProducerMappings returns the attribution producer mappings: from the
+// config file (memoized on its modification time — this runs per attribution
+// sub-window, so re-reading the file per call would cost hundreds of reads
+// and parses per long query), or from the config fields when no file is set.
 func (c *Collector) loadProducerMappings() []*ProducerMapping {
 	if c.config.AttributionConfigPath != "" {
-		data, err := os.ReadFile(c.config.AttributionConfigPath)
+		mappings, err := attribution.LoadFileCached(c.config.AttributionConfigPath)
 		if err != nil {
-			log.Errorf("InferenceCost: failed to read attribution config at %s: %v", c.config.AttributionConfigPath, err)
+			log.Errorf("InferenceCost: failed to load attribution config: %v", err)
 			return nil
-		}
-		var cfg struct {
-			Producers []ProducerMapping `yaml:"producers"`
-		}
-		if err := yaml.Unmarshal(data, &cfg); err != nil {
-			log.Errorf("InferenceCost: failed to parse attribution config YAML: %v", err)
-			return nil
-		}
-		var mappings []*ProducerMapping
-		for i := range cfg.Producers {
-			p := cfg.Producers[i]
-			if p.Name == "" {
-				p.Name = "default"
-			}
-			if p.TenantLabel == "" {
-				p.TenantLabel = "tenant_id"
-			}
-			if p.ModelLabel == "" {
-				p.ModelLabel = "serving_model"
-			}
-			if p.NamespaceLabel == "" {
-				p.NamespaceLabel = "deployment_namespace"
-			}
-			if p.IdentitySentinel == "" {
-				p.IdentitySentinel = "unattributed"
-			}
-			mappings = append(mappings, &p)
 		}
 		return mappings
 	}
@@ -768,18 +744,7 @@ func (c *Collector) loadProducerMappings() []*ProducerMapping {
 		IdentitySentinel:            c.config.AttributionIdentitySentinel,
 		UserSentinel:                c.config.AttributionUserSentinel,
 	}
-	if p.TenantLabel == "" {
-		p.TenantLabel = "tenant_id"
-	}
-	if p.ModelLabel == "" {
-		p.ModelLabel = "serving_model"
-	}
-	if p.NamespaceLabel == "" {
-		p.NamespaceLabel = "deployment_namespace"
-	}
-	if p.IdentitySentinel == "" {
-		p.IdentitySentinel = "unattributed"
-	}
+	attribution.ApplyDefaults(p)
 	return []*ProducerMapping{p}
 }
 
