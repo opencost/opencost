@@ -688,3 +688,45 @@ func TestQueryCounterDelta_MidWindowCounterReset(t *testing.T) {
 		t.Errorf("expected reset-aware engine delta 380, got %v", got)
 	}
 }
+
+// A producer configured with only estimated-token series (env-var path) is
+// valid: the estimated series are queried and count in the attribution
+// totals. The env fallback used to require an exact-token series and
+// discarded the producer, leaving all of its traffic unmetered.
+func TestQueryInferenceDimensionTokens_EstimatedOnlyProducer(t *testing.T) {
+	t.Setenv("INFERENCE_ATTRIBUTION_ENABLED", "true")
+	t.Setenv("INFERENCE_ATTRIBUTION_CONFIG_PATH", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_INPUT_TOKENS_SERIES", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_OUTPUT_TOKENS_SERIES", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_INPUT_TOKENS_ESTIMATED_SERIES", "est_in_total")
+	t.Setenv("INFERENCE_ATTRIBUTION_OUTPUT_TOKENS_ESTIMATED_SERIES", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_TENANT_LABEL", "team_alias")
+	t.Setenv("INFERENCE_ATTRIBUTION_WORKLOAD_LABEL", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_LABEL", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_MODEL_LABEL", "model")
+	t.Setenv("INFERENCE_ATTRIBUTION_NAMESPACE_LABEL", "deployment_namespace")
+
+	client := &seriesPromClient{
+		end:   `[{"metric":{"team_alias":"acme","model":"gemma"},"value":[1,"40"]}]`,
+		start: `[]`,
+	}
+	cfg := &OpenCostPrometheusConfig{ClusterLabel: "cluster_id"}
+	querier := newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg))
+
+	res, err := querier.QueryInferenceDimensionTokens(time.Now().Add(-60*time.Second), time.Now()).Await()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var found bool
+	for _, r := range res {
+		for _, v := range r.Values {
+			found = true
+			if v.PromptTokens != 40 || v.EstimatedPromptTokens != 40 {
+				t.Errorf("estimated-only producer must be attributed (totals and subtotals), got %+v", v)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("estimated-only producer was dropped: no dimension result returned")
+	}
+}

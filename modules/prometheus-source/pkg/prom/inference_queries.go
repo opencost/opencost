@@ -244,7 +244,12 @@ func loadProducerMappings() ([]*ProducerMapping, error) {
 
 	inputSeries := env.GetInferenceAttributionInputTokensSeries()
 	outputSeries := env.GetInferenceAttributionOutputTokensSeries()
-	if inputSeries == "" && outputSeries == "" {
+	inputEstSeries := env.GetInferenceAttributionInputTokensEstimatedSeries()
+	outputEstSeries := env.GetInferenceAttributionOutputTokensEstimatedSeries()
+	// A producer configured with only estimated-token series is valid: the
+	// estimated series are queried and counted in the attribution totals, so
+	// all four series must be checked before concluding nothing is configured.
+	if inputSeries == "" && outputSeries == "" && inputEstSeries == "" && outputEstSeries == "" {
 		return nil, nil
 	}
 
@@ -252,8 +257,8 @@ func loadProducerMappings() ([]*ProducerMapping, error) {
 		Name:                        "default",
 		InputTokensSeries:           inputSeries,
 		OutputTokensSeries:          outputSeries,
-		InputTokensEstimatedSeries:  env.GetInferenceAttributionInputTokensEstimatedSeries(),
-		OutputTokensEstimatedSeries: env.GetInferenceAttributionOutputTokensEstimatedSeries(),
+		InputTokensEstimatedSeries:  inputEstSeries,
+		OutputTokensEstimatedSeries: outputEstSeries,
 		TenantLabel:                 env.GetInferenceAttributionTenantLabel(),
 		WorkloadLabel:               env.GetInferenceAttributionWorkloadLabel(),
 		UserLabel:                   env.GetInferenceAttributionUserLabel(),
