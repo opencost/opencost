@@ -455,13 +455,27 @@ func TestQueryService_UserAuthorization(t *testing.T) {
 
 	handler := qs.GetInferenceCostTotalHandler()
 
-	// 1. Unauthorized request with aggregate=user_id -> 400
+	// 1. Request with aggregate=user_id but no admin token -> 403: an
+	// authorization failure the client can distinguish from a malformed
+	// query and potentially fix by re-authenticating.
 	req, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total?window=2024-01-01T00:00:00Z,2024-01-02T00:00:00Z&aggregate=user_id", nil)
 	rr := httptest.NewRecorder()
 	handler(rr, req, nil)
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("expected 400 for unauthorized user_id aggregation, got %d", rr.Code)
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for unauthenticated user_id aggregation, got %d", rr.Code)
 	}
+
+	// 1b. Admin token but the aggregation flag disabled -> 400: the
+	// deployment does not provide what the (well-formed) query asks for.
+	reqNoFlag, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total?window=2024-01-01T00:00:00Z,2024-01-02T00:00:00Z&aggregate=user_id", nil)
+	reqNoFlag.Header.Set("Authorization", "Bearer secret-admin-token")
+	rrNoFlag := httptest.NewRecorder()
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "false")
+	handler(rrNoFlag, reqNoFlag, nil)
+	if rrNoFlag.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for user_id aggregation with the flag disabled, got %d", rrNoFlag.Code)
+	}
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "true")
 
 	// 2. Authorized request with aggregate=user_id -> 200
 	reqAuth, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total?window=2024-01-01T00:00:00Z,2024-01-02T00:00:00Z&aggregate=user_id", nil)

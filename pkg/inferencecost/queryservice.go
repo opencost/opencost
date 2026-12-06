@@ -68,11 +68,9 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 		}
 
 		isAdmin := checkAdminAuthorized(r)
-		if requestReferencesUser(req) {
-			if !isInferenceAttributionUserAggregationEnabled() || !isAdmin {
-				protocol.WriteError(w, protocol.BadRequest("user_id aggregation and filtering requires INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED to be enabled and admin authentication"))
-				return
-			}
+		if gateErr, denied := userDimensionGate(req, isAdmin); denied {
+			protocol.WriteError(w, gateErr)
+			return
 		}
 
 		setRange, err := qs.query(r.Context(), req)
@@ -95,6 +93,25 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 	}
 }
 
+// userDimensionGate reports whether the request may reference the user_id
+// dimension. The two failure modes are deliberately distinct so clients can
+// tell them apart: a disabled INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED
+// flag is 400 (the deployment does not provide what the well-formed query
+// asks for), while missing or wrong admin authentication is 403 (an
+// authorization failure the client may be able to fix by re-authenticating).
+func userDimensionGate(req *QueryRequest, isAdmin bool) (proto.HTTPError, bool) {
+	if !requestReferencesUser(req) {
+		return proto.HTTPError{}, false
+	}
+	if !isInferenceAttributionUserAggregationEnabled() {
+		return protocol.BadRequest("user_id aggregation and filtering requires INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED to be enabled"), true
+	}
+	if !isAdmin {
+		return protocol.Forbidden("user_id aggregation and filtering requires admin authentication"), true
+	}
+	return proto.HTTPError{}, false
+}
+
 // GetInferenceCostTimeseriesHandler returns an httprouter-compatible handler
 // for GET /inferenceCost/timeseries.
 //
@@ -115,11 +132,9 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 		}
 
 		isAdmin := checkAdminAuthorized(r)
-		if requestReferencesUser(req) {
-			if !isInferenceAttributionUserAggregationEnabled() || !isAdmin {
-				protocol.WriteError(w, protocol.BadRequest("user_id aggregation and filtering requires INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED to be enabled and admin authentication"))
-				return
-			}
+		if gateErr, denied := userDimensionGate(req, isAdmin); denied {
+			protocol.WriteError(w, gateErr)
+			return
 		}
 
 		setRange, err := qs.query(r.Context(), req)
