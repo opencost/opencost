@@ -939,6 +939,33 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 	unmatchedByProducer := make(map[string]float64)
 	producersByDeployment := make(map[string]map[string]bool)
 
+	// registerProducer records that a producer attributed tokens against the
+	// (model, namespace) deployment, for the overlapping-producers
+	// double-counting warning below. Namespace-less keys are registered only
+	// after their namespace is resolved, so keys that reach a deployment via
+	// resolution count against that deployment too — without this, a producer
+	// with a broad (or empty) namespace scope could attribute onto a
+	// deployment alongside a scoped producer without triggering the warning.
+	// The deployment is keyed by the matched model cost's canonical name and
+	// namespace, so producers emitting different spellings of the same
+	// deployment ("org/model" vs "model") are counted against it together.
+	registerProducer := func(servingModel, namespace, producer string) {
+		if namespace == "" {
+			return
+		}
+		mc := findMatchingModelCost(servingModel, namespace)
+		if mc == nil {
+			// The key does not join a model entry; there is no deployment to
+			// register it against (the unmatched counters below report it).
+			return
+		}
+		depKey := modelNamespaceKey(mc.Properties.ModelName, mc.Properties.Namespace)
+		if producersByDeployment[depKey] == nil {
+			producersByDeployment[depKey] = make(map[string]bool)
+		}
+		producersByDeployment[depKey][producer] = true
+	}
+
 	type resolvedEntry struct {
 		key         source.InferenceDimensionKey
 		tokens      source.InferenceDimensionTokens
@@ -967,13 +994,10 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 		}
 
 		inScopeCountByProducer[dimKey.Producer]++
-		if dimKey.Namespace != "" {
-			depKey := modelNamespaceKey(dimKey.ServingModel, dimKey.Namespace)
-			if producersByDeployment[depKey] == nil {
-				producersByDeployment[depKey] = make(map[string]bool)
-			}
-			producersByDeployment[depKey][dimKey.Producer] = true
-		}
+		// Keys that already carry a namespace are registered against their
+		// own deployment; namespace-less keys are registered after resolution
+		// below, against the deployment they actually attribute to.
+		registerProducer(dimKey.ServingModel, dimKey.Namespace, dimKey.Producer)
 
 		// Missing identity normalization. Producer-supplied values matching
 		// the reserved sentinels of the synthetic rows ("__unmetered__" for
@@ -1055,6 +1079,7 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 									ServingModel: dimKey.ServingModel,
 									Namespace:    mc.Properties.Namespace,
 								}
+								registerProducer(dimKey.ServingModel, mc.Properties.Namespace, dimKey.Producer)
 								entries = append(entries, resolvedEntry{key: splitKey, tokens: splitTokens, approximate: true})
 							}
 						}
@@ -1064,6 +1089,9 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 			}
 		}
 
+		// The namespace is final here (either labeled from the start or
+		// resolved above), so the key's deployment is now known.
+		registerProducer(dimKey.ServingModel, ns, dimKey.Producer)
 		splitKey := source.InferenceDimensionKey{
 			Producer:     dimKey.Producer,
 			UserID:       userID,

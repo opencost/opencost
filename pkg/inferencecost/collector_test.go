@@ -1,13 +1,18 @@
 package inferencecost
 
 import (
+	"bytes"
 	"context"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
+
+	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
 )
@@ -2099,5 +2104,123 @@ func TestBuildDimensionCosts_ReservedIdentitiesNormalized(t *testing.T) {
 	}
 	if math.Abs(sum-mc.AllocationTotalCost) > 1e-6 {
 		t.Errorf("sum of rows (%f) != model cost (%f)", sum, mc.AllocationTotalCost)
+	}
+}
+
+// TestBuildDimensionCosts_OverlappingProducersDetectedThroughNamespaceLessKeys
+// verifies the double-counting warning fires when a producer with a broad
+// namespace scope attributes onto a deployment via a namespace-less key,
+// alongside a producer scoped to that deployment. The overlap used to be
+// undetectable: namespace-less keys were never registered against the
+// deployment they resolved into, so both producers could attribute to the
+// same engine without a warning.
+func TestBuildDimensionCosts_OverlappingProducersDetectedThroughNamespaceLessKeys(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "overlap.yaml")
+	configYAML := "producers:\n" +
+		"  - name: scoped\n" +
+		"    inputTokensSeries: scoped_in\n" +
+		"    outputTokensSeries: scoped_out\n" +
+		"    scope:\n" +
+		"      namespaces:\n" +
+		"        - ns-a\n" +
+		"  - name: broad\n" +
+		"    inputTokensSeries: broad_in\n" +
+		"    outputTokensSeries: broad_out\n"
+	if err := os.WriteFile(configPath, []byte(configYAML), 0o644); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+
+	cfg := baseConfig()
+	cfg.AttributionEnabled = true
+	cfg.AttributionConfigPath = configPath
+	c := &Collector{config: cfg}
+
+	// The model exists only in ns-a, so the broad producer's namespace-less
+	// key resolves onto the same deployment the scoped producer attributes to.
+	mc := makeTestModelCost("llama-3-70b", "ns-a", 1000000, 1000000, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+
+	dimTokens := &source.InferenceDimensionResult{
+		Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+			// Scoped producer, labeled with its namespace.
+			{Producer: "scoped", TenantID: "tenant-a", ServingModel: "llama-3-70b", Namespace: "ns-a"}: {
+				PromptTokens:     400000,
+				CompletionTokens: 400000,
+			},
+			// Broad producer, namespace-less: resolves onto the only deployment.
+			{Producer: "broad", TenantID: "tenant-b", ServingModel: "llama-3-70b"}: {
+				PromptTokens:     200000,
+				CompletionTokens: 200000,
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	captured := zerolog.New(&buf)
+	log.SetLogger(&captured)
+	defer func() {
+		restore := zerolog.New(os.Stderr)
+		log.SetLogger(&restore)
+	}()
+
+	results, _ := c.BuildDimensionCosts([]*InferenceCost{mc}, dimTokens)
+	if len(results) == 0 {
+		t.Fatal("expected results")
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "overlapping producers") {
+		t.Errorf("expected overlapping-producers warning for the ns-a deployment, got log: %s", out)
+	}
+	if !strings.Contains(out, "scoped") || !strings.Contains(out, "broad") {
+		t.Errorf("warning should name both producers, got log: %s", out)
+	}
+}
+
+// TestBuildDimensionCosts_OverlappingProducersCanonicalModelNames verifies
+// the overlap index keys deployments by the matched model's canonical name:
+// two producers emitting different spellings of the same deployment
+// ("org/model" vs "model") must still trigger the double-counting warning.
+func TestBuildDimensionCosts_OverlappingProducersCanonicalModelNames(t *testing.T) {
+	cfg := baseConfig()
+	cfg.AttributionEnabled = true
+	c := &Collector{config: cfg}
+
+	mc := makeTestModelCost("llama-3-70b", "ns-a", 1000000, 1000000, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+
+	dimTokens := &source.InferenceDimensionResult{
+		Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+			// Fully-qualified spelling of the same deployment.
+			{Producer: "long", TenantID: "tenant-a", ServingModel: "org/llama-3-70b", Namespace: "ns-a"}: {
+				PromptTokens:     400000,
+				CompletionTokens: 400000,
+			},
+			// Short spelling.
+			{Producer: "short", TenantID: "tenant-b", ServingModel: "llama-3-70b", Namespace: "ns-a"}: {
+				PromptTokens:     200000,
+				CompletionTokens: 200000,
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	captured := zerolog.New(&buf)
+	log.SetLogger(&captured)
+	defer func() {
+		restore := zerolog.New(os.Stderr)
+		log.SetLogger(&restore)
+	}()
+
+	results, _ := c.BuildDimensionCosts([]*InferenceCost{mc}, dimTokens)
+	if len(results) == 0 {
+		t.Fatal("expected results")
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "overlapping producers") {
+		t.Errorf("expected overlapping-producers warning across model-name spellings, got log: %s", out)
+	}
+	if !strings.Contains(out, "long") || !strings.Contains(out, "short") {
+		t.Errorf("warning should name both producers, got log: %s", out)
 	}
 }
