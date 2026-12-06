@@ -358,9 +358,20 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 		return nil, nil, endResults.Error
 	}
 
-	// Narrow lookback at the start: we want the value just before the window
-	// opens, not a stale value from much earlier.
-	startQuery := fmt.Sprintf("last_over_time(%s[2m] @ %d)", metric, startUnix)
+	// Baseline at the window start: the series' last sample before the window
+	// opens lies within one scrape interval of the start, so the lookback is
+	// sized to the window duration — the same assumption the end query makes
+	// (a scrape interval longer than the window leaves the window without
+	// samples anyway, so no delta can be computed for it either way). A stale
+	// sample found by the wider lookback is the correct baseline for a
+	// monotonic counter: a series with no in-window samples is excluded by
+	// the end query, and a reset between the baseline and the window is
+	// handled by counterIncrease.
+	startLookbackSeconds := windowSeconds
+	if startLookbackSeconds < minBoundaryLookbackSeconds {
+		startLookbackSeconds = minBoundaryLookbackSeconds
+	}
+	startQuery := fmt.Sprintf("last_over_time(%s[%ds] @ %d)", metric, startLookbackSeconds, startUnix)
 	rawStart, _, err := ctx.query(startQuery, effectiveEnd)
 	if err != nil {
 		return nil, nil, fmt.Errorf("start-of-window query for %s: %w", metric, err)
@@ -545,20 +556,36 @@ func cacheConfigMapToQueryResults(configs map[string]*source.InferenceCacheConfi
 	return results
 }
 
+// minBoundaryLookbackSeconds is the floor for the start-of-window baseline
+// lookback in the counter-delta queries. The lookback is otherwise sized to
+// the window duration, so any scrape interval the window itself can observe
+// also finds its baseline; the floor keeps short windows from querying an
+// uselessly narrow range.
+const minBoundaryLookbackSeconds = 120
+
 // queryCounterDelta returns the net increase of a monotonic counter metric
 // over [start, end] per (model_name, namespace).
 //
-// It uses the @ modifier to pin two instant queries to start and end,
-// then subtracts. This avoids the extrapolation inflation produced by
-// increase(metric[Xm]) when a series has fewer samples than the window
-// (e.g. a pod that restarted mid-window, or a sum across many replicas
-// where Prometheus extrapolates each series independently before summing).
+// The delta is computed per series before grouping, mirroring
+// queryDimensionSeriesDeltas: each series gets its own baseline (its last
+// sample before the window opens) and its own reset handling, so a counter
+// reset or replica churn on one series cannot corrupt the others' deltas.
+// A series with no sample near start is treated as new (start value 0),
+// which is the correct behaviour for pods that started mid-window; a series
+// with no sample in the window is excluded entirely.
 //
-// last_over_time(metric[2m] @ t) fetches the most recent sample within 2
-// minutes of t. 2 minutes covers the default 30s scrape interval with margin.
-// Series with no sample near start get a start-value of 0 (treated as new),
-// which is the correct behaviour for pods that started mid-window.
-// Negative deltas (counter resets) are treated as resets and the delta is set to the end value (post-reset activity).
+// Both boundary queries size their last_over_time lookback to the window
+// duration (with a 2-minute floor): the last sample before the window opens
+// lies within one scrape interval of the start, so any scrape interval the
+// window can observe also finds its baseline. A stale sample found by the
+// wider start lookback is the correct baseline for a monotonic counter —
+// resets are handled per series, so the wider lookback cannot misattribute
+// a dead replica's lifetime total the way a grouped sum-then-subtract would.
+//
+// It deliberately does not use increase(metric[Ns]). increase() extrapolates
+// the samples inside the window to the whole window, so a window holding only
+// a couple of scrapes overstates a single step in the counter by up to
+// window/scrape-interval (2x for a 60s window and a 30s scrape).
 func queryCounterDelta(ctx *Context, metric string, start, end time.Time) (map[string]float64, error) {
 	startUnix := start.Unix()
 	// Clamp end to now: last_over_time with a future @ timestamp returns no results.
@@ -568,44 +595,87 @@ func queryCounterDelta(ctx *Context, metric string, start, end time.Time) (map[s
 	}
 	endUnix := effectiveEnd.Unix()
 
-	// The lookback for last_over_time must span the full window duration.
-	// A model that was active earlier in the window but idle at query time
-	// will have its last sample somewhere within the window — a narrow 2m
-	// lookback would miss it entirely. Using the window duration as the
-	// lookback guarantees we find the last sample that existed anywhere in
-	// the window, while the @ pin ensures we don't extrapolate past end.
 	windowDuration := effectiveEnd.Sub(start)
 	windowMinutes := int(windowDuration.Minutes())
 	if windowMinutes < 2 {
 		windowMinutes = 2
 	}
 
-	// Query counter value at the end of the window.
-	endQuery := fmt.Sprintf(`sum by (model_name, namespace) (last_over_time(%s[%dm] @ %d))`, metric, windowMinutes, endUnix)
-	endVals, err := queryInstantMetric(ctx, endQuery, effectiveEnd)
+	// Per-series counter values at the window boundaries. The queries do not
+	// aggregate: the delta must be taken per series, then summed by model and
+	// namespace in code.
+	endQuery := fmt.Sprintf(`last_over_time(%s[%dm] @ %d)`, metric, windowMinutes, endUnix)
+	endSeries, err := querySeriesValues(ctx, endQuery, effectiveEnd)
 	if err != nil {
 		return nil, fmt.Errorf("end-of-window query for %s: %w", metric, err)
 	}
 
-	// Query counter value at the start of the window.
-	// Use a narrow 2m lookback here: we want the value just before the window
-	// opens, not a stale value from much earlier that would undercount the delta.
-	startQuery := fmt.Sprintf(`sum by (model_name, namespace) (last_over_time(%s[2m] @ %d))`, metric, startUnix)
-	startVals, err := queryInstantMetric(ctx, startQuery, effectiveEnd)
+	startQuery := fmt.Sprintf(`last_over_time(%s[%dm] @ %d)`, metric, windowMinutes, startUnix)
+	startSeries, err := querySeriesValues(ctx, startQuery, effectiveEnd)
 	if err != nil {
 		return nil, fmt.Errorf("start-of-window query for %s: %w", metric, err)
 	}
 
-	// Delta = end - start. If negative (counter reset), use endVal as a
-	// lower bound to capture post-reset activity rather than reporting 0.
-	out := make(map[string]float64, len(endVals))
-	for key, endVal := range endVals {
-		delta := endVal - startVals[key]
-		if delta < 0 {
-			// Counter reset detected: use endVal to capture post-reset activity
-			delta = endVal
+	// Delta = end - start per series. If negative (counter reset), use the
+	// end value as a lower bound to capture post-reset activity rather than
+	// reporting 0. Series present only at the end are new: all of their value
+	// is in-window activity.
+	out := make(map[string]float64, len(endSeries))
+	for identity, sv := range endSeries {
+		delta := sv.value
+		if startSV, ok := startSeries[identity]; ok {
+			delta = sv.value - startSV.value
+			if delta < 0 {
+				delta = sv.value
+			}
 		}
-		out[key] = delta
+		out[modelNamespaceKey(sv.model, sv.namespace)] += delta
+	}
+	return out, nil
+}
+
+// seriesValue is one Prometheus series' scalar value at a point in time,
+// with the labels the collector groups by.
+type seriesValue struct {
+	model     string
+	namespace string
+	value     float64
+}
+
+// querySeriesValues runs an instant query expected to return one sample per
+// series (e.g. last_over_time pinned with @) and indexes the results by
+// series identity so callers can correlate the same series across queries.
+// Series without a model_name label are skipped, matching the collector's
+// keying; a missing namespace defaults to "unknown".
+func querySeriesValues(ctx *Context, query string, t time.Time) (map[string]*seriesValue, error) {
+	raw, _, err := ctx.query(query, t)
+	if err != nil {
+		return nil, err
+	}
+
+	results := NewQueryResults(query, raw, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
+	if results.Error != nil {
+		return nil, results.Error
+	}
+
+	out := make(map[string]*seriesValue, len(results.Results))
+	for _, result := range results.Results {
+		modelName, err := result.GetString("model_name")
+		if err != nil || modelName == "" {
+			continue
+		}
+		namespace, err := result.GetString("namespace")
+		if err != nil || namespace == "" {
+			namespace = "unknown"
+		}
+		if len(result.Values) == 0 {
+			continue
+		}
+		out[seriesIdentity(result.Metric)] = &seriesValue{
+			model:     modelName,
+			namespace: namespace,
+			value:     result.Values[0].Value,
+		}
 	}
 	return out, nil
 }
@@ -671,38 +741,6 @@ func queryCacheConfigs(ctx *Context, t time.Time) (map[string]*source.InferenceC
 		}
 	}
 
-	return out, nil
-}
-
-// queryInstantMetric runs a Prometheus instant query evaluated at t and returns a
-// map[model_name:namespace]value.
-func queryInstantMetric(ctx *Context, query string, t time.Time) (map[string]float64, error) {
-	raw, _, err := ctx.query(query, t)
-	if err != nil {
-		return nil, err
-	}
-
-	results := NewQueryResults(query, raw, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
-	if results.Error != nil {
-		return nil, results.Error
-	}
-
-	out := make(map[string]float64, len(results.Results))
-	for _, result := range results.Results {
-		modelName, err := result.GetString("model_name")
-		if err != nil || modelName == "" {
-			continue
-		}
-		namespace, err := result.GetString("namespace")
-		if err != nil || namespace == "" {
-			namespace = "unknown"
-		}
-		if len(result.Values) == 0 {
-			continue
-		}
-		value := result.Values[0].Value
-		out[modelNamespaceKey(modelName, namespace)] = value
-	}
 	return out, nil
 }
 

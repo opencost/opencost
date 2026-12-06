@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -119,10 +120,12 @@ func TestQueryInferenceProcessingTime_MetricSelection(t *testing.T) {
 	}
 }
 
-// TestQueryInferenceProcessingTime_GroupsByModelAndNamespace asserts both
-// processing-time queries aggregate by the labels the collector keys on. Dropping
-// either label would silently collapse or discard per-model series.
-func TestQueryInferenceProcessingTime_GroupsByModelAndNamespace(t *testing.T) {
+// TestQueryInferenceProcessingTime_DeltaPerSeries asserts both processing-time
+// queries take their boundary samples per series: no PromQL aggregation, so a
+// counter reset or replica churn on one series cannot corrupt the others'
+// deltas. The (model_name, namespace) grouping the collector keys on happens
+// in code and is covered by the queryCounterDelta data tests below.
+func TestQueryInferenceProcessingTime_DeltaPerSeries(t *testing.T) {
 	start := time.Now().Add(-time.Hour)
 	end := time.Now()
 
@@ -141,8 +144,11 @@ func TestQueryInferenceProcessingTime_GroupsByModelAndNamespace(t *testing.T) {
 	}
 
 	for i, q := range queries {
-		if !strings.Contains(q, "sum by (model_name, namespace)") {
-			t.Errorf("query %d is not grouped by (model_name, namespace): %s", i, q)
+		if !strings.HasPrefix(q, "last_over_time(") {
+			t.Errorf("query %d is not a per-series last_over_time sample: %s", i, q)
+		}
+		if strings.Contains(q, "sum by") {
+			t.Errorf("query %d aggregates in PromQL; the delta must be taken per series: %s", i, q)
 		}
 	}
 }
@@ -203,7 +209,7 @@ func TestQueryInferenceDimensionTokens_PromQLGeneration(t *testing.T) {
 				continue
 			}
 			switch {
-			case strings.Contains(q, "[2m] @"):
+			case strings.HasPrefix(q, "last_over_time("):
 				starts++
 			default:
 				ends++
@@ -218,7 +224,7 @@ func TestQueryInferenceDimensionTokens_PromQLGeneration(t *testing.T) {
 		if strings.Contains(q, "increase(") || strings.Contains(q, "rate(") {
 			t.Errorf("query must not extrapolate with increase/rate: %s", q)
 		}
-		isStart := strings.HasPrefix(q, "last_over_time(") && strings.Contains(q, "[2m] @")
+		isStart := strings.HasPrefix(q, "last_over_time(")
 		isWindow := !strings.Contains(q, "(") && strings.Contains(q, "s] @")
 		if !isStart && !isWindow {
 			t.Errorf("query is neither an exact start sample nor a raw window selector: %s", q)
@@ -230,8 +236,11 @@ func TestQueryInferenceDimensionTokens_PromQLGeneration(t *testing.T) {
 	}
 }
 
-// seriesPromClient answers queries from fixed samples, keyed by whether the
-// query is the raw window selector or the start-of-window last_over_time one.
+// seriesPromClient answers queries from fixed samples, keyed by query shape:
+// the start-of-window baseline query is a last_over_time(...) call, while the
+// end-of-window query is a bare range selector (metric[Ns] @ t). Routing on
+// shape rather than a literal lookback keeps working now that the lookback is
+// sized to the window.
 type seriesPromClient struct {
 	end   string // JSON "result" array for window queries (instant "value" or matrix "values")
 	start string // JSON "result" array for start-of-window queries
@@ -244,7 +253,7 @@ func (c *seriesPromClient) URL(ep string, args map[string]string) *url.URL {
 func (c *seriesPromClient) Do(_ context.Context, req *http.Request) (*http.Response, []byte, error) {
 	q := req.URL.Query().Get("query")
 	result := c.end
-	if strings.Contains(q, "[2m] @") {
+	if strings.HasPrefix(q, "last_over_time(") {
 		result = c.start
 	}
 	body := []byte(`{"status":"success","data":{"resultType":"vector","result":` + result + `}}`)
@@ -475,5 +484,169 @@ func TestQueryInferenceDimensionTokens_EstimatedCountsInTotals(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no dimension result returned")
+	}
+}
+
+// boundaryPromClient answers per-series last_over_time queries from fixed
+// JSON sample arrays, routing on the query's @ timestamp: queries pinned
+// before cutoff get the start samples, queries pinned at or after it get the
+// end samples. Both engine-path boundary queries are last_over_time calls,
+// so unlike seriesPromClient this fake cannot route on query shape.
+type boundaryPromClient struct {
+	cutoff time.Time
+	end    string
+	start  string
+}
+
+func (c *boundaryPromClient) URL(ep string, args map[string]string) *url.URL {
+	return &url.URL{Scheme: "http", Host: "localhost:9090", Path: ep}
+}
+
+func (c *boundaryPromClient) Do(_ context.Context, req *http.Request) (*http.Response, []byte, error) {
+	q := req.URL.Query().Get("query")
+	result := c.end
+	if i := strings.Index(q, "@ "); i >= 0 {
+		if ts, err := strconv.ParseInt(strings.TrimRight(q[i+2:], ")"), 10, 64); err == nil && ts < c.cutoff.Unix() {
+			result = c.start
+		}
+	}
+	body := []byte(`{"status":"success","data":{"resultType":"vector","result":` + result + `}}`)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, body, nil
+}
+
+// promptTokensWith runs a prompt-token query over a 60s window against a
+// boundaryPromClient and returns the deltas keyed by model:namespace.
+func promptTokensWith(t *testing.T, client *boundaryPromClient) map[string]float64 {
+	t.Helper()
+	cfg := &OpenCostPrometheusConfig{ClusterLabel: "cluster_id"}
+	querier := newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg))
+
+	res, err := querier.QueryInferencePromptTokens(time.Now().Add(-60*time.Second), time.Now()).Await()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out := map[string]float64{}
+	for _, r := range res {
+		for k, v := range r.Values {
+			out[k] += v
+		}
+	}
+	return out
+}
+
+// engineSeries builds a per-pod series sample for the engine counter queries.
+func engineSeries(pod, v string) string {
+	return `{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"` + pod + `"},"value":[1,"` + v + `"]}`
+}
+
+// The baseline lookback must scale with the window so that scrape intervals
+// up to the window duration find their baseline. Regression test: the start
+// query's lookback was hardcoded to 2m, so a 5m scrape interval missed the
+// baseline and attributed the counter's entire lifetime value to the window.
+func TestQueryCounterDelta_BaselineLookbackScalesWithWindow(t *testing.T) {
+	querier, client := newRecordingQuerier()
+
+	start := time.Now().Add(-10 * time.Minute)
+	end := time.Now()
+	if _, err := querier.QueryInferencePromptTokens(start, end).Await(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	queries := client.recorded()
+	if len(queries) != 2 {
+		t.Fatalf("expected 2 boundary queries, got %d: %v", len(queries), queries)
+	}
+	for i, q := range queries {
+		if !strings.Contains(q, "[10m] @") {
+			t.Errorf("boundary query %d lookback want 10m (window-sized), got: %s", i, q)
+		}
+		if strings.Contains(q, "[2m] @") {
+			t.Errorf("boundary query %d still uses the hardcoded 2m lookback: %s", i, q)
+		}
+	}
+}
+
+// Deltas are taken per series and then summed per model/namespace.
+func TestQueryCounterDelta_PerSeriesDeltaThenSummed(t *testing.T) {
+	client := &boundaryPromClient{
+		cutoff: time.Now().Add(-30 * time.Second),
+		end:    `[` + engineSeries("a", "1000") + `,` + engineSeries("b", "500") + `]`,
+		start:  `[` + engineSeries("a", "200") + `,` + engineSeries("b", "500") + `]`,
+	}
+	got := promptTokensWith(t, client)
+	if got["gemma:llm-prod"] != 800 {
+		t.Errorf("expected per-series deltas summed to 800, got %v", got)
+	}
+}
+
+// A replica that died before the window (present only in the start baseline)
+// must not corrupt the surviving replica's delta. The old grouped
+// sum-then-subtract computed 500 - (10000+300) < 0, fell back to the whole
+// end value 500, and overcounted by 300.
+func TestQueryCounterDelta_ReplicaChurnDoesNotCorruptDelta(t *testing.T) {
+	client := &boundaryPromClient{
+		cutoff: time.Now().Add(-30 * time.Second),
+		end:    `[` + engineSeries("b", "500") + `]`, // pod a died before the window
+		start:  `[` + engineSeries("a", "10000") + `,` + engineSeries("b", "300") + `]`,
+	}
+	got := promptTokensWith(t, client)
+	if got["gemma:llm-prod"] != 200 {
+		t.Errorf("expected only the surviving replica's delta 200, got %v", got)
+	}
+}
+
+// A reset on one series must not cancel another series' growth. The old
+// grouped subtraction computed (100+1000) - (900+200) = 0, losing both.
+func TestQueryCounterDelta_CounterResetPerSeries(t *testing.T) {
+	client := &boundaryPromClient{
+		cutoff: time.Now().Add(-30 * time.Second),
+		end:    `[` + engineSeries("a", "100") + `,` + engineSeries("b", "1000") + `]`, // a reset, b grew
+		start:  `[` + engineSeries("a", "900") + `,` + engineSeries("b", "200") + `]`,
+	}
+	got := promptTokensWith(t, client)
+	if got["gemma:llm-prod"] != 900 { // a: 100 post-reset activity, b: +800
+		t.Errorf("expected per-series reset handling to sum to 900, got %v", got)
+	}
+}
+
+// Dimension-path counterpart of the lookback regression: the start baseline
+// query must size its lookback to the window, not the hardcoded 2m.
+func TestQueryInferenceDimensionTokens_StartLookbackScalesWithWindow(t *testing.T) {
+	t.Setenv("INFERENCE_ATTRIBUTION_ENABLED", "true")
+	t.Setenv("INFERENCE_ATTRIBUTION_CONFIG_PATH", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_INPUT_TOKENS_SERIES", "custom_input_tokens_total")
+	t.Setenv("INFERENCE_ATTRIBUTION_OUTPUT_TOKENS_SERIES", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_INPUT_TOKENS_ESTIMATED_SERIES", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_OUTPUT_TOKENS_ESTIMATED_SERIES", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_TENANT_LABEL", "team")
+	t.Setenv("INFERENCE_ATTRIBUTION_MODEL_LABEL", "model_id")
+	t.Setenv("INFERENCE_ATTRIBUTION_NAMESPACE_LABEL", "k8s_namespace")
+
+	querier, client := newRecordingQuerier()
+
+	start := time.Now().Add(-10 * time.Minute)
+	end := time.Now()
+	if _, err := querier.QueryInferenceDimensionTokens(start, end).Await(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	queries := client.recorded()
+	if len(queries) != 2 {
+		t.Fatalf("expected 2 queries (end + start), got %d: %v", len(queries), queries)
+	}
+	var starts int
+	for _, q := range queries {
+		if strings.Contains(q, "[2m] @") {
+			t.Errorf("start lookback is still the hardcoded 2m: %s", q)
+		}
+		if strings.HasPrefix(q, "last_over_time(") {
+			starts++
+			if !strings.Contains(q, "[600s] @") {
+				t.Errorf("start lookback want 600s (window-sized), got: %s", q)
+			}
+		}
+	}
+	if starts != 1 {
+		t.Errorf("expected 1 start query, got %d", starts)
 	}
 }
