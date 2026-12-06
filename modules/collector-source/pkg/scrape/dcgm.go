@@ -26,8 +26,21 @@ func newDCGMTargetScraper(provider target.TargetProvider, enrich UpdateEnricher)
 		event.DCGMScraperName,
 		provider,
 		[]string{
+			// Existing metrics
 			metric.DCGMFIPROFGRENGINEACTIVE,
 			metric.DCGMFIDEVDECUTIL,
+
+			// New efficiency metrics for GPU utilization analysis
+			metric.DCGMFIPROFTENSORUTILRATIO,  // Tensor core utilization (critical for LLM workloads)
+			metric.DCGMFIPROFSMUTILRATIO,      // SM utilization (compute efficiency)
+			metric.DCGMFIPROFSMOCCUPANCYRATIO, // SM occupancy (parallelism efficiency)
+			metric.DCGMFIPROFDRAMILRATIO,      // Memory bandwidth (memory-bound detection)
+			metric.DCGMFIDEVGPUUTILRATIO,      // Overall GPU utilization (most fundamental metric)
+			metric.DCGMFIDEVMEMORYUTILRATIO,   // Memory controller utilization
+			metric.DCGMFIDEVBOARDPOWERWATTS,   // Power draw (true utilization indicator)
+			metric.DCGMFIDEVFBUSED,            // Memory capacity used
+			metric.DCGMFIDEVFBFREE,            // Memory capacity available
+			metric.DCGMFIDEVGPUTEMPCELSIUS,    // GPU temperature (thermal throttling detection)
 		},
 		true,
 		enrich)
