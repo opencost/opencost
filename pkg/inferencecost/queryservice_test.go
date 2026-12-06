@@ -348,28 +348,14 @@ func TestQueryService_ReleaseGates_ModelAndTenantAggregationEquality(t *testing.
 	cfg.OutputTokenCostMultiplier = 2.0
 	cfg.AttributionEnabled = true
 
-	sanitizedLabelKey := "llm_d_ai_model"
 	now := time.Now().UTC()
 	start := now.Add(-time.Hour)
 	end := now
 
-	querier := &mockQuerier{
-		set: func() *opencost.AllocationSet {
-			as := opencost.NewAllocationSet(start, end)
-			a := &opencost.Allocation{
-				Name:    modelName,
-				GPUCost: allocCost,
-				Properties: &opencost.AllocationProperties{
-					Namespace: namespace,
-					Labels: opencost.AllocationLabels{
-						sanitizedLabelKey: modelName,
-					},
-				},
-			}
-			as.Set(a)
-			return as
-		}(),
-	}
+	// The allocation must be window-proportional: the tenant query sub-steps
+	// the window and queries the allocation layer per sub-window, so a querier
+	// returning a fixed cost for any window would break the gate below.
+	querier := &scalingQuerier{hourlyCost: allocCost, model: modelName, namespace: namespace}
 
 	metricsQuerier := source.NewMockMetricsQuerier()
 	metricsQuerier.SetOverride(source.QueryInferencePromptTokens, []*source.InferenceTokensResult{
@@ -496,14 +482,28 @@ type scalingQuerier struct {
 	calls      int
 	model      string
 	namespace  string
+
+	// usageScale, when set, scales the cost returned for the usage query of a
+	// window, simulating utilization: the collector queries each window twice
+	// (idle-shared allocation, then usage), so a repeat of the previous
+	// window is the usage call.
+	usageScale func(start, end time.Time) float64
+
+	lastStart time.Time
+	lastEnd   time.Time
 }
 
 func (s *scalingQuerier) ComputeAllocation(start, end time.Time) (*opencost.AllocationSet, error) {
 	s.calls++
+	cost := s.hourlyCost * end.Sub(start).Hours()
+	if s.usageScale != nil && start.Equal(s.lastStart) && end.Equal(s.lastEnd) {
+		cost *= s.usageScale(start, end)
+	}
+	s.lastStart, s.lastEnd = start, end
 	as := opencost.NewAllocationSet(start, end)
 	as.Set(&opencost.Allocation{
 		Name:    s.model,
-		GPUCost: s.hourlyCost * end.Sub(start).Hours(),
+		GPUCost: cost,
 		Properties: &opencost.AllocationProperties{
 			Namespace: s.namespace,
 			Labels:    opencost.AllocationLabels{"llm_d_ai_model": s.model},
@@ -626,14 +626,19 @@ func subStepWindow() (time.Time, time.Time) {
 	return start, start.Add(time.Hour)
 }
 
-// tenantTotal queries aggregate=tenant_id over the given window and returns
-// the accumulated set.
+// tenantTotal queries aggregate=tenant_id over the given window on the
+// allocation basis and returns the accumulated set.
 func tenantTotal(t *testing.T, qs *QueryService, start, end time.Time) *InferenceCostSet {
+	return tenantTotalBasis(t, qs, start, end, CostBasisAllocation)
+}
+
+// tenantTotalBasis is tenantTotal with an explicit cost basis.
+func tenantTotalBasis(t *testing.T, qs *QueryService, start, end time.Time, basis CostBasis) *InferenceCostSet {
 	t.Helper()
 	req := &QueryRequest{
 		Start:       start,
 		End:         end,
-		CostBasis:   CostBasisAllocation,
+		CostBasis:   basis,
 		AggregateBy: []string{"tenant_id"},
 		Step:        end.Sub(start),
 	}
@@ -717,12 +722,12 @@ func TestQuery_AttributionSubSteps_NoRetroactiveGrowth(t *testing.T) {
 	}
 }
 
-// TestQuery_AttributionSubSteps_AllocationQueriedOncePerStep verifies the
-// performance safeguard: sub-stepping divides the window into more metric
-// queries but must not multiply the expensive allocation-layer queries.
-// One step -> exactly two ComputeAllocation calls (idle + usage), regardless
-// of sub-step count.
-func TestQuery_AttributionSubSteps_AllocationQueriedOncePerStep(t *testing.T) {
+// TestQuery_AttributionSubSteps_AllocationQueriedPerSubWindow verifies the
+// sub-stepping cost contract: each sub-window runs its own allocation-layer
+// query (cost is not uniform in time, so whole-step costs cannot be scaled by
+// duration), which means two ComputeAllocation calls per sub-step — the idle
+// query and the usage query. The sub-step cap bounds the total.
+func TestQuery_AttributionSubSteps_AllocationQueriedPerSubWindow(t *testing.T) {
 	qs, allocQ, metricsQ := newSubStepTestService(t, 10*time.Minute)
 	start, end := subStepWindow()
 
@@ -731,13 +736,13 @@ func TestQuery_AttributionSubSteps_AllocationQueriedOncePerStep(t *testing.T) {
 		t.Fatal("expected non-empty result set")
 	}
 
-	// 1 hour at a 10-minute max sub-step = 6 sub-steps of metric queries...
+	// 1 hour at a 10-minute max sub-step = 6 sub-steps...
 	if metricsQ.promptCalls != 6 {
 		t.Errorf("prompt-token queries want 6 (one per sub-step), got %d", metricsQ.promptCalls)
 	}
-	// ...but only 2 allocation-layer queries for the single step.
-	if allocQ.calls != 2 {
-		t.Errorf("ComputeAllocation calls want 2 (once per step), got %d", allocQ.calls)
+	// ...each with its own idle and usage allocation query: 6 x 2 = 12.
+	if allocQ.calls != 12 {
+		t.Errorf("ComputeAllocation calls want 12 (2 per sub-step), got %d", allocQ.calls)
 	}
 }
 
@@ -809,5 +814,61 @@ func TestAttributionSubStep_DefaultWhenUnset(t *testing.T) {
 	qs := &QueryService{collector: &Collector{config: baseConfig()}}
 	if got := qs.attributionSubStep(time.Hour); got != defaultMaxAttributionStep {
 		t.Errorf("sub-step want default %s, got %s", defaultMaxAttributionStep, got)
+	}
+}
+
+// TestQuery_AttributionSubSteps_UsageBasisReconciles is the regression test
+// for the whole-window cost scaling bug: with traffic in only half of the
+// window, the usage cost is not uniform in time (it concentrates where the
+// engine was busy), so scaling the step's whole-window usage by duration and
+// then letting the calculator clear the idle sub-window's share made tenant
+// usage totals stop reconciling with the model-level total. With per
+// sub-window allocation queries, the busy sub-window carries the whole usage
+// cost and the idle sub-window carries none, matching the model-level figure.
+func TestQuery_AttributionSubSteps_UsageBasisReconciles(t *testing.T) {
+	qs, allocQ, _ := newSubStepTestService(t, 30*time.Minute)
+	start, end := subStepWindow()
+	busyEnd := start.Add(30 * time.Minute)
+
+	// Simulate utilization: the usage query for a window returns the cost
+	// scaled by the window's overlap with the traffic period; the engine is
+	// idle otherwise.
+	allocQ.usageScale = func(s, e time.Time) float64 {
+		overlapStart, overlapEnd := maxTime(s, start), minTime(e, busyEnd)
+		if !overlapEnd.After(overlapStart) {
+			return 0
+		}
+		return overlapEnd.Sub(overlapStart).Seconds() / e.Sub(s).Seconds()
+	}
+
+	// Model-level usage: $60/hour with 50% utilization (traffic half) = $30.
+	modelReq := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisUsage,
+		AggregateBy: []string{"model_name"},
+		Step:        time.Hour,
+	}
+	modelRange, err := qs.query(context.Background(), modelReq)
+	if err != nil {
+		t.Fatalf("model query error: %v", err)
+	}
+	var modelUsage float64
+	for _, resp := range accumulate(modelRange.InferenceCostSets).InferenceCosts {
+		modelUsage += resp.TotalCost
+	}
+	if math.Abs(modelUsage-30.0) > 1e-6 {
+		t.Fatalf("model-level usage want $30, got $%f", modelUsage)
+	}
+
+	// Tenant-level usage must reconcile: the busy sub-window carries the
+	// whole $30 of usage, the idle sub-window none.
+	set := tenantTotalBasis(t, qs, start, end, CostBasisUsage)
+	var tenantUsage float64
+	for _, resp := range set.InferenceCosts {
+		tenantUsage += resp.TotalCost
+	}
+	if math.Abs(tenantUsage-modelUsage) > 1e-6 {
+		t.Errorf("usage basis: sum over tenant_id ($%f) != model total ($%f)", tenantUsage, modelUsage)
 	}
 }

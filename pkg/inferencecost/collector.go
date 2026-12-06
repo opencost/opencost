@@ -49,48 +49,6 @@ func (c *Collector) CollectMetrics(ctx context.Context, start, end time.Time) ([
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to query allocation costs: %w", err)
 	}
-	return c.CollectMetricsWithAllocation(ctx, start, end, allocationCosts)
-}
-
-// QueryAllocationCosts returns per-model infrastructure costs for the window
-// (both the bill-reconciling allocation figure and the utilisation-scaled
-// usage figure). Exported so callers that evaluate many sub-windows of one
-// step can query the allocation layer once and time-distribute the result
-// via ScaleAllocationResults, instead of paying two ComputeAllocation calls
-// per sub-window.
-func (c *Collector) QueryAllocationCosts(ctx context.Context, start, end time.Time) (map[string]*allocationResult, error) {
-	return c.queryAllocationCosts(ctx, start, end)
-}
-
-// ScaleAllocationResults returns a copy of allocCosts with both cost figures
-// scaled by fraction. Engine cost accrues close to uniformly per minute while
-// the pod exists, so distributing a window's cost across its sub-windows by
-// time is accurate to first order and avoids recomputing the allocation layer
-// per sub-window. Metadata (namespace, pod, controller, ...) is carried over
-// unchanged.
-func (c *Collector) ScaleAllocationResults(allocCosts map[string]*allocationResult, fraction float64) map[string]*allocationResult {
-	return scaleAllocationResults(allocCosts, fraction)
-}
-
-func scaleAllocationResults(allocCosts map[string]*allocationResult, fraction float64) map[string]*allocationResult {
-	out := make(map[string]*allocationResult, len(allocCosts))
-	for key, ar := range allocCosts {
-		if ar == nil {
-			continue
-		}
-		copied := *ar
-		copied.allocationTotalCost = ar.allocationTotalCost * fraction
-		copied.usageTotalCost = ar.usageTotalCost * fraction
-		out[key] = &copied
-	}
-	return out
-}
-
-// CollectMetricsWithAllocation is CollectMetrics with the (expensive)
-// infrastructure-cost query supplied by the caller. Everything else — token,
-// timing, cache and attribution-dimension metrics — is queried for
-// [start, end] exactly as in CollectMetrics.
-func (c *Collector) CollectMetricsWithAllocation(ctx context.Context, start, end time.Time, allocationCosts map[string]*allocationResult) ([]*InferenceCost, *source.InferenceDimensionResult, error) {
 	log.Infof("InferenceCost: collected allocation costs for %d model/namespace combinations", len(allocationCosts))
 
 	// --- Token metrics from data source ---

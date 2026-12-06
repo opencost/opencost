@@ -222,19 +222,18 @@ func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration 
 // window retroactively grows earlier results. Sub-stepping bounds that
 // blending and makes the step's result the sum of its sub-windows.
 //
-// The expensive allocation-layer query runs once per step and its result is
-// time-distributed across sub-steps (engine cost accrues close to uniformly
-// per minute while the pod exists), so sub-stepping does not multiply
-// ComputeAllocation calls.
+// Each sub-window is computed with its own allocation-layer query rather
+// than by scaling the step's whole-window costs by duration. Cost is not
+// uniform in time: usage cost concentrates where traffic ran (the calculator
+// zeroes usage in token-less sub-windows, so a scaled idle share would be
+// cleared there and tenant totals would stop reconciling with the model-level
+// total), and pods that start or stop mid-step should not accrue cost in
+// sub-windows where they did not exist. The price is two ComputeAllocation
+// calls per sub-window, bounded by maxAttributionSubSteps per step.
 func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
 	stepDur := win.End().Sub(*win.Start())
 	if !qs.shouldSubStep(req) || stepDur <= qs.attributionSubStep(stepDur) {
 		return qs.computeStep(ctx, req, win)
-	}
-
-	allocCosts, err := qs.collector.QueryAllocationCosts(ctx, *win.Start(), *win.End())
-	if err != nil {
-		return nil, fmt.Errorf("querying allocation costs: %w", err)
 	}
 
 	sub := qs.attributionSubStep(stepDur)
@@ -246,10 +245,7 @@ func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest
 			subEnd = *win.End()
 		}
 
-		fraction := subEnd.Sub(subStart).Seconds() / stepDur.Seconds()
-		scaled := qs.collector.ScaleAllocationResults(allocCosts, fraction)
-
-		subSet, err := qs.computeStepWithAllocation(ctx, req, opencost.NewClosedWindow(subStart, subEnd), scaled)
+		subSet, err := qs.computeStep(ctx, req, opencost.NewClosedWindow(subStart, subEnd))
 		if err != nil {
 			return nil, fmt.Errorf("computing sub-window [%s, %s]: %w", subStart.Format(time.RFC3339), subEnd.Format(time.RFC3339), err)
 		}
@@ -280,16 +276,6 @@ func mergeSets(dst, src *InferenceCostSet) {
 func (qs *QueryService) computeStep(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
 	// Collect raw metrics for this window.
 	modelCosts, dimTokens, err := qs.collector.CollectMetrics(ctx, *win.Start(), *win.End())
-	if err != nil {
-		return nil, fmt.Errorf("collecting metrics: %w", err)
-	}
-	return qs.buildStepSet(ctx, req, win, modelCosts, dimTokens)
-}
-
-// computeStepWithAllocation is computeStep with the infrastructure-cost
-// query supplied by the caller (already scaled to the window).
-func (qs *QueryService) computeStepWithAllocation(ctx context.Context, req *QueryRequest, win opencost.Window, allocCosts map[string]*allocationResult) (*InferenceCostSet, error) {
-	modelCosts, dimTokens, err := qs.collector.CollectMetricsWithAllocation(ctx, *win.Start(), *win.End(), allocCosts)
 	if err != nil {
 		return nil, fmt.Errorf("collecting metrics: %w", err)
 	}
