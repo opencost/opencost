@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/opencost/opencost/core/pkg/source"
 )
@@ -24,6 +25,25 @@ func TestEnv_Defaults(t *testing.T) {
 	}
 	if cfg.AttributionIdentitySentinel != "unattributed" {
 		t.Errorf("expected identity sentinel default to be 'unattributed', got %q", cfg.AttributionIdentitySentinel)
+	}
+	if cfg.MaxAttributionStep != 5*time.Minute {
+		t.Errorf("expected max attribution step default to be 5m, got %s", cfg.MaxAttributionStep)
+	}
+	if cfg.AttributionIdleWorkloadID != "" {
+		t.Errorf("expected idle workload ID default to be empty, got %q", cfg.AttributionIdleWorkloadID)
+	}
+}
+
+func TestEnv_AttributionStepAndIdleOwner_FromEnv(t *testing.T) {
+	t.Setenv("INFERENCE_COST_MAX_STEP", "90s")
+	t.Setenv("INFERENCE_ATTRIBUTION_IDLE_WORKLOAD_ID", "keepalive")
+
+	cfg := DefaultConfig()
+	if cfg.MaxAttributionStep != 90*time.Second {
+		t.Errorf("expected max attribution step 90s, got %s", cfg.MaxAttributionStep)
+	}
+	if cfg.AttributionIdleWorkloadID != "keepalive" {
+		t.Errorf("expected idle workload ID 'keepalive', got %q", cfg.AttributionIdleWorkloadID)
 	}
 }
 

@@ -207,6 +207,22 @@ type Config struct {
 	AttributionOverattributionTolerance float64
 	AttributionReferenceEngine          string
 	AttributionUserAggregationEnabled   bool
+
+	// MaxAttributionStep bounds the sub-step duration used for dimension
+	// attribution over long windows. Token-proportional attribution is only
+	// fair while the per-token rate is roughly constant, so windows that
+	// request attribution dimensions are divided into sub-steps of at most
+	// this length; cost incurred in sub-steps with no attributed traffic
+	// cannot be smeared onto token senders active elsewhere in the window.
+	// Configurable via INFERENCE_COST_MAX_STEP. Default 5 minutes.
+	MaxAttributionStep time.Duration
+
+	// AttributionIdleWorkloadID optionally names the workload that owns idle
+	// (non-token-driven) engine cost — e.g. a keep-alive workload holding
+	// engine capacity between bursts. When empty, idle cost is reported under
+	// the "__idle__" sentinel tenant. Configurable via
+	// INFERENCE_ATTRIBUTION_IDLE_WORKLOAD_ID.
+	AttributionIdleWorkloadID string
 }
 
 const (
@@ -249,5 +265,7 @@ func DefaultConfig() *Config {
 		AttributionOverattributionTolerance: getAttributionOverattributionTolerance(),
 		AttributionReferenceEngine:          getAttributionReferenceEngine(),
 		AttributionUserAggregationEnabled:   isInferenceAttributionUserAggregationEnabled(),
+		MaxAttributionStep:                  getInferenceCostMaxStep(),
+		AttributionIdleWorkloadID:           getAttributionIdleWorkloadID(),
 	}
 }

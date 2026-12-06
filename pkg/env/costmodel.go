@@ -128,6 +128,8 @@ const (
 	InferenceAttributionOverattributionToleranceEnv   = "INFERENCE_ATTRIBUTION_OVERATTRIBUTION_TOLERANCE"
 	InferenceAttributionReferenceEngineEnvVar         = "INFERENCE_ATTRIBUTION_REFERENCE_ENGINE"
 	InferenceAttributionUserAggregationEnabledEnvVar  = "INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED"
+	InferenceCostMaxStepEnvVar                        = "INFERENCE_COST_MAX_STEP"
+	InferenceAttributionIdleWorkloadIDEnvVar          = "INFERENCE_ATTRIBUTION_IDLE_WORKLOAD_ID"
 )
 
 func GetGCPAuthSecretFilePath() string {
@@ -476,6 +478,22 @@ func GetInferenceCollectionInterval() time.Duration {
 // IsInferenceAttributionEnabled returns whether inference attribution is enabled.
 func IsInferenceAttributionEnabled() bool {
 	return env.GetBool(InferenceAttributionEnabledEnvVar, false)
+}
+
+// GetInferenceCostMaxStep returns the maximum sub-step duration used when
+// attributing inference costs over long windows. Dimension attribution is only
+// fair while the per-token rate is roughly constant, so windows are divided
+// into sub-steps of at most this length. Default is 5 minutes.
+func GetInferenceCostMaxStep() time.Duration {
+	return env.GetDuration(InferenceCostMaxStepEnvVar, 5*time.Minute)
+}
+
+// GetInferenceAttributionIdleWorkloadID returns the workload identity that
+// owns idle (non-token-driven) engine cost, e.g. a keep-alive workload that
+// holds engine capacity between bursts of traffic. Empty means idle cost is
+// reported under the "__idle__" sentinel tenant.
+func GetInferenceAttributionIdleWorkloadID() string {
+	return env.Get(InferenceAttributionIdleWorkloadIDEnvVar, "")
 }
 
 // GetInferenceAttributionConfigPath returns the config file path for multi-producer attribution.

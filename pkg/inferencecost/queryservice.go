@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/julienschmidt/httprouter"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	proto "github.com/opencost/opencost/core/pkg/protocol"
+	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
 	"github.com/opencost/opencost/pkg/env"
 )
@@ -135,10 +137,12 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 }
 
 // query drives the on-demand compute loop for a QueryRequest:
-//  1. Split [Start, End] into Step-sized sub-windows.
-//  2. For each sub-window: collect metrics from Prometheus + allocation layer,
+//  1. Split [Start, End] into Step-sized windows.
+//  2. For each window: collect metrics from Prometheus + allocation layer,
 //     calculate costs, project to the requested cost basis, apply filter, aggregate.
-//  3. Return all sub-window sets in an InferenceCostSetRange.
+//     When the request uses attribution dimensions, each window is further
+//     divided into bounded sub-steps (see computeStepWindow).
+//  3. Return the per-window sets in an InferenceCostSetRange.
 //
 // The caller decides whether to accumulate the range into a single total (/total)
 // or return the per-step sets (/timeseries).
@@ -154,7 +158,7 @@ func (qs *QueryService) query(ctx context.Context, req *QueryRequest) (*Inferenc
 		}
 
 		stepWindow := opencost.NewClosedWindow(stepStart, stepEnd)
-		set, err := qs.computeStep(ctx, req, stepWindow)
+		set, err := qs.computeStepWindow(ctx, req, stepWindow)
 		if err != nil {
 			return nil, fmt.Errorf("computing window [%s, %s]: %w", stepStart.Format(time.RFC3339), stepEnd.Format(time.RFC3339), err)
 		}
@@ -169,14 +173,132 @@ func (qs *QueryService) query(ctx context.Context, req *QueryRequest) (*Inferenc
 	}, nil
 }
 
-// computeStep computes inference costs for a single sub-window, projects to
+// defaultMaxAttributionStep is the sub-step bound used when
+// Config.MaxAttributionStep is unset or non-positive.
+const defaultMaxAttributionStep = 5 * time.Minute
+
+// maxAttributionSubSteps bounds the number of sub-steps a single step is
+// divided into, so very long windows enlarge the sub-step instead of issuing
+// an unbounded number of metric queries. 2016 = one week of 5-minute steps.
+const maxAttributionSubSteps = 2016
+
+// shouldSubStep reports whether the request needs sub-stepping. Only
+// attribution queries are affected: model-level results are exact at any
+// window size, so non-attribution queries keep the single-pass path (and its
+// performance profile).
+func (qs *QueryService) shouldSubStep(req *QueryRequest) bool {
+	return qs.collector != nil && qs.collector.config != nil &&
+		qs.collector.config.AttributionEnabled && namesAttributionDimension(req)
+}
+
+// attributionSubStep returns the sub-step duration for a step of the given
+// length: the configured maximum (default 5m), enlarged when the step would
+// otherwise exceed maxAttributionSubSteps sub-steps. A step shorter than the
+// maximum returns its own duration (computed in a single pass).
+func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration {
+	sub := defaultMaxAttributionStep
+	if qs.collector != nil && qs.collector.config != nil && qs.collector.config.MaxAttributionStep > 0 {
+		sub = qs.collector.config.MaxAttributionStep
+	}
+	if stepDur > sub {
+		if n := math.Ceil(stepDur.Seconds() / sub.Seconds()); n > maxAttributionSubSteps {
+			sub = stepDur / time.Duration(maxAttributionSubSteps)
+		}
+	} else {
+		return stepDur
+	}
+	return sub
+}
+
+// computeStepWindow computes one Step-sized window of the request.
+//
+// For non-attribution requests it computes the window in a single pass.
+//
+// For attribution requests it divides the window into sub-steps of at most
+// the configured maximum. Attribution is token-proportional, which is only
+// fair while the per-token rate is roughly constant: without sub-stepping, a
+// window mixing activity with idle (or one tenant's burst with another's)
+// spreads cost that one party did not cause onto them, and extending the
+// window retroactively grows earlier results. Sub-stepping bounds that
+// blending and makes the step's result the sum of its sub-windows.
+//
+// The expensive allocation-layer query runs once per step and its result is
+// time-distributed across sub-steps (engine cost accrues close to uniformly
+// per minute while the pod exists), so sub-stepping does not multiply
+// ComputeAllocation calls.
+func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
+	stepDur := win.End().Sub(*win.Start())
+	if !qs.shouldSubStep(req) || stepDur <= qs.attributionSubStep(stepDur) {
+		return qs.computeStep(ctx, req, win)
+	}
+
+	allocCosts, err := qs.collector.QueryAllocationCosts(ctx, *win.Start(), *win.End())
+	if err != nil {
+		return nil, fmt.Errorf("querying allocation costs: %w", err)
+	}
+
+	sub := qs.attributionSubStep(stepDur)
+	merged := newInferenceCostSet(win)
+	subStart := *win.Start()
+	for subStart.Before(*win.End()) {
+		subEnd := subStart.Add(sub)
+		if subEnd.After(*win.End()) {
+			subEnd = *win.End()
+		}
+
+		fraction := subEnd.Sub(subStart).Seconds() / stepDur.Seconds()
+		scaled := qs.collector.ScaleAllocationResults(allocCosts, fraction)
+
+		subSet, err := qs.computeStepWithAllocation(ctx, req, opencost.NewClosedWindow(subStart, subEnd), scaled)
+		if err != nil {
+			return nil, fmt.Errorf("computing sub-window [%s, %s]: %w", subStart.Format(time.RFC3339), subEnd.Format(time.RFC3339), err)
+		}
+		mergeSets(merged, subSet)
+		subStart = subEnd
+	}
+
+	return merged, nil
+}
+
+// mergeSets merges src's entries into dst. Both sets must be keyed
+// consistently — i.e. produced by buildStepSet for the same request, so the
+// same aggregation dimensions. dst keeps its own (step-sized) window.
+func mergeSets(dst, src *InferenceCostSet) {
+	for key, resp := range src.InferenceCosts {
+		if existing, ok := dst.InferenceCosts[key]; ok {
+			addResponse(existing, resp)
+		} else {
+			clone := *resp
+			clone.Window = dst.Window
+			dst.InferenceCosts[key] = &clone
+		}
+	}
+}
+
+// computeStep computes inference costs for a single window, projects to
 // the requested cost basis, applies filters, and aggregates.
 func (qs *QueryService) computeStep(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
-	// Collect raw metrics for this sub-window.
+	// Collect raw metrics for this window.
 	modelCosts, dimTokens, err := qs.collector.CollectMetrics(ctx, *win.Start(), *win.End())
 	if err != nil {
 		return nil, fmt.Errorf("collecting metrics: %w", err)
 	}
+	return qs.buildStepSet(ctx, req, win, modelCosts, dimTokens)
+}
+
+// computeStepWithAllocation is computeStep with the infrastructure-cost
+// query supplied by the caller (already scaled to the window).
+func (qs *QueryService) computeStepWithAllocation(ctx context.Context, req *QueryRequest, win opencost.Window, allocCosts map[string]*allocationResult) (*InferenceCostSet, error) {
+	modelCosts, dimTokens, err := qs.collector.CollectMetricsWithAllocation(ctx, *win.Start(), *win.End(), allocCosts)
+	if err != nil {
+		return nil, fmt.Errorf("collecting metrics: %w", err)
+	}
+	return qs.buildStepSet(ctx, req, win, modelCosts, dimTokens)
+}
+
+// buildStepSet runs the calculator and dimension attribution over collected
+// metrics and assembles the aggregated InferenceCostSet for one window.
+func (qs *QueryService) buildStepSet(ctx context.Context, req *QueryRequest, win opencost.Window, modelCosts []*InferenceCost, dimTokens *source.InferenceDimensionResult) (*InferenceCostSet, error) {
 
 	// Compute derived costs (per-million rates, input/output split).
 	qs.calculator.CalculateCosts(modelCosts)
