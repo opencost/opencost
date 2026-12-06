@@ -934,27 +934,31 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 	// The deployment is keyed by the matched model cost's canonical name and
 	// namespace, so producers emitting different spellings of the same
 	// deployment ("org/model" vs "model") are counted against it together.
-	registerProducer := func(servingModel, namespace, producer string) {
-		if namespace == "" {
-			return
-		}
-		mc := findMatchingModelCost(servingModel, namespace)
-		if mc == nil {
+	// The match is supplied by the caller (resolved once per entry), not
+	// re-resolved here.
+	registerProducer := func(match *InferenceCost, producer string) {
+		if match == nil {
 			// The key does not join a model entry; there is no deployment to
 			// register it against (the unmatched counters below report it).
 			return
 		}
-		depKey := modelNamespaceKey(mc.Properties.ModelName, mc.Properties.Namespace)
+		depKey := modelNamespaceKey(match.Properties.ModelName, match.Properties.Namespace)
 		if producersByDeployment[depKey] == nil {
 			producersByDeployment[depKey] = make(map[string]bool)
 		}
 		producersByDeployment[depKey][producer] = true
 	}
 
+	// resolvedEntry is one attribution key with its tokens and its resolved
+	// model-cost match. The match is resolved exactly once, when the entry is
+	// built, and reused by the counting, merging and cost loops below — the
+	// fallback in findMatchingModelCost is a linear scan over all model
+	// costs, so re-resolving per loop was quadratic in attribution keys.
 	type resolvedEntry struct {
 		key         source.InferenceDimensionKey
 		tokens      source.InferenceDimensionTokens
 		approximate bool
+		match       *InferenceCost
 	}
 	var entries []resolvedEntry
 
@@ -979,10 +983,6 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 		}
 
 		inScopeCountByProducer[dimKey.Producer]++
-		// Keys that already carry a namespace are registered against their
-		// own deployment; namespace-less keys are registered after resolution
-		// below, against the deployment they actually attribute to.
-		registerProducer(dimKey.ServingModel, dimKey.Namespace, dimKey.Producer)
 
 		// Missing identity normalization. Producer-supplied values matching
 		// the reserved sentinels of the synthetic rows ("__unmetered__" for
@@ -1064,8 +1064,8 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 									ServingModel: dimKey.ServingModel,
 									Namespace:    mc.Properties.Namespace,
 								}
-								registerProducer(dimKey.ServingModel, mc.Properties.Namespace, dimKey.Producer)
-								entries = append(entries, resolvedEntry{key: splitKey, tokens: splitTokens, approximate: true})
+								registerProducer(mc, dimKey.Producer)
+								entries = append(entries, resolvedEntry{key: splitKey, tokens: splitTokens, approximate: true, match: mc})
 							}
 						}
 						continue
@@ -1075,8 +1075,11 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 		}
 
 		// The namespace is final here (either labeled from the start or
-		// resolved above), so the key's deployment is now known.
-		registerProducer(dimKey.ServingModel, ns, dimKey.Producer)
+		// resolved above), so the key's deployment is now known. Resolve the
+		// model-cost match once and reuse it for the overlap registration and
+		// for the counting, merging and cost loops below.
+		match := findMatchingModelCost(dimKey.ServingModel, ns)
+		registerProducer(match, dimKey.Producer)
 		splitKey := source.InferenceDimensionKey{
 			Producer:     dimKey.Producer,
 			UserID:       userID,
@@ -1085,12 +1088,11 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 			ServingModel: dimKey.ServingModel,
 			Namespace:    ns,
 		}
-		entries = append(entries, resolvedEntry{key: splitKey, tokens: *tokens, approximate: false})
+		entries = append(entries, resolvedEntry{key: splitKey, tokens: *tokens, approximate: false, match: match})
 	}
 
 	for _, entry := range entries {
-		matched := findMatchingModelCost(entry.key.ServingModel, entry.key.Namespace)
-		if matched == nil {
+		if entry.match == nil {
 			unmatchedByProducer[entry.key.Producer]++
 			log.Warnf("InferenceCost: unmatched attribution key (producer=%s, model=%s, ns=%s)", entry.key.Producer, entry.key.ServingModel, entry.key.Namespace)
 		} else {
@@ -1128,24 +1130,26 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 		EstimatedPromptTokens     float64
 		EstimatedCompletionTokens float64
 		Approximate               bool
+		// mc is the model-cost match resolved for this identity (shared by
+		// every entry that merged into it), reused by the cost loop below.
+		mc *InferenceCost
 	}
 
 	merged := make(map[identityKey]*identityAcc)
 	for _, entry := range entries {
-		matched := findMatchingModelCost(entry.key.ServingModel, entry.key.Namespace)
-		if matched == nil {
+		if entry.match == nil {
 			continue
 		}
 		idk := identityKey{
 			UserID:       entry.key.UserID,
 			TenantID:     entry.key.TenantID,
 			WorkloadID:   entry.key.WorkloadID,
-			ServingModel: matched.Properties.ModelName,
-			Namespace:    matched.Properties.Namespace,
+			ServingModel: entry.match.Properties.ModelName,
+			Namespace:    entry.match.Properties.Namespace,
 		}
 		acc, ok := merged[idk]
 		if !ok {
-			acc = &identityAcc{}
+			acc = &identityAcc{mc: entry.match}
 			merged[idk] = acc
 		}
 		acc.PromptTokens += entry.tokens.PromptTokens
@@ -1159,7 +1163,7 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 
 	dimCostsByModelNs := make(map[string][]*InferenceCost)
 	for idk, acc := range merged {
-		mc := findMatchingModelCost(idk.ServingModel, idk.Namespace)
+		mc := acc.mc
 		if mc == nil {
 			continue
 		}
