@@ -44,6 +44,21 @@ func NewCollector(config *Config, querier AllocationQuerier, metricsQuerier sour
 // CollectMetrics queries all data sources and returns one InferenceCost per
 // model/namespace combination and the dimension tokens result.
 func (c *Collector) CollectMetrics(ctx context.Context, start, end time.Time) ([]*InferenceCost, *source.InferenceDimensionResult, error) {
+	return c.collectMetrics(ctx, start, end, true)
+}
+
+// CollectModelMetrics is CollectMetrics without the attribution-dimension
+// query. Requests that aggregate only model-level dimensions discard the
+// dimension tokens, and that query downloads raw samples for every producer
+// identity over the whole window — unbounded by the attribution sub-step
+// limit — so model-only requests must not issue it. The periodic runner,
+// which exports dimension metrics, keeps using CollectMetrics.
+func (c *Collector) CollectModelMetrics(ctx context.Context, start, end time.Time) ([]*InferenceCost, error) {
+	modelCosts, _, err := c.collectMetrics(ctx, start, end, false)
+	return modelCosts, err
+}
+
+func (c *Collector) collectMetrics(ctx context.Context, start, end time.Time, includeDimensions bool) ([]*InferenceCost, *source.InferenceDimensionResult, error) {
 	// --- Infrastructure costs from OpenCost allocation layer ---
 	allocationCosts, err := c.queryAllocationCosts(ctx, start, end)
 	if err != nil {
@@ -58,7 +73,10 @@ func (c *Collector) CollectMetrics(ctx context.Context, start, end time.Time) ([
 	outputTimeFuture := c.metricsQuerier.QueryInferenceOutputProcessingTime(start, end)
 	cachedTokensFuture := c.metricsQuerier.QueryInferenceCachedTokens(start, end)
 	cacheConfigFuture := c.metricsQuerier.QueryInferenceCacheConfig(end)
-	dimTokensFuture := c.metricsQuerier.QueryInferenceDimensionTokens(start, end)
+	var dimTokensFuture *source.Future[source.InferenceDimensionResult]
+	if includeDimensions {
+		dimTokensFuture = c.metricsQuerier.QueryInferenceDimensionTokens(start, end)
+	}
 
 	// Await required metrics (prompt and generation tokens)
 	promptTokensResults, err := promptTokensFuture.Await()
@@ -106,11 +124,13 @@ func (c *Collector) CollectMetrics(ctx context.Context, start, end time.Time) ([
 
 	// --- Attribution dimension tokens ---
 	var dimResult *source.InferenceDimensionResult
-	if dimTokensResults, err := dimTokensFuture.Await(); err != nil {
-		log.Warnf("InferenceCost: failed to query dimension tokens: %v", err)
-		dimResult = &source.InferenceDimensionResult{Values: make(map[source.InferenceDimensionKey]*source.InferenceDimensionTokens)}
-	} else {
-		dimResult = mergeDimensionResults(dimTokensResults)
+	if dimTokensFuture != nil {
+		if dimTokensResults, err := dimTokensFuture.Await(); err != nil {
+			log.Warnf("InferenceCost: failed to query dimension tokens: %v", err)
+			dimResult = &source.InferenceDimensionResult{Values: make(map[source.InferenceDimensionKey]*source.InferenceDimensionTokens)}
+		} else {
+			dimResult = mergeDimensionResults(dimTokensResults)
+		}
 	}
 
 	modelCosts := c.combineMetrics(allocationCosts, promptTokens, generationTokens,

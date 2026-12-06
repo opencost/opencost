@@ -525,6 +525,7 @@ type windowedQuerier struct {
 	namespace   string
 	tenantID    string
 	promptCalls int
+	dimCalls    int
 }
 
 func (w *windowedQuerier) busyFractionOf(start, end time.Time) float64 {
@@ -566,6 +567,7 @@ func (w *windowedQuerier) QueryInferenceGenerationTokens(start, end time.Time) *
 }
 
 func (w *windowedQuerier) QueryInferenceDimensionTokens(start, end time.Time) *source.Future[source.InferenceDimensionResult] {
+	w.dimCalls++
 	frac := w.busyFractionOf(start, end)
 	result := &source.InferenceDimensionResult{
 		Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{},
@@ -740,6 +742,9 @@ func TestQuery_AttributionSubSteps_AllocationQueriedPerSubWindow(t *testing.T) {
 	if metricsQ.promptCalls != 6 {
 		t.Errorf("prompt-token queries want 6 (one per sub-step), got %d", metricsQ.promptCalls)
 	}
+	if metricsQ.dimCalls != 6 {
+		t.Errorf("dimension-token queries want 6 (one per sub-step), got %d", metricsQ.dimCalls)
+	}
 	// ...each with its own idle and usage allocation query: 6 x 2 = 12.
 	if allocQ.calls != 12 {
 		t.Errorf("ComputeAllocation calls want 12 (2 per sub-step), got %d", allocQ.calls)
@@ -769,6 +774,11 @@ func TestQuery_NoAttributionDimensions_DoesNotSubStep(t *testing.T) {
 	}
 	if metricsQ.promptCalls != 1 {
 		t.Errorf("prompt-token queries want 1 (single pass), got %d", metricsQ.promptCalls)
+	}
+	// Model-only requests must not issue the attribution-dimension query at
+	// all: its results are discarded and it is unbounded by the sub-step cap.
+	if metricsQ.dimCalls != 0 {
+		t.Errorf("dimension-token queries want 0 for a model-only request, got %d", metricsQ.dimCalls)
 	}
 	if allocQ.calls != 2 {
 		t.Errorf("ComputeAllocation calls want 2, got %d", allocQ.calls)

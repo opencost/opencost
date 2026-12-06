@@ -274,8 +274,18 @@ func mergeSets(dst, src *InferenceCostSet) {
 // computeStep computes inference costs for a single window, projects to
 // the requested cost basis, applies filters, and aggregates.
 func (qs *QueryService) computeStep(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
-	// Collect raw metrics for this window.
-	modelCosts, dimTokens, err := qs.collector.CollectMetrics(ctx, *win.Start(), *win.End())
+	// Collect raw metrics for this window. Model-only requests skip the
+	// attribution-dimension query entirely: its results are discarded, and
+	// over a long window it downloads raw samples for every producer
+	// identity without the attribution sub-step bound.
+	var modelCosts []*InferenceCost
+	var dimTokens *source.InferenceDimensionResult
+	var err error
+	if namesAttributionDimension(req) && qs.collector.config.AttributionEnabled {
+		modelCosts, dimTokens, err = qs.collector.CollectMetrics(ctx, *win.Start(), *win.End())
+	} else {
+		modelCosts, err = qs.collector.CollectModelMetrics(ctx, *win.Start(), *win.End())
+	}
 	if err != nil {
 		return nil, fmt.Errorf("collecting metrics: %w", err)
 	}
