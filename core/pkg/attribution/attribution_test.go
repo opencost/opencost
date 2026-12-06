@@ -113,3 +113,64 @@ func TestLoadFileCached_AppliesDefaults(t *testing.T) {
 		t.Errorf("defaults not applied: %+v", p)
 	}
 }
+
+// Duplicate producer names — including the default assigned to unnamed
+// producers — must be rejected: dimension keys are stamped with the producer
+// name, so duplicates would merge traffic and counters under one key while
+// only the last mapping's scope and sentinels survive.
+func TestLoadFileCached_RejectsDuplicateProducerNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dup.yaml")
+	dup := "producers:\n" +
+		"  - name: gateway\n" +
+		"    inputTokensSeries: a_in\n" +
+		"  - name: gateway\n" +
+		"    inputTokensSeries: b_in\n"
+	if err := os.WriteFile(path, []byte(dup), 0o644); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+	if _, err := LoadFileCached(path); err == nil {
+		t.Error("expected an error for duplicate producer names")
+	}
+}
+
+// Two unnamed producers both default to "default" and collide.
+func TestLoadFileCached_RejectsDuplicateDefaultNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dup-default.yaml")
+	dup := "producers:\n" +
+		"  - inputTokensSeries: a_in\n" +
+		"  - inputTokensSeries: b_in\n"
+	if err := os.WriteFile(path, []byte(dup), 0o644); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+	if _, err := LoadFileCached(path); err == nil {
+		t.Error("expected an error when two unnamed producers collide on the default name")
+	}
+}
+
+// A config update that introduces duplicates must not drop attribution: the
+// last good parse keeps being served (with a warning) until the file is
+// fixed.
+func TestLoadFileCached_ServesStaleOnDuplicateAfterGoodParse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "attribution.yaml")
+	writeConfig(t, path, "p1", time.Now().Add(-time.Hour))
+
+	if m, err := LoadFileCached(path); err != nil || m[0].Name != "p1" {
+		t.Fatalf("initial load: mappings=%+v err=%v", m, err)
+	}
+
+	dup := "producers:\n  - inputTokensSeries: a_in\n  - inputTokensSeries: b_in\n"
+	if err := os.WriteFile(path, []byte(dup), 0o644); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+	if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
+		t.Fatalf("setting mtime: %v", err)
+	}
+
+	m, err := LoadFileCached(path)
+	if err != nil {
+		t.Fatalf("duplicate introduced by an update must serve the previous good parse, got error: %v", err)
+	}
+	if len(m) != 1 || m[0].Name != "p1" {
+		t.Errorf("stale mappings must be the last good parse, got %+v", m)
+	}
+}

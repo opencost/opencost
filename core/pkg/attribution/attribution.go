@@ -118,6 +118,12 @@ func LoadFileCached(path string) ([]*ProducerMapping, error) {
 }
 
 // parseFile reads and parses the producer mappings, applying defaults.
+// Producer names must be unique after defaults are applied: dimension keys
+// are stamped with the producer name, so two producers sharing one would
+// have their traffic and counters merged while only the last mapping's
+// scope and sentinel settings survive — silently dropping valid traffic or
+// treating one producer's missing-identity sentinel as another's real
+// tenant. Duplicates are rejected here, before the result is cached.
 func parseFile(path string) ([]*ProducerMapping, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -128,9 +134,14 @@ func parseFile(path string) ([]*ProducerMapping, error) {
 		return nil, fmt.Errorf("parsing attribution config YAML: %w", err)
 	}
 	mappings := make([]*ProducerMapping, 0, len(cfg.Producers))
+	seen := make(map[string]bool, len(cfg.Producers))
 	for i := range cfg.Producers {
 		p := cfg.Producers[i]
 		ApplyDefaults(&p)
+		if seen[p.Name] {
+			return nil, fmt.Errorf("duplicate producer name %q in attribution config at %s: producer names must be unique after defaults (unnamed producers default to %q)", p.Name, path, "default")
+		}
+		seen[p.Name] = true
 		mappings = append(mappings, &p)
 	}
 	return mappings, nil
