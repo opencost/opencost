@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/digitalocean/godo"
+	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/pkg/cloud/models"
+	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 func newTestProviderWithFile(t *testing.T, filename string) (*DOKS, func() int) {
@@ -128,10 +131,8 @@ func TestNodePricing_APIMatches(t *testing.T) {
 	provider, callCount := newTestProviderWithFile(t, "testdata/do_pricing.json")
 
 	key := &doksKey{
-		Labels: map[string]string{
-			"node.kubernetes.io/instance-type": "s-1vcpu-2gb",
-			"kubernetes.io/arch":               "amd64",
-		},
+		InstanceType: "s-1vcpu-2gb",
+		Arch:         "amd64",
 	}
 
 	node, meta, err := provider.NodePricing(key)
@@ -170,10 +171,8 @@ func TestNodePricing_S2(t *testing.T) {
 	provider, callCount := newTestProviderWithFile(t, "testdata/do_pricing.json")
 
 	key := &doksKey{
-		Labels: map[string]string{
-			"node.kubernetes.io/instance-type": "s-2vcpu-4gb",
-			"kubernetes.io/arch":               "amd64",
-		},
+		InstanceType: "s-2vcpu-4gb",
+		Arch:         "amd64",
 	}
 
 	node, meta, err := provider.NodePricing(key)
@@ -211,10 +210,8 @@ func TestNodePricing_Estimation_C8Intel(t *testing.T) {
 	provider := newTestProviderWith404(t)
 
 	key := &doksKey{
-		Labels: map[string]string{
-			"node.kubernetes.io/instance-type": "c-8-intel",
-			"kubernetes.io/arch":               "amd64",
-		},
+		InstanceType: "c-8-intel",
+		Arch:         "amd64",
 	}
 
 	node, meta, err := provider.NodePricing(key)
@@ -290,10 +287,8 @@ func TestNodePricing_EstimationFromSlug(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			key := &doksKey{
-				Labels: map[string]string{
-					"node.kubernetes.io/instance-type": tc.slug,
-					"kubernetes.io/arch":               "amd64",
-				},
+				InstanceType: tc.slug,
+				Arch:         "amd64",
 			}
 
 			node, meta, err := provider.NodePricing(key)
@@ -378,10 +373,8 @@ func TestNodePricing_Estimation_BaseSlugs(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			key := &doksKey{
-				Labels: map[string]string{
-					"node.kubernetes.io/instance-type": tc.slug,
-					"kubernetes.io/arch":               "amd64",
-				},
+				InstanceType: tc.slug,
+				Arch:         "amd64",
 			}
 
 			node, meta, err := provider.NodePricing(key)
@@ -613,10 +606,8 @@ func TestNodePricing_Estimation_FamilySeeds(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			key := &doksKey{
-				Labels: map[string]string{
-					"node.kubernetes.io/instance-type": tc.slug,
-					"kubernetes.io/arch":               "amd64",
-				},
+				InstanceType: tc.slug,
+				Arch:         "amd64",
 			}
 
 			node, meta, err := provider.NodePricing(key)
@@ -658,10 +649,8 @@ func TestNodePricing_GPU(t *testing.T) {
 	provider, callCount := newTestProviderWithFile(t, "testdata/do_pricing.json")
 
 	key := &doksKey{
-		Labels: map[string]string{
-			"node.kubernetes.io/instance-type": "gpu-h100x1-80gb",
-			"kubernetes.io/arch":               "amd64",
-		},
+		InstanceType: "gpu-h100x1-80gb",
+		Arch:         "amd64",
 	}
 
 	// Verify key methods - might return defaults but shouldn't panic
@@ -921,5 +910,58 @@ func TestFetchPricingData_Pagination(t *testing.T) {
 	// Verify cache timestamp was updated
 	if provider.Cache.lastUpdate.IsZero() {
 		t.Error("expected cache to have a non-zero timestamp")
+	}
+}
+
+func TestDOKS_GetKey_DoesNotMutateInputLabels(t *testing.T) {
+	doks := &DOKS{}
+	labels := map[string]string{
+		"node.kubernetes.io/instance-type": "s-2vcpu-4gb",
+		"kubernetes.io/arch":               "amd64",
+		"custom.io/unrelated":              "ignored",
+	}
+	node := &clustercache.Node{
+		Name:           "do-node-1",
+		SpecProviderID: "digitalocean://123456",
+		Status: v1.NodeStatus{
+			Capacity: v1.ResourceList{
+				v1.ResourceCPU:    resource.MustParse("2"),
+				v1.ResourceMemory: resource.MustParse("4Gi"),
+			},
+		},
+	}
+
+	key := doks.GetKey(labels, node)
+	if key == nil {
+		t.Fatal("expected non-nil key")
+	}
+
+	// Verify input labels map was NOT mutated
+	if len(labels) != 3 {
+		t.Errorf("expected labels length to remain 3, got %d: %v", len(labels), labels)
+	}
+	if _, ok := labels["providerID"]; ok {
+		t.Errorf("expected labels to not contain providerID, but it was mutated: %v", labels)
+	}
+	if _, ok := labels["node.opencost.io/cpu"]; ok {
+		t.Errorf("expected labels to not contain node.opencost.io/cpu, but it was mutated: %v", labels)
+	}
+	if _, ok := labels["node.opencost.io/ram"]; ok {
+		t.Errorf("expected labels to not contain node.opencost.io/ram, but it was mutated: %v", labels)
+	}
+
+	// Verify the returned key captures only the required pricing fields
+	if got := key.ID(); got != "s-2vcpu-4gb" {
+		t.Errorf("expected key.ID() = s-2vcpu-4gb, got %q", got)
+	}
+	wantFeatures := "kubernetes.io/arch=amd64,node.kubernetes.io/instance-type=s-2vcpu-4gb,node.opencost.io/cpu=2,node.opencost.io/ram=4"
+	if got := key.Features(); got != wantFeatures {
+		t.Errorf("expected key.Features() = %q, got %q", wantFeatures, got)
+	}
+
+	// Verify nil labels does not panic
+	nilKey := doks.GetKey(nil, node)
+	if got := nilKey.Features(); got != "node.opencost.io/cpu=2,node.opencost.io/ram=4" {
+		t.Errorf("unexpected features for nil labels: %q", got)
 	}
 }
