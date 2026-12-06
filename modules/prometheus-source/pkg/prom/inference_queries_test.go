@@ -121,10 +121,13 @@ func TestQueryInferenceProcessingTime_MetricSelection(t *testing.T) {
 }
 
 // TestQueryInferenceProcessingTime_DeltaPerSeries asserts both processing-time
-// queries take their boundary samples per series: no PromQL aggregation, so a
+// queries take their samples per series with no PromQL aggregation, so a
 // counter reset or replica churn on one series cannot corrupt the others'
 // deltas. The (model_name, namespace) grouping the collector keys on happens
-// in code and is covered by the queryCounterDelta data tests below.
+// in code and is covered by the queryCounterDelta data tests below. The
+// query shapes are the dimension path's: a bare raw-sample window selector
+// for the in-window samples and a last_over_time baseline query pinned to the
+// window start.
 func TestQueryInferenceProcessingTime_DeltaPerSeries(t *testing.T) {
 	start := time.Now().Add(-time.Hour)
 	end := time.Now()
@@ -143,12 +146,29 @@ func TestQueryInferenceProcessingTime_DeltaPerSeries(t *testing.T) {
 		t.Fatalf("expected 4 boundary queries across both metrics, got %d", len(queries))
 	}
 
-	for i, q := range queries {
-		if !strings.HasPrefix(q, "last_over_time(") {
-			t.Errorf("query %d is not a per-series last_over_time sample: %s", i, q)
+	for _, metric := range []string{"vllm:request_prefill_time_seconds_sum", "vllm:request_decode_time_seconds_sum"} {
+		var ends, starts int
+		for _, q := range queries {
+			if !strings.Contains(q, metric+"[") {
+				continue
+			}
+			if strings.HasPrefix(q, "last_over_time(") {
+				starts++
+			} else {
+				ends++
+			}
 		}
+		if ends != 1 || starts != 1 {
+			t.Errorf("metric %s: expected 1 raw window and 1 start baseline query, got %d and %d: %v", metric, ends, starts, queries)
+		}
+	}
+
+	for i, q := range queries {
 		if strings.Contains(q, "sum by") {
 			t.Errorf("query %d aggregates in PromQL; the delta must be taken per series: %s", i, q)
+		}
+		if strings.Contains(q, "increase(") || strings.Contains(q, "rate(") {
+			t.Errorf("query %d extrapolates with increase/rate: %s", i, q)
 		}
 	}
 }
@@ -557,11 +577,11 @@ func TestQueryCounterDelta_BaselineLookbackScalesWithWindow(t *testing.T) {
 		t.Fatalf("expected 2 boundary queries, got %d: %v", len(queries), queries)
 	}
 	for i, q := range queries {
-		if !strings.Contains(q, "[10m] @") {
-			t.Errorf("boundary query %d lookback want 10m (window-sized), got: %s", i, q)
+		if !strings.Contains(q, "[600s] @") {
+			t.Errorf("boundary query %d lookback want 600s (window-sized), got: %s", i, q)
 		}
-		if strings.Contains(q, "[2m] @") {
-			t.Errorf("boundary query %d still uses the hardcoded 2m lookback: %s", i, q)
+		if strings.Contains(q, "[120s] @") || strings.Contains(q, "[2m] @") {
+			t.Errorf("boundary query %d still uses a hardcoded 2m lookback: %s", i, q)
 		}
 	}
 }
@@ -648,5 +668,23 @@ func TestQueryInferenceDimensionTokens_StartLookbackScalesWithWindow(t *testing.
 	}
 	if starts != 1 {
 		t.Errorf("expected 1 start query, got %d", starts)
+	}
+}
+
+// A reset between boundary samples must not be lost on the engine path
+// either: 100 -> 180 -> 0 -> 300 is 80 + 0 + 300 = 380 new tokens, not the
+// boundary subtraction 300 - 100 = 200. The engine path now reuses the same
+// raw-sample walk as the dimension path.
+func TestQueryCounterDelta_MidWindowCounterReset(t *testing.T) {
+	end := `{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"values":[[1,"180"],[2,"0"],[3,"300"]]}`
+	start := `[` + engineSeries("a:4000", "100") + `]`
+	client := &boundaryPromClient{
+		cutoff: time.Now().Add(-30 * time.Second),
+		end:    `[` + end + `]`,
+		start:  start,
+	}
+	got := promptTokensWith(t, client)
+	if got["gemma:llm-prod"] != 380 {
+		t.Errorf("expected reset-aware engine delta 380, got %v", got)
 	}
 }
