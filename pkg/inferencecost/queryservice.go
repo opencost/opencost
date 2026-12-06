@@ -152,6 +152,13 @@ func (qs *QueryService) query(ctx context.Context, req *QueryRequest) (*Inferenc
 
 	stepStart := req.Start
 	for stepStart.Before(req.End) {
+		// Stop as soon as the client disconnects or the request times out:
+		// each step issues allocation and metric queries, so an abandoned
+		// request must not keep them running.
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("request cancelled at window [%s, %s]: %w", stepStart.Format(time.RFC3339), req.End.Format(time.RFC3339), err)
+		}
+
 		stepEnd := stepStart.Add(req.Step)
 		if stepEnd.After(req.End) {
 			stepEnd = req.End
@@ -240,6 +247,13 @@ func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest
 	merged := newInferenceCostSet(win)
 	subStart := *win.Start()
 	for subStart.Before(*win.End()) {
+		// Check cancellation before every sub-window: this loop can issue
+		// thousands of allocation and metric queries, and a disconnected or
+		// timed-out client must not leave them running.
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("request cancelled at sub-window [%s, %s]: %w", subStart.Format(time.RFC3339), win.End().Format(time.RFC3339), err)
+		}
+
 		subEnd := subStart.Add(sub)
 		if subEnd.After(*win.End()) {
 			subEnd = *win.End()

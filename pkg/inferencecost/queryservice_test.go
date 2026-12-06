@@ -526,6 +526,9 @@ type windowedQuerier struct {
 	tenantID    string
 	promptCalls int
 	dimCalls    int
+	// cancelOnPrompt, when set, is invoked on the first prompt-token query,
+	// cancelling the request context mid-loop.
+	cancelOnPrompt context.CancelFunc
 }
 
 func (w *windowedQuerier) busyFractionOf(start, end time.Time) float64 {
@@ -553,6 +556,10 @@ func minTime(a, b time.Time) time.Time {
 
 func (w *windowedQuerier) QueryInferencePromptTokens(start, end time.Time) *source.Future[source.InferenceTokensResult] {
 	w.promptCalls++
+	if w.cancelOnPrompt != nil {
+		w.cancelOnPrompt()
+		w.cancelOnPrompt = nil
+	}
 	frac := w.busyFractionOf(start, end)
 	return source.NewFutureFrom([]*source.InferenceTokensResult{
 		{Values: map[string]float64{w.model + ":" + w.namespace: w.totalTokens * frac}},
@@ -880,5 +887,40 @@ func TestQuery_AttributionSubSteps_UsageBasisReconciles(t *testing.T) {
 	}
 	if math.Abs(tenantUsage-modelUsage) > 1e-6 {
 		t.Errorf("usage basis: sum over tenant_id ($%f) != model total ($%f)", tenantUsage, modelUsage)
+	}
+}
+
+// TestQuery_AttributionSubSteps_StopOnCancellation verifies the sub-step loop
+// stops issuing allocation and metric queries once the request context is
+// cancelled: a disconnected or timed-out client must not leave thousands of
+// queries running.
+func TestQuery_AttributionSubSteps_StopOnCancellation(t *testing.T) {
+	qs, allocQ, metricsQ := newSubStepTestService(t, 10*time.Minute)
+	start, end := subStepWindow()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Cancel during the first sub-step's metric collection.
+	metricsQ.cancelOnPrompt = cancel
+
+	req := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisAllocation,
+		AggregateBy: []string{"tenant_id"},
+		Step:        time.Hour,
+	}
+	_, err := qs.query(ctx, req)
+	if err == nil {
+		t.Fatal("expected an error after the request was cancelled")
+	}
+
+	// The first sub-step ran (its metrics were being collected when the
+	// cancellation fired); the remaining five must not start.
+	if metricsQ.promptCalls != 1 {
+		t.Errorf("prompt-token queries want 1 (loop must stop after cancellation), got %d", metricsQ.promptCalls)
+	}
+	if allocQ.calls > 4 { // at most the two allocation queries of the first two sub-steps
+		t.Errorf("allocation queries continued after cancellation: %d calls", allocQ.calls)
 	}
 }
