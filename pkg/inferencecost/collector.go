@@ -838,6 +838,15 @@ const idleTenantSentinel = "__idle__"
 // emitted. Below it the row would carry no signal and only add noise.
 const idleCostEpsilon = 1e-9
 
+// isReservedDimensionIdentity reports whether v is one of the reserved
+// identity values carried by the synthetic dimension rows: "__unmetered__"
+// (the remainder row) and "__idle__" (the idle row). Producer-supplied
+// identities matching these are normalized to "__unidentified__" so an
+// attributed row can never share labels with a synthetic row.
+func isReservedDimensionIdentity(v string) bool {
+	return v == "__unmetered__" || v == idleTenantSentinel
+}
+
 // busyFraction estimates the fraction of the model's window during which the
 // engine was actively processing requests, from the vLLM prefill+decode
 // timing metrics. Cost incurred while the engine was not processing —
@@ -966,14 +975,19 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 			producersByDeployment[depKey][dimKey.Producer] = true
 		}
 
-		// Missing identity normalization
+		// Missing identity normalization. Producer-supplied values matching
+		// the reserved sentinels of the synthetic rows ("__unmetered__" for
+		// the remainder, "__idle__" for idle) are normalized as well: they
+		// would otherwise create attributed rows with the same labels as
+		// those synthetic rows, whose costs the exporter's per-label gauges
+		// would overwrite.
 		tenantID := dimKey.TenantID
-		if tenantID == "" || (identitySentinel != "" && tenantID == identitySentinel) {
+		if tenantID == "" || isReservedDimensionIdentity(tenantID) || (identitySentinel != "" && tenantID == identitySentinel) {
 			tenantID = "__unidentified__"
 		}
 		workloadID := dimKey.WorkloadID
 		if workloadLabelConfigured {
-			if workloadID == "" || (identitySentinel != "" && workloadID == identitySentinel) {
+			if workloadID == "" || isReservedDimensionIdentity(workloadID) || (identitySentinel != "" && workloadID == identitySentinel) {
 				workloadID = "__unidentified__"
 			}
 		} else {

@@ -213,6 +213,11 @@ func (e *Exporter) Export(metrics []*InferenceCost, dimMetrics ...[]*InferenceCo
 		for _, basis := range []CostBasis{CostBasisUsage, CostBasisAllocation} {
 			basisStr := string(basis)
 			hourlyCost := totalCostForBasis(dm, basis) / windowHours
+			// Add, not Set: dimension rows are Reset() at the start of each
+			// export, and rows sharing a label set must accumulate rather
+			// than overwrite each other (the collector normalizes
+			// producer-supplied reserved identities, but the exporter should
+			// not silently drop cost if a collision ever recurs).
 			e.dimensionCost.WithLabelValues(
 				dm.Properties.ModelName,
 				dm.Properties.Namespace,
@@ -220,7 +225,7 @@ func (e *Exporter) Export(metrics []*InferenceCost, dimMetrics ...[]*InferenceCo
 				dm.Properties.TenantID,
 				dm.Properties.WorkloadID,
 				dm.Properties.UserID,
-			).Set(hourlyCost)
+			).Add(hourlyCost)
 		}
 	}
 

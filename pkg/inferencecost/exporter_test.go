@@ -616,3 +616,23 @@ func TestCollapseUsers(t *testing.T) {
 		t.Error("expected unchanged slice")
 	}
 }
+
+// Dimension rows that share a label set must accumulate on the gauge rather
+// than overwrite each other, so a label collision can never silently drop
+// cost. (The collector normalizes producer-supplied reserved identities; this
+// is the exporter-side safety net.)
+func TestExporter_DimensionRowsWithIdenticalLabelsSum(t *testing.T) {
+	// User aggregation on, so the two rows are not collapsed first and the
+	// gauge's Add is what sums them.
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "true")
+	e, reg := newTestExporter(t)
+
+	a := sampleDimRow("alice", 2.0)
+	b := sampleDimRow("alice", 3.0) // same labels as a
+	e.Export([]*InferenceCost{sampleMetric(AllocationMethodComputeTime)}, []*InferenceCost{a, b})
+
+	series := dimensionCostSeries(t, reg)
+	if got := series["user=alice/basis=allocation"]; got != 5.0 {
+		t.Errorf("identical-label rows want summed value 5.0, got %f (series: %v)", got, series)
+	}
+}

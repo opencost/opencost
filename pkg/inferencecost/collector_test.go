@@ -2025,3 +2025,79 @@ func TestBuildDimensionCosts_UnmeteredTrafficGetsTokenDrivenCost(t *testing.T) {
 		t.Errorf("sum of alloc costs (%f) != model alloc cost (%f)", sumAlloc, mc.AllocationTotalCost)
 	}
 }
+
+// TestBuildDimensionCosts_ReservedIdentitiesNormalized verifies that
+// producer-supplied identities matching the synthetic rows' reserved values
+// ("__unmetered__", "__idle__") are normalized to "__unidentified__" instead
+// of passing through. Unnormalized, such a row shares its exact label set
+// with the synthetic remainder row, and the exporter's per-label gauge would
+// overwrite one of the two costs.
+func TestBuildDimensionCosts_ReservedIdentitiesNormalized(t *testing.T) {
+	cfg := baseConfig()
+	cfg.AttributionEnabled = true
+	// Workload label unset (workloadLabelConfigured=false): the producer row
+	// would otherwise still be distinguishable from the remainder by workload.
+	c := &Collector{config: cfg}
+
+	mc := makeTestModelCost("llama-3-70b", "llm-prod", 1000000, 1000000, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+
+	dimTokens := &source.InferenceDimensionResult{
+		Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+			// Producer-supplied reserved tenant values.
+			{Producer: "default", TenantID: "__unmetered__", ServingModel: "llama-3-70b", Namespace: "llm-prod"}: {
+				PromptTokens:     600000,
+				CompletionTokens: 400000,
+			},
+			{Producer: "default", TenantID: "__idle__", ServingModel: "llama-3-70b", Namespace: "llm-prod"}: {
+				PromptTokens:     200000,
+				CompletionTokens: 100000,
+			},
+		},
+	}
+
+	results, _ := c.BuildDimensionCosts([]*InferenceCost{mc}, dimTokens)
+
+	var unidentified, unmetered int
+	var unidentifiedCost, unmeteredCost float64
+	for _, r := range results {
+		switch r.Properties.TenantID {
+		case "__unidentified__":
+			unidentified++
+			unidentifiedCost = r.AllocationTotalCost
+			if r.PromptTokens != 800000 || r.GenerationTokens != 500000 {
+				t.Errorf("__unidentified__ row tokens want 800k/500k (both reserved keys merged), got %f/%f", r.PromptTokens, r.GenerationTokens)
+			}
+		case "__unmetered__":
+			unmetered++
+			unmeteredCost = r.AllocationTotalCost
+		case idleTenantSentinel:
+			// No timing data and tokens present: no idle row expected.
+			t.Errorf("unexpected __idle__ row: %+v", r)
+		}
+	}
+
+	if unidentified != 1 {
+		t.Errorf("expected exactly 1 __unidentified__ row (reserved identities merged), got %d", unidentified)
+	}
+	if unmetered != 1 {
+		t.Errorf("expected exactly 1 __unmetered__ row (the synthetic remainder), got %d", unmetered)
+	}
+
+	// Attributed traffic keeps its cost: 800k*$10 + 500k*$20 = $18.
+	if math.Abs(unidentifiedCost-18.0) > 1e-6 {
+		t.Errorf("__unidentified__ row cost want 18.0, got %f", unidentifiedCost)
+	}
+	// The remainder carries the token gap: 200k*$10 + 500k*$20 = $12.
+	if math.Abs(unmeteredCost-12.0) > 1e-6 {
+		t.Errorf("__unmetered__ remainder cost want 12.0, got %f", unmeteredCost)
+	}
+
+	// Reconciliation: distinct labels, costs sum to the model total.
+	var sum float64
+	for _, r := range results {
+		sum += r.AllocationTotalCost
+	}
+	if math.Abs(sum-mc.AllocationTotalCost) > 1e-6 {
+		t.Errorf("sum of rows (%f) != model cost (%f)", sum, mc.AllocationTotalCost)
+	}
+}
