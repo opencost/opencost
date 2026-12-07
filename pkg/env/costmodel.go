@@ -495,7 +495,12 @@ func GetInferenceCostMaxStep() time.Duration {
 // inference package stays free of a data-source module dependency), so both
 // stay in sync. Default is 300 seconds.
 func GetPrometheusQueryResolution() time.Duration {
-	return env.GetDuration(PrometheusQueryResolutionSecondsEnvVar, 300*time.Second)
+	// The value is integer seconds, parsed exactly as the data source parses
+	// it (modules/prometheus-source/pkg/env): a duration-string parser would
+	// reject the documented bare-integer form (e.g. "600") and silently fall
+	// back to the default, disagreeing with the data source's resolution and
+	// defeating the sub-step grid alignment that depends on it.
+	return time.Duration(env.GetInt64(PrometheusQueryResolutionSecondsEnvVar, 300)) * time.Second
 }
 
 // GetInferenceAttributionIdleWorkloadID returns the workload identity that

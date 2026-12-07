@@ -58,6 +58,24 @@ func TestEnv_AttributionStepAndIdleOwner_FromEnv(t *testing.T) {
 	}
 }
 
+// TestEnv_ResolutionParsedAsIntegerSeconds verifies that
+// PROMETHEUS_QUERY_RESOLUTION_SECONDS is parsed as bare integer seconds,
+// exactly as the data source parses it. A duration-string parser silently
+// falls back to the 300s default for the documented integer form ("600"),
+// which would disagree with the data source's actual 600s buckets and defeat
+// the sub-step grid alignment that depends on the resolution.
+func TestEnv_ResolutionParsedAsIntegerSeconds(t *testing.T) {
+	t.Setenv("PROMETHEUS_QUERY_RESOLUTION_SECONDS", "600")
+	t.Setenv("INFERENCE_COST_MAX_STEP", "90s")
+
+	// 90s against a 600s resolution snaps up to 600s, not to the 300s
+	// default a duration-parser fallback would produce.
+	if cfg := DefaultConfig(); cfg.MaxAttributionStep != 600*time.Second {
+		t.Errorf("expected max attribution step snapped to 600s, got %s "+
+			"(the resolution was probably parsed as a duration string)", cfg.MaxAttributionStep)
+	}
+}
+
 func TestEnv_TwoProducerMappings_MergedAndScoped(t *testing.T) {
 	tempDir := t.TempDir()
 	configPath := filepath.Join(tempDir, "attribution.yaml")
