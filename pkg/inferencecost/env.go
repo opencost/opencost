@@ -14,11 +14,12 @@ func getSharedInfraLabel() string          { return env.GetInferenceSharedInfraL
 func getSharedInfraLabelValue() string     { return env.GetInferenceSharedInfraLabelValue() }
 func getCollectionInterval() time.Duration { return env.GetInferenceCollectionInterval() }
 
-func isInferenceAttributionEnabled() bool     { return env.IsInferenceAttributionEnabled() }
-func getInferenceCostMaxStep() time.Duration  { return env.GetInferenceCostMaxStep() }
-func getAttributionIdleWorkloadID() string    { return env.GetInferenceAttributionIdleWorkloadID() }
-func getAttributionConfigPath() string        { return env.GetInferenceAttributionConfigPath() }
-func getAttributionInputTokensSeries() string { return env.GetInferenceAttributionInputTokensSeries() }
+func isInferenceAttributionEnabled() bool         { return env.IsInferenceAttributionEnabled() }
+func getInferenceCostMaxStep() time.Duration      { return env.GetInferenceCostMaxStep() }
+func getPrometheusQueryResolution() time.Duration { return env.GetPrometheusQueryResolution() }
+func getAttributionIdleWorkloadID() string        { return env.GetInferenceAttributionIdleWorkloadID() }
+func getAttributionConfigPath() string            { return env.GetInferenceAttributionConfigPath() }
+func getAttributionInputTokensSeries() string     { return env.GetInferenceAttributionInputTokensSeries() }
 func getAttributionOutputTokensSeries() string {
 	return env.GetInferenceAttributionOutputTokensSeries()
 }

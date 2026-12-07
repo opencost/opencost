@@ -47,6 +47,7 @@ OpenCost reads `PROMETHEUS_SERVER_ENDPOINT` for both the core metrics and the [v
 | `INFERENCE_ATTRIBUTION_COVERAGE_THRESHOLD` | `0.9` | Ratio below which token and identity coverage warnings are logged. |
 | `INFERENCE_ATTRIBUTION_OVERATTRIBUTION_TOLERANCE` | `0.1` | Tolerance above 1.0 at which over-attribution warnings are logged. |
 | `INFERENCE_ATTRIBUTION_REFERENCE_ENGINE` | none | Engine name (`vllm` or `sglang`) authoritative for coverage reference in mixed-engine deployments. |
+| `INFERENCE_COST_MAX_STEP` | `5m` | Maximum sub-step for attribution over long windows. The effective value is always a whole multiple of `PROMETHEUS_QUERY_RESOLUTION_SECONDS`: a configured value that is not (e.g. `90s` against the default 300s resolution) is rounded up at startup with a warning, because sub-step boundaries must land on the allocation resolution buckets for per-sub-window costs to be additive. |
 | `INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED` | `false` | Allows `aggregate`/`filter` on `user_id` in API when caller is admin (`ADMIN_TOKEN`). **Caution:** also publishes per-user cost series (with `user_id` labels) on the unauthenticated `/metrics` endpoint — see the note below. |
 
 ### Kubernetes Deployment Example

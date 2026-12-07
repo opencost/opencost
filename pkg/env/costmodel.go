@@ -129,6 +129,7 @@ const (
 	InferenceAttributionReferenceEngineEnvVar         = "INFERENCE_ATTRIBUTION_REFERENCE_ENGINE"
 	InferenceAttributionUserAggregationEnabledEnvVar  = "INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED"
 	InferenceCostMaxStepEnvVar                        = "INFERENCE_COST_MAX_STEP"
+	PrometheusQueryResolutionSecondsEnvVar            = "PROMETHEUS_QUERY_RESOLUTION_SECONDS"
 	InferenceAttributionIdleWorkloadIDEnvVar          = "INFERENCE_ATTRIBUTION_IDLE_WORKLOAD_ID"
 )
 
@@ -486,6 +487,15 @@ func IsInferenceAttributionEnabled() bool {
 // into sub-steps of at most this length. Default is 5 minutes.
 func GetInferenceCostMaxStep() time.Duration {
 	return env.GetDuration(InferenceCostMaxStepEnvVar, 5*time.Minute)
+}
+
+// GetPrometheusQueryResolution returns the resolution at which the data
+// source samples and stores metrics. It reads the same environment variable
+// the Prometheus data source reads (repeated here by name so the core
+// inference package stays free of a data-source module dependency), so both
+// stay in sync. Default is 300 seconds.
+func GetPrometheusQueryResolution() time.Duration {
+	return env.GetDuration(PrometheusQueryResolutionSecondsEnvVar, 300*time.Second)
 }
 
 // GetInferenceAttributionIdleWorkloadID returns the workload identity that

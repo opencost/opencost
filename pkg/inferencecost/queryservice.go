@@ -235,10 +235,11 @@ func (qs *QueryService) shouldSubStep(req *QueryRequest) bool {
 //
 // When enlargement is needed it rounds UP to a whole multiple of the
 // configured maximum, never to a fractional duration: sub-step boundaries
-// must stay on the clock grid of the maximum (which matches the allocation
-// layer's resolution buckets by default), because each sub-window issues its
-// own allocation query and a boundary that straddles a resolution bucket
-// makes the per-sub-window costs non-additive (see computeStepWindow).
+// must stay on the clock grid of the maximum — itself a whole multiple of
+// the allocation resolution, enforced by DefaultConfig's snapping of a
+// configured value that is not — because each sub-window issues its own
+// allocation query and a boundary that straddles a resolution bucket makes
+// the per-sub-window costs non-additive (see computeStepWindow).
 func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration {
 	sub := defaultMaxAttributionStep
 	if qs.collector != nil && qs.collector.config != nil && qs.collector.config.MaxAttributionStep > 0 {

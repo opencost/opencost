@@ -35,15 +35,26 @@ func TestEnv_Defaults(t *testing.T) {
 }
 
 func TestEnv_AttributionStepAndIdleOwner_FromEnv(t *testing.T) {
+	// 90s is finer than the default 300s allocation resolution, so
+	// DefaultConfig snaps it up to 300s: sub-step boundaries must land on
+	// resolution buckets or the per-sub-window allocation costs stop being
+	// additive (see snapMaxAttributionStep).
 	t.Setenv("INFERENCE_COST_MAX_STEP", "90s")
 	t.Setenv("INFERENCE_ATTRIBUTION_IDLE_WORKLOAD_ID", "keepalive")
 
 	cfg := DefaultConfig()
-	if cfg.MaxAttributionStep != 90*time.Second {
-		t.Errorf("expected max attribution step 90s, got %s", cfg.MaxAttributionStep)
+	if cfg.MaxAttributionStep != 300*time.Second {
+		t.Errorf("expected max attribution step snapped to 300s, got %s", cfg.MaxAttributionStep)
 	}
 	if cfg.AttributionIdleWorkloadID != "keepalive" {
 		t.Errorf("expected idle workload ID 'keepalive', got %q", cfg.AttributionIdleWorkloadID)
+	}
+
+	// A configured step that is already a whole multiple of the resolution
+	// passes through unchanged.
+	t.Setenv("INFERENCE_COST_MAX_STEP", "10m")
+	if cfg := DefaultConfig(); cfg.MaxAttributionStep != 10*time.Minute {
+		t.Errorf("expected max attribution step 10m unchanged, got %s", cfg.MaxAttributionStep)
 	}
 }
 
@@ -145,5 +156,36 @@ func TestEnv_TwoProducerMappings_MergedAndScoped(t *testing.T) {
 	// Llama: 400k in, 400k out (out of scope row from gateway was dropped)
 	if acmeLlama.PromptTokens != 400000 || acmeLlama.GenerationTokens != 400000 {
 		t.Errorf("acmeLlama tokens want 400k (scoped to coordinator), got prompt=%f gen=%f", acmeLlama.PromptTokens, acmeLlama.GenerationTokens)
+	}
+}
+
+// TestSnapMaxAttributionStep verifies that a configured sub-step maximum is
+// rounded up to a whole multiple of the allocation resolution: sub-step
+// boundaries must land on resolution buckets or the per-sub-window allocation
+// costs stop being additive (the allocation layer drops the trailing partial
+// bucket of every window, undercharging even continuously running pods).
+// Non-positive inputs pass through to the existing default handling.
+func TestSnapMaxAttributionStep(t *testing.T) {
+	cases := []struct {
+		name       string
+		step       time.Duration
+		resolution time.Duration
+		want       time.Duration
+	}{
+		{"default matches default resolution", 5 * time.Minute, 300 * time.Second, 5 * time.Minute},
+		{"finer than resolution snaps up to it", 90 * time.Second, 300 * time.Second, 300 * time.Second},
+		{"unaligned larger rounds up", 7 * time.Minute, 5 * time.Minute, 10 * time.Minute},
+		{"already a multiple is unchanged", 10 * time.Minute, 5 * time.Minute, 10 * time.Minute},
+		{"exactly the resolution is unchanged", 300 * time.Second, 300 * time.Second, 300 * time.Second},
+		{"non-positive step passes through", 0, 5 * time.Minute, 0},
+		{"non-positive resolution passes through", 90 * time.Second, 0, 90 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := snapMaxAttributionStep(tc.step, tc.resolution); got != tc.want {
+				t.Errorf("snapMaxAttributionStep(%s, %s) = %s, want %s",
+					tc.step, tc.resolution, got, tc.want)
+			}
+		})
 	}
 }

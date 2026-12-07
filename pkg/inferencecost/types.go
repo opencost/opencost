@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/attribution"
+	"github.com/opencost/opencost/core/pkg/log"
 )
 
 // CostBasis defines whether costs are usage-based or allocation-based.
@@ -204,6 +205,12 @@ type Config struct {
 	// this length; cost incurred in sub-steps with no attributed traffic
 	// cannot be smeared onto token senders active elsewhere in the window.
 	// Configurable via INFERENCE_COST_MAX_STEP. Default 5 minutes.
+	//
+	// The effective value is always a whole multiple of the allocation
+	// resolution (PROMETHEUS_QUERY_RESOLUTION_SECONDS): DefaultConfig snaps
+	// a configured value that is not, because sub-step boundaries must land
+	// on the resolution buckets for the per-sub-window allocation costs to
+	// be additive (see snapMaxAttributionStep).
 	MaxAttributionStep time.Duration
 
 	// AttributionIdleWorkloadID optionally names the workload that owns idle
@@ -226,6 +233,42 @@ const (
 
 // DefaultConfig returns a Config populated from environment variables via the
 // env package. Callers should check Enabled before starting the collector.
+// snappedMaxAttributionStep reads the configured sub-step maximum and rounds
+// it up to a whole multiple of the allocation resolution, logging a warning
+// when the configured value had to be adjusted.
+func snappedMaxAttributionStep() time.Duration {
+	step := getInferenceCostMaxStep()
+	resolution := getPrometheusQueryResolution()
+	snapped := snapMaxAttributionStep(step, resolution)
+	if snapped != step {
+		log.Warnf("InferenceCost: INFERENCE_COST_MAX_STEP=%s is not a multiple of the allocation "+
+			"resolution PROMETHEUS_QUERY_RESOLUTION_SECONDS=%s; using %s so sub-step boundaries "+
+			"stay on resolution buckets and per-sub-window allocation costs stay additive",
+			step, resolution, snapped)
+	}
+	return snapped
+}
+
+// snapMaxAttributionStep rounds step up to the smallest multiple of
+// resolution that is at least as long. Sub-step boundaries must land on the
+// allocation layer's resolution buckets: each sub-window issues its own
+// allocation query, and the layer drops the trailing partial bucket of every
+// window, so a sub-step that cuts across buckets makes the per-sub-window
+// costs non-additive and undercharges even continuously running pods. A
+// sub-step finer than the resolution buys nothing — allocation costs cannot
+// be resolved finer than their buckets — so rounding up loses no precision.
+// Non-positive inputs are returned unchanged and left to the existing
+// default handling.
+func snapMaxAttributionStep(step, resolution time.Duration) time.Duration {
+	if step <= 0 || resolution <= 0 {
+		return step
+	}
+	if step%resolution == 0 {
+		return step
+	}
+	return ((step + resolution - 1) / resolution) * resolution
+}
+
 func DefaultConfig() *Config {
 	return &Config{
 		PrometheusURL:                       getPrometheusURL(),
@@ -254,7 +297,7 @@ func DefaultConfig() *Config {
 		AttributionOverattributionTolerance: getAttributionOverattributionTolerance(),
 		AttributionReferenceEngine:          getAttributionReferenceEngine(),
 		AttributionUserAggregationEnabled:   isInferenceAttributionUserAggregationEnabled(),
-		MaxAttributionStep:                  getInferenceCostMaxStep(),
+		MaxAttributionStep:                  snappedMaxAttributionStep(),
 		AttributionIdleWorkloadID:           getAttributionIdleWorkloadID(),
 	}
 }
