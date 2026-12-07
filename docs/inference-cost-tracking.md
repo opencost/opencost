@@ -308,7 +308,6 @@ Returns a single aggregated `InferenceCostSet` covering the full requested windo
 | `aggregate` | No | Comma-separated dimensions: `model_name`, `model_version`, `namespace`, `cluster`, `pod`, `controller`, `controller_kind`, `container`, `workload_type`, `tenant_id`, `workload_id`, `user_id` |
 | `accumulate` | No | Step size within the window: `hour`, `day`, `week`, `month` (results are then accumulated into one total) |
 | `filter` | No | `prop:value` pairs joined with `+` for AND logic, e.g. `namespace:default+model_name:llama3+tenant_id:acme` |
-| `includeApproximate` | No | `true` or `false` (default: `true`). When `false`, rows marked `approximate` (e.g. proportional multi-namespace split or scaled over-attribution) are excluded. |
 
 > **Note on `user_id` authorization:** Aggregating or filtering by `user_id` requires `INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED=true` and an `Authorization: Bearer <ADMIN_TOKEN>` header matching `ADMIN_TOKEN`. Requests for `user_id` without admin authentication receive `403 Forbidden`; with the flag disabled they receive `400 Bad Request` (the deployment does not provide user breakdowns). Requests that do not reference `user_id` never require admin authentication and have `user_id` merged across users to preserve privacy.
 >
