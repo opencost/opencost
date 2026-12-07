@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -94,7 +95,9 @@ func newMockMetricsQuerierWithInferenceMetrics(
 
 func makeAllocation(name string, gpuCost, cpuCost, ramCost, gpuCostIdle, cpuCostIdle, ramCostIdle float64, labels map[string]string, namespace string) *opencost.Allocation {
 	a := &opencost.Allocation{
-		Name:    name,
+		// Aggregated-style name, as AggregateBy(["namespace", "label:model"])
+		// produces in production: extractAllocationResults parses it.
+		Name:    namespace + "/" + name,
 		GPUCost: gpuCost,
 		CPUCost: cpuCost,
 		RAMCost: ramCost,
@@ -132,7 +135,7 @@ func TestCollector_ExtractAllocationResults(t *testing.T) {
 
 	// Test allocation cost extraction (with idle)
 	allocWithIdle := &opencost.Allocation{
-		Name:    "llama-3",
+		Name:    "llm-prod/llama-3",
 		GPUCost: 3.0,
 		CPUCost: 0.5,
 		RAMCost: 0.5,
@@ -163,7 +166,7 @@ func TestCollector_ExtractAllocationResults(t *testing.T) {
 
 	// Test usage cost extraction (without idle)
 	allocWithoutIdle := &opencost.Allocation{
-		Name:    "llama-3",
+		Name:    "llm-prod/llama-3",
 		GPUCost: 2.0,
 		CPUCost: 0.3,
 		RAMCost: 0.3,
@@ -229,7 +232,9 @@ func makeAllocationWithUtilisation(
 	namespace string,
 ) *opencost.Allocation {
 	a := &opencost.Allocation{
-		Name:                   name,
+		// Aggregated-style name, as AggregateBy(["namespace", "label:model"])
+		// produces in production: extractAllocationResults parses it.
+		Name:                   namespace + "/" + name,
 		GPUCost:                gpuCost,
 		CPUCost:                cpuCost,
 		RAMCost:                ramCost,
@@ -314,7 +319,7 @@ func TestCollector_UsageCost_NoScalingWhenUtilisationMetricsAbsent(t *testing.T)
 	// No utilisation fields set — CPUCoreUsageAverage and RAMBytesUsageAverage
 	// default to 0, so gating conditions are not met and no scaling fires.
 	alloc := &opencost.Allocation{
-		Name:    "llama-3",
+		Name:    "llm-prod/llama-3",
 		GPUCost: 6.0,
 		CPUCost: 4.0,
 		RAMCost: 2.0,
@@ -1000,6 +1005,159 @@ func TestReconcileTokenKeys_NoMismatch(t *testing.T) {
 
 // TestCollector_CollectMetrics_EmptyMetrics ensures that CollectMetrics
 // handles empty metrics gracefully (returns empty results, not an error).
+// TestCollector_CollectMetrics_JoinsCostAndTokensByNamespace is the regression
+// test for the namespace-less allocation aggregation. queryAllocationCosts
+// aggregated by the model label only, which folded engine pods from every
+// namespace into one allocation whose properties lost the namespace, so costs
+// were keyed (model, "") while the engine token metrics were keyed
+// (model, namespace). The join in combineMetrics then never matched: every
+// model entry carried either cost or tokens but never both, and dimension
+// attribution priced every tenant at a zero rate while the orphaned cost
+// leaked into the synthetic rows. Reproduces the lab layout: the same model
+// served in two namespaces, traffic through one of them, and a producer
+// (LiteLLM) whose series carry no deployment namespace.
+func TestCollector_CollectMetrics_JoinsCostAndTokensByNamespace(t *testing.T) {
+	cfg := baseConfig()
+	now := time.Now()
+
+	// Two engine pods of the same model in two namespaces, each with cost.
+	// Label keys are stored sanitized, as the allocation pipeline does:
+	// "llm-d.ai/model" -> "llm_d_ai_model" (GenerateKey sanitizes the
+	// aggregateBy label name before lookup).
+	modelLabels := map[string]string{"llm_d_ai_model": "gemma-4-31B"}
+	as := opencost.NewAllocationSet(now.Add(-5*time.Minute), now)
+	as.Set(makeAllocation("pod-a", 3.0, 0.5, 0.5, 0, 0, 0, modelLabels, "llm-a"))
+	as.Set(makeAllocation("pod-b", 2.0, 0.5, 0.5, 0, 0, 0, modelLabels, "llm-b"))
+
+	querier := &mockQuerier{set: as}
+	metricsQuerier := newMockMetricsQuerierWithInferenceMetrics(
+		map[string]float64{"gemma-4-31B:llm-a": 1000}, // prompt tokens, keyed by the engine scrape
+		map[string]float64{"gemma-4-31B:llm-a": 100},  // generation tokens
+		nil, nil, nil, nil,
+	)
+
+	collector, err := NewCollector(cfg, querier, metricsQuerier)
+	if err != nil {
+		t.Fatalf("NewCollector returned unexpected error: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	end := time.Now()
+	start := end.Add(-5 * time.Minute)
+	modelCosts, _, err := collector.CollectMetrics(ctx, start, end)
+	if err != nil {
+		t.Fatalf("CollectMetrics failed: %v", err)
+	}
+
+	// (1) Model entries must be keyed per (model, namespace) with cost and
+	// tokens joined on the same entry. Before the fix this produced three
+	// entries: (gemma, "") with all the cost, and two token-less cost-less
+	// per-namespace shells.
+	byKey := make(map[string]*InferenceCost, len(modelCosts))
+	for _, mc := range modelCosts {
+		byKey[modelNamespaceKey(mc.Properties.ModelName, mc.Properties.Namespace)] = mc
+	}
+	if len(modelCosts) != 2 {
+		t.Fatalf("expected 2 model entries (one per namespace), got %d: %v",
+			len(modelCosts), modelKeysOf(byKey))
+	}
+	a, ok := byKey["gemma-4-31B:llm-a"]
+	if !ok {
+		t.Fatalf("expected an entry for gemma-4-31B:llm-a, got %v", modelKeysOf(byKey))
+	}
+	b, ok := byKey["gemma-4-31B:llm-b"]
+	if !ok {
+		t.Fatalf("expected an entry for gemma-4-31B:llm-b, got %v", modelKeysOf(byKey))
+	}
+	if !floatEq(a.AllocationTotalCost, 4.0) {
+		t.Errorf("llm-a allocation cost: want 4.0, got %f", a.AllocationTotalCost)
+	}
+	if !floatEq(a.PromptTokens, 1000) || !floatEq(a.GenerationTokens, 100) {
+		t.Errorf("llm-a tokens: want 1000/100, got %f/%f", a.PromptTokens, a.GenerationTokens)
+	}
+	if !floatEq(b.AllocationTotalCost, 3.0) {
+		t.Errorf("llm-b allocation cost: want 3.0, got %f", b.AllocationTotalCost)
+	}
+
+	// (2) The full attribution chain must price tenants, not hand everything
+	// to the synthetic rows. The producer key carries no deployment
+	// namespace, like LiteLLM's series.
+	NewCalculator(cfg).CalculateCosts(modelCosts)
+	if a.InputCostPerMillionTokens[CostBasisAllocation] <= 0 {
+		t.Fatalf("llm-a input rate is %f: cost never reached the token-bearing entry",
+			a.InputCostPerMillionTokens[CostBasisAllocation])
+	}
+	dimTokens := &source.InferenceDimensionResult{
+		Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+			{Producer: "litellm-gateway", TenantID: "acme-corp/engineering", WorkloadID: "rag",
+				ServingModel: "gemma-4-31B"}: {PromptTokens: 1000, CompletionTokens: 100},
+		},
+	}
+	dimCosts, unmatched := collector.BuildDimensionCosts(modelCosts, dimTokens)
+	if unmatched["litellm-gateway"] != 0 {
+		t.Errorf("expected no unmatched keys, got %v", unmatched)
+	}
+	var tenantRow, idleRow *InferenceCost
+	for _, row := range dimCosts {
+		switch row.Properties.TenantID {
+		case "acme-corp/engineering":
+			tenantRow = row
+		case "__idle__":
+			idleRow = row
+		case "__unmetered__":
+		}
+	}
+	if tenantRow == nil {
+		t.Fatalf("no tenant row; rows: %v", summarizeRows(dimCosts))
+	}
+	if !floatEq(tenantRow.PromptTokens, 1000) || !floatEq(tenantRow.GenerationTokens, 100) {
+		t.Errorf("tenant tokens: want 1000/100, got %f/%f", tenantRow.PromptTokens, tenantRow.GenerationTokens)
+	}
+	if tenantRow.AllocationTotalCost <= 0 {
+		t.Errorf("tenant allocation cost is %f: the tenant was priced at a zero rate "+
+			"(cost and tokens joined different entries)", tenantRow.AllocationTotalCost)
+	}
+	// The tenant is the only token sender in llm-a and the engines were busy
+	// for the whole window (tokens present, no timing metrics: f=1), so its
+	// row must carry llm-a's entire attributable cost.
+	if !floatEq(tenantRow.AllocationTotalCost, 4.0) {
+		t.Errorf("tenant allocation cost: want 4.0 (all of llm-a's cost), got %f",
+			tenantRow.AllocationTotalCost)
+	}
+	// Idle is only possible where capacity was held without tokens: llm-b.
+	// Before the fix the whole window's cost piled into the synthetic rows.
+	if idleRow != nil && idleRow.AllocationTotalCost > 1e-9 && idleRow.AllocationTotalCost < 3.0-1e-9 {
+		t.Errorf("idle row carries %f; expected either nothing or llm-b's full 3.0", idleRow.AllocationTotalCost)
+	}
+	var syntheticTotal float64
+	for _, row := range dimCosts {
+		if row.Properties.TenantID != "acme-corp/engineering" {
+			syntheticTotal += row.AllocationTotalCost
+		}
+	}
+	if !floatEq(tenantRow.AllocationTotalCost+syntheticTotal, 4.0+3.0) {
+		t.Errorf("rows sum to %f; want 7.0 (reconciliation)", tenantRow.AllocationTotalCost+syntheticTotal)
+	}
+}
+
+func modelKeysOf(m map[string]*InferenceCost) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func summarizeRows(rows []*InferenceCost) []string {
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.Properties.TenantID+"/"+r.Properties.Namespace+":$"+
+			strconv.FormatFloat(r.AllocationTotalCost, 'f', 2, 64))
+	}
+	return out
+}
+
 func TestCollector_CollectMetrics_EmptyMetrics(t *testing.T) {
 	cfg := baseConfig()
 

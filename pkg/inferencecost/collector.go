@@ -231,9 +231,21 @@ func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end
 		SharedLabels: map[string][]string{c.config.SharedInfraLabel: {c.config.SharedInfraLabelValue}},
 	}
 
-	aggregateBy := []string{"label:" + c.config.ModelLabel}
+	// namespace must be part of the aggregation key, not just the model
+	// label. AggregateBy merges allocations that share a key and keeps the
+	// first allocation's properties, so a model-only key folds engine pods
+	// from every namespace into one entry whose namespace is arbitrary
+	// (in practice the empty string once merged). The result is keyed
+	// (model, "") in allocCosts while the engine token metrics are keyed
+	// (model, namespace): the join in CollectMetrics never matches, every
+	// model entry ends up with either cost or tokens but never both, and
+	// dimension attribution prices every tenant at a zero rate. Keeping
+	// namespace in the key gives one entry per (model, namespace) with
+	// both, and lets the namespace-less attribution keys resolve through
+	// the normal per-namespace proportional split.
+	aggregateBy := []string{"namespace", "label:" + c.config.ModelLabel}
 	if err := as.AggregateBy(aggregateBy, opts); err != nil {
-		return nil, fmt.Errorf("AggregateBy label:%s: %w", c.config.ModelLabel, err)
+		return nil, fmt.Errorf("AggregateBy namespace,label:%s: %w", c.config.ModelLabel, err)
 	}
 
 	return c.extractAllocationResults(as, true)
@@ -263,9 +275,12 @@ func (c *Collector) queryAllocationCostsWithoutIdle(ctx context.Context, start, 
 		SharedLabels: map[string][]string{c.config.SharedInfraLabel: {c.config.SharedInfraLabelValue}},
 	}
 
-	aggregateBy := []string{"label:" + c.config.ModelLabel}
+	// See queryAllocationCostsWithIdle for why namespace must be part of
+	// the aggregation key: without it, cost and tokens are keyed differently
+	// and never join on the same model entry.
+	aggregateBy := []string{"namespace", "label:" + c.config.ModelLabel}
 	if err := as.AggregateBy(aggregateBy, opts); err != nil {
-		return nil, fmt.Errorf("AggregateBy label:%s: %w", c.config.ModelLabel, err)
+		return nil, fmt.Errorf("AggregateBy namespace,label:%s: %w", c.config.ModelLabel, err)
 	}
 
 	return c.extractAllocationResults(as, false)
@@ -278,15 +293,29 @@ func (c *Collector) extractAllocationResults(as *opencost.AllocationSet, isAlloc
 		if alloc == nil {
 			continue
 		}
-		// Skip the synthetic __idle__ and __unallocated__ entries.
-		if strings.HasPrefix(name, "__") {
+		// Skip the synthetic __idle__ and __unallocated__ entries. With
+		// namespace first in the aggregation key these are named
+		// "<namespace>/__unallocated__" (and idle entries carry an idleId
+		// prefix), so a plain "__" prefix check is not enough.
+		if alloc.IsUnallocated() || alloc.IsIdle() {
 			continue
 		}
 
-		modelName := extractModelName(alloc, c.config.ModelLabel)
+		// The aggregation key is "<namespace>/<model label value>" in the
+		// aggregateBy order ["namespace", "label:<ModelLabel>"]. A Kubernetes
+		// namespace never contains "/", while the label value may (e.g.
+		// "google/gemma-4-31B"), so the first "/" separates them. Without
+		// the split, the model name would carry the namespace prefix and no
+		// metric key would ever match it.
+		slash := strings.IndexByte(name, '/')
+		if slash < 0 {
+			continue
+		}
+		modelName := name[slash+1:]
 		if modelName == "" {
 			continue
 		}
+		nameNamespace := name[:slash]
 
 		namespace := ""
 		cluster := ""
@@ -302,6 +331,12 @@ func (c *Collector) extractAllocationResults(as *opencost.AllocationSet, isAlloc
 			controller = alloc.Properties.Controller
 			controllerKind = alloc.Properties.ControllerKind
 			container = alloc.Properties.Container
+		}
+		// The aggregation guarantees a single namespace per entry; prefer
+		// the properties and fall back to the key when the merged entry
+		// carries no properties.
+		if namespace == "" {
+			namespace = nameNamespace
 		}
 
 		key := modelNamespaceKey(modelName, namespace)
@@ -400,16 +435,6 @@ func (c *Collector) extractAllocationResults(as *opencost.AllocationSet, isAlloc
 	}
 
 	return results, nil
-}
-
-// extractModelName extracts the model name from the allocation name or label.
-// After AggregateBy("label:<key>"), the allocation Name is the label value.
-func extractModelName(alloc *opencost.Allocation, _ string) string {
-	if alloc == nil {
-		return ""
-	}
-	// AggregateBy sets the Name to the label value.
-	return alloc.Name
 }
 
 // canonicalModelName normalizes a model name by stripping any org/vendor prefix
