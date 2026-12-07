@@ -165,8 +165,10 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 //  1. Split [Start, End] into Step-sized windows.
 //  2. For each window: collect metrics from Prometheus + allocation layer,
 //     calculate costs, project to the requested cost basis, apply filter, aggregate.
-//     When the request uses attribution dimensions, each window is further
-//     divided into bounded sub-steps (see computeStepWindow).
+//     Each window longer than the sub-step maximum is divided into bounded,
+//     grid-aligned sub-steps (see computeStepWindow) — for every query with
+//     attribution enabled, model-level aggregations included, so the two
+//     views of the same window are computed over the same sub-windows.
 //  3. Return the per-window sets in an InferenceCostSetRange.
 //
 // The caller decides whether to accumulate the range into a single total (/total)
@@ -214,19 +216,29 @@ const defaultMaxAttributionStep = 5 * time.Minute
 // an unbounded number of metric queries. 2016 = one week of 5-minute steps.
 const maxAttributionSubSteps = 2016
 
-// shouldSubStep reports whether the request needs sub-stepping. Only
-// attribution queries are affected: model-level results are exact at any
-// window size, so non-attribution queries keep the single-pass path (and its
-// performance profile).
+// shouldSubStep reports whether the request needs sub-stepping. Every query
+// with attribution enabled is sub-stepped, model-level aggregations included:
+// the allocation layer's cost for a window is not additive across arbitrary
+// splits (see computeStepWindow), so the model-level total for a window only
+// reconciles with the dimension rows when both are computed over the same
+// sub-window decomposition. A model-only request over the same window as an
+// attribution request must therefore see the same sub-steps.
 func (qs *QueryService) shouldSubStep(req *QueryRequest) bool {
 	return qs.collector != nil && qs.collector.config != nil &&
-		qs.collector.config.AttributionEnabled && namesAttributionDimension(req)
+		qs.collector.config.AttributionEnabled
 }
 
 // attributionSubStep returns the sub-step duration for a step of the given
 // length: the configured maximum (default 5m), enlarged when the step would
 // otherwise exceed maxAttributionSubSteps sub-steps. A step shorter than the
 // maximum returns its own duration (computed in a single pass).
+//
+// When enlargement is needed it rounds UP to a whole multiple of the
+// configured maximum, never to a fractional duration: sub-step boundaries
+// must stay on the clock grid of the maximum (which matches the allocation
+// layer's resolution buckets by default), because each sub-window issues its
+// own allocation query and a boundary that straddles a resolution bucket
+// makes the per-sub-window costs non-additive (see computeStepWindow).
 func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration {
 	sub := defaultMaxAttributionStep
 	if qs.collector != nil && qs.collector.config != nil && qs.collector.config.MaxAttributionStep > 0 {
@@ -234,7 +246,8 @@ func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration 
 	}
 	if stepDur > sub {
 		if n := math.Ceil(stepDur.Seconds() / sub.Seconds()); n > maxAttributionSubSteps {
-			sub = stepDur / time.Duration(maxAttributionSubSteps)
+			k := math.Ceil(n / maxAttributionSubSteps)
+			sub = time.Duration(k) * sub
 		}
 	} else {
 		return stepDur
@@ -242,26 +255,59 @@ func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration 
 	return sub
 }
 
+// nextSubStepBoundary returns the first sub-step grid boundary strictly
+// after t, where the grid is the clock-aligned multiples of the sub-step
+// duration (for the default 5m sub-step: :00, :05, :10 ... past the epoch).
+func nextSubStepBoundary(t time.Time, sub time.Duration) time.Time {
+	secs := int64(sub.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	return time.Unix(nextGridMultiple(t.Unix(), secs), 0).UTC()
+}
+
+// nextGridMultiple returns the smallest multiple of step strictly greater
+// than n. Division floors (rather than truncating toward zero) so times
+// before the Unix epoch still land on the correct grid multiple.
+func nextGridMultiple(n, step int64) int64 {
+	q := n / step
+	if n < 0 && n%step != 0 {
+		q-- // floor the quotient for negative n
+	}
+	return (q + 1) * step
+}
+
 // computeStepWindow computes one Step-sized window of the request.
 //
-// For non-attribution requests it computes the window in a single pass.
+// Windows longer than the sub-step maximum are divided into sub-steps, on
+// the clock grid of the sub-step duration rather than relative to the window
+// start. Attribution is token-proportional, which is only fair while the
+// per-token rate is roughly constant: without sub-stepping, a window mixing
+// activity with idle (or one tenant's burst with another's) spreads cost
+// that one party did not cause onto them, and extending the window
+// retroactively grows earlier results. Sub-stepping bounds that blending and
+// makes the step's result the sum of its sub-windows.
 //
-// For attribution requests it divides the window into sub-steps of at most
-// the configured maximum. Attribution is token-proportional, which is only
-// fair while the per-token rate is roughly constant: without sub-stepping, a
-// window mixing activity with idle (or one tenant's burst with another's)
-// spreads cost that one party did not cause onto them, and extending the
-// window retroactively grows earlier results. Sub-stepping bounds that
-// blending and makes the step's result the sum of its sub-windows.
+// The grid alignment is not cosmetic. The allocation layer's data lives in
+// resolution buckets aligned to the clock (PROMETHEUS_QUERY_RESOLUTION_
+// SECONDS, 5m by default — the same granularity as the default sub-step),
+// and its proration for windows that straddle bucket boundaries is not
+// additive: a window counts the bucket containing its start (prorated by
+// overlap) and every fully contained bucket, but drops the bucket containing
+// its end. Sub-steps cut relative to the window start straddle buckets on
+// both sides, and the lab measured a 5-minute sub-window returning ~16% of
+// the cost of the same span aligned to the grid, which the integration
+// tests caught as release-gate reconciliation failures (dimension rows
+// summing far below the model-level total). Aligned to the grid, each
+// sub-window is exactly one resolution bucket and adjacent sub-windows sum
+// precisely to their union.
 //
 // Each sub-window is computed with its own allocation-layer query rather
 // than by scaling the step's whole-window costs by duration. Cost is not
-// uniform in time: usage cost concentrates where traffic ran (the calculator
-// zeroes usage in token-less sub-windows, so a scaled idle share would be
-// cleared there and tenant totals would stop reconciling with the model-level
-// total), and pods that start or stop mid-step should not accrue cost in
-// sub-windows where they did not exist. The price is two ComputeAllocation
-// calls per sub-window, bounded by maxAttributionSubSteps per step.
+// uniform in time: usage cost concentrates where traffic ran, and pods that
+// start or stop mid-step should not accrue cost in sub-windows where they
+// did not exist. The price is two ComputeAllocation calls per sub-window,
+// bounded by maxAttributionSubSteps per step.
 func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
 	stepDur := win.End().Sub(*win.Start())
 	if !qs.shouldSubStep(req) || stepDur <= qs.attributionSubStep(stepDur) {
@@ -279,7 +325,10 @@ func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest
 			return nil, fmt.Errorf("request cancelled at sub-window [%s, %s]: %w", subStart.Format(time.RFC3339), win.End().Format(time.RFC3339), err)
 		}
 
-		subEnd := subStart.Add(sub)
+		// End at the next grid boundary, or at the window end, whichever
+		// comes first: sub-windows are resolution buckets plus at most a
+		// short partial at each end of the window.
+		subEnd := nextSubStepBoundary(subStart, sub)
 		if subEnd.After(*win.End()) {
 			subEnd = *win.End()
 		}

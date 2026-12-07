@@ -505,10 +505,14 @@ type scalingQuerier struct {
 
 	lastStart time.Time
 	lastEnd   time.Time
+	// windows records every (start, end) pair ComputeAllocation was called
+	// with, in order, so tests can assert the sub-window boundaries.
+	windows [][2]time.Time
 }
 
 func (s *scalingQuerier) ComputeAllocation(start, end time.Time) (*opencost.AllocationSet, error) {
 	s.calls++
+	s.windows = append(s.windows, [2]time.Time{start, end})
 	cost := s.hourlyCost * end.Sub(start).Hours()
 	if s.usageScale != nil && start.Equal(s.lastStart) && end.Equal(s.lastEnd) {
 		cost *= s.usageScale(start, end)
@@ -775,7 +779,14 @@ func TestQuery_AttributionSubSteps_AllocationQueriedPerSubWindow(t *testing.T) {
 // TestQuery_NoAttributionDimensions_DoesNotSubStep verifies that model-level
 // queries keep the single-pass path: no attribution dimensions means no
 // sub-stepping and no extra metric queries.
-func TestQuery_NoAttributionDimensions_DoesNotSubStep(t *testing.T) {
+// TestQuery_NoAttributionDimensions_SubStepsLikeAttribution verifies that
+// model-only requests use the same sub-window decomposition as attribution
+// requests. The allocation layer's window costs are not additive across
+// arbitrary splits, so a model-level total only reconciles with the
+// dimension rows of an attribution query over the same window when both are
+// computed over the same sub-steps. What model-only requests keep skipping
+// is the attribution-dimension token query, whose results they discard.
+func TestQuery_NoAttributionDimensions_SubStepsLikeAttribution(t *testing.T) {
 	qs, allocQ, metricsQ := newSubStepTestService(t, 5*time.Minute)
 	start, end := subStepWindow()
 
@@ -793,16 +804,69 @@ func TestQuery_NoAttributionDimensions_DoesNotSubStep(t *testing.T) {
 	if len(setRange.InferenceCostSets) != 1 {
 		t.Errorf("expected 1 set, got %d", len(setRange.InferenceCostSets))
 	}
-	if metricsQ.promptCalls != 1 {
-		t.Errorf("prompt-token queries want 1 (single pass), got %d", metricsQ.promptCalls)
+	// 12 grid-aligned 5-minute sub-windows, each issuing its own metric query.
+	if metricsQ.promptCalls != 12 {
+		t.Errorf("prompt-token queries want 12 (one per sub-window), got %d", metricsQ.promptCalls)
 	}
 	// Model-only requests must not issue the attribution-dimension query at
 	// all: its results are discarded and it is unbounded by the sub-step cap.
 	if metricsQ.dimCalls != 0 {
 		t.Errorf("dimension-token queries want 0 for a model-only request, got %d", metricsQ.dimCalls)
 	}
-	if allocQ.calls != 2 {
-		t.Errorf("ComputeAllocation calls want 2, got %d", allocQ.calls)
+	// Two allocation queries per sub-window (allocation and usage bases).
+	if allocQ.calls != 24 {
+		t.Errorf("ComputeAllocation calls want 24 (2 per sub-window), got %d", allocQ.calls)
+	}
+}
+
+// TestComputeStepWindow_SubStepsOnResolutionGrid verifies that sub-step
+// boundaries land on the clock grid of the sub-step duration rather than on
+// offsets relative to the window start. The allocation layer's resolution
+// buckets are clock-aligned, and its proration for windows straddling bucket
+// boundaries drops the trailing partial bucket: sub-steps cut relative to
+// the window start straddle buckets on both sides and undercount
+// dramatically (a lab measurement returned ~16% of the aligned cost),
+// which the integration tests caught as dimension rows failing to reconcile
+// with model-level totals.
+func TestComputeStepWindow_SubStepsOnResolutionGrid(t *testing.T) {
+	qs, allocQ, _ := newSubStepTestService(t, 5*time.Minute)
+	// Start mid-bucket: a window-relative grid would cut at 17:07:06,
+	// 17:12:06, ...; the resolution grid cuts at 17:05:00, 17:10:00, ...
+	start := time.Date(2026, 12, 1, 17, 2, 6, 0, time.UTC)
+	end := start.Add(9*time.Minute + 30*time.Second) // 17:11:36
+
+	req := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisAllocation,
+		AggregateBy: []string{"model_name", "tenant_id"},
+		Step:        end.Sub(start),
+	}
+	if _, err := qs.query(context.Background(), req); err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+
+	b1 := time.Date(2026, 12, 1, 17, 5, 0, 0, time.UTC)
+	b2 := time.Date(2026, 12, 1, 17, 10, 0, 0, time.UTC)
+	want := [][2]time.Time{{start, b1}, {b1, b2}, {b2, end}}
+
+	// Each sub-window issues two allocation queries (idle-shared allocation,
+	// then usage) with identical windows; compare the deduplicated sequence.
+	var got [][2]time.Time
+	for _, w := range allocQ.windows {
+		if len(got) == 0 || got[len(got)-1] != w {
+			got = append(got, w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("sub-windows: want %v, got %v", want, got)
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("sub-window %d: want [%s, %s], got [%s, %s]",
+				i, w[0].Format(time.RFC3339), w[1].Format(time.RFC3339),
+				got[i][0].Format(time.RFC3339), got[i][1].Format(time.RFC3339))
+		}
 	}
 }
 
@@ -828,10 +892,16 @@ func TestAttributionSubStep_BoundedForLongWindows(t *testing.T) {
 		t.Errorf("sub-step for 1h want 5m, got %s", got)
 	}
 	// A 30-day step at 5m would need 8640 sub-steps; the bound (2016) forces
-	// the sub-step to enlarge to 30d/2016 = 20m (rounded down).
-	want := 30 * 24 * time.Hour / maxAttributionSubSteps
+	// the sub-step to enlarge to the smallest whole multiple of 5m that keeps
+	// the count within the bound: ceil(8640/2016) = 5, so 25m (1728 sub-steps).
+	// The multiple of the base keeps sub-step boundaries on the resolution
+	// grid; a fractional enlargement (30d/2016 = 20m34.3s) would not.
+	want := 25 * time.Minute
 	if got := qs.attributionSubStep(30 * 24 * time.Hour); got != want {
 		t.Errorf("sub-step for 30d want %s, got %s", want, got)
+	}
+	if n := (30 * 24 * time.Hour) / want; n > maxAttributionSubSteps {
+		t.Errorf("30d at %s needs %d sub-steps, over the bound %d", want, n, maxAttributionSubSteps)
 	}
 	// A step shorter than the max is computed in one pass (sub-step == step).
 	if got := qs.attributionSubStep(2 * time.Minute); got != 2*time.Minute {
