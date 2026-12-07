@@ -400,6 +400,100 @@ func TestQueryInferenceDimensionTokens_NewSeriesCountsFromZero(t *testing.T) {
 	}
 }
 
+// A series that exists but did not move during the window represents no
+// traffic in it: producer registries keep exporting idle identities'
+// counters at their last value, so a flat series is present in every later
+// window. Emitting an entry for it would surface a zero-token dimension row
+// (the phantom __unidentified__ row seen in the lab, from an idle identity's
+// static series), so a zero delta must produce no entry at all.
+func TestQueryInferenceDimensionTokens_ZeroDeltaSeriesEmitsNoEntry(t *testing.T) {
+	series := func(v string) string {
+		return `[{"metric":{"end_user":"alice","team_alias":"acme","api_key_alias":"rag","model":"gemma","instance":"a:4000"},"value":[1,"` + v + `"]}]`
+	}
+	got := queryDimensionTokensWith(t, series("286"), series("286"))
+
+	if len(got) != 0 {
+		t.Errorf("expected no entry for a flat series, got %v", got)
+	}
+}
+
+// metricPromClient answers start-of-window and window queries per metric
+// name, so one metric can be flat while another moves.
+type metricPromClient struct {
+	end   map[string]string
+	start map[string]string
+}
+
+func (c *metricPromClient) URL(ep string, args map[string]string) *url.URL {
+	return &url.URL{Scheme: "http", Host: "localhost:9090", Path: ep}
+}
+
+func (c *metricPromClient) Do(_ context.Context, req *http.Request) (*http.Response, []byte, error) {
+	q := req.URL.Query().Get("query")
+	table := c.end
+	if strings.HasPrefix(q, "last_over_time(") {
+		table = c.start
+	}
+	result := "[]"
+	for metric, resp := range table {
+		if strings.Contains(q, metric) {
+			result = resp
+			break
+		}
+	}
+	body := []byte(`{"status":"success","data":{"resultType":"vector","result":` + result + `}}`)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, body, nil
+}
+
+// An identity whose input series is flat but whose output series moved still
+// gets its dimension entry: the zero-delta skip must not drop the whole
+// identity, only the direction that did not move.
+func TestQueryInferenceDimensionTokens_FlatInputMovingOutputKeepsEntry(t *testing.T) {
+	t.Setenv("INFERENCE_ATTRIBUTION_ENABLED", "true")
+	t.Setenv("INFERENCE_ATTRIBUTION_CONFIG_PATH", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_INPUT_TOKENS_SERIES", "litellm_input_tokens_metric_total")
+	t.Setenv("INFERENCE_ATTRIBUTION_OUTPUT_TOKENS_SERIES", "litellm_output_tokens_metric_total")
+	t.Setenv("INFERENCE_ATTRIBUTION_INPUT_TOKENS_ESTIMATED_SERIES", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_OUTPUT_TOKENS_ESTIMATED_SERIES", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_TENANT_LABEL", "team_alias")
+	t.Setenv("INFERENCE_ATTRIBUTION_WORKLOAD_LABEL", "api_key_alias")
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_LABEL", "end_user")
+	t.Setenv("INFERENCE_ATTRIBUTION_MODEL_LABEL", "model")
+	t.Setenv("INFERENCE_ATTRIBUTION_NAMESPACE_LABEL", "deployment_namespace")
+
+	series := func(v string) string {
+		return `[{"metric":{"end_user":"alice","team_alias":"acme","api_key_alias":"rag","model":"gemma","instance":"a:4000"},"value":[1,"` + v + `"]}]`
+	}
+	client := &metricPromClient{
+		end:   map[string]string{"litellm_input_tokens_metric_total": series("286"), "litellm_output_tokens_metric_total": series("16")},
+		start: map[string]string{"litellm_input_tokens_metric_total": series("286"), "litellm_output_tokens_metric_total": series("10")},
+	}
+	cfg := &OpenCostPrometheusConfig{ClusterLabel: "cluster_id"}
+	querier := newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg))
+
+	res, err := querier.QueryInferenceDimensionTokens(time.Now().Add(-60*time.Second), time.Now()).Await()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res) != 1 {
+		t.Fatalf("expected exactly one dimension result, got %d", len(res))
+	}
+	if len(res[0].Values) != 1 {
+		t.Fatalf("expected exactly one dimension entry, got %d: %v", len(res[0].Values), res[0].Values)
+	}
+	for key, tokens := range res[0].Values {
+		if key.TenantID != "acme" || key.WorkloadID != "rag" {
+			t.Errorf("unexpected identity: %+v", key)
+		}
+		if tokens.PromptTokens != 0 {
+			t.Errorf("flat input series must contribute no prompt tokens, got %v", tokens.PromptTokens)
+		}
+		if tokens.CompletionTokens != 6 {
+			t.Errorf("moving output series must contribute its delta, want 6, got %v", tokens.CompletionTokens)
+		}
+	}
+}
+
 // A negative delta is a counter reset; the post-reset value is the activity.
 func TestQueryInferenceDimensionTokens_CounterReset(t *testing.T) {
 	end := `[{"metric":{"end_user":"alice","team_alias":"acme","api_key_alias":"rag","model":"gemma","instance":"a:4000"},"value":[1,"30"]}]`

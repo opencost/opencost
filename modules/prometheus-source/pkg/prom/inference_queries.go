@@ -460,6 +460,21 @@ func queryDimensionSeries(
 
 		delta := deltas[i]
 
+		// A series that exists but did not increase during the window
+		// represents no traffic in it. Producer registries keep exporting
+		// idle identities' counters at their last value — a monotonic
+		// counter that stops increasing is still live — so zero-delta
+		// series are routine in every window, not exceptional. Creating an
+		// entry for one would emit a zero-token dimension row for every
+		// identity that ever sent traffic, in every query window for as
+		// long as its series is exported. Skip instead: an entry is created
+		// only when a series actually moved. An identity whose input series
+		// is flat but whose output series moved still gets its entry, from
+		// the output series' own call into this function.
+		if delta == 0 {
+			continue
+		}
+
 		key := source.InferenceDimensionKey{
 			Producer:     mapping.Name,
 			UserID:       userID,
