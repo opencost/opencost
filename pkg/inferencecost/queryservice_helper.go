@@ -106,6 +106,15 @@ func ParseInferenceCostTimeseriesRequest(qp mapper.PrimitiveMap) (*QueryRequest,
 // AccumulateOption. When AccumulateOptionNone is given (or not recognised),
 // the full window duration is used so the loop produces a single pass.
 //
+// The full-window default is only safe because every query flows through
+// computeStepWindow, which sub-steps attribution requests on the allocation
+// resolution grid (see shouldSubStep). Attributing cost over an undivided
+// window smears it by whole-window token shares and reintroduces the
+// non-compositional behavior of issue #4277, so any future caller using this
+// step without going through computeStepWindow must sub-step itself. Capping
+// the default here would not fix that: alignment to the resolution grid, not
+// step size, is what keeps sub-window costs additive.
+//
 // This is a local reimplementation of the package-private helpers in
 // pkg/costmodel (resolveStepFromQuery / resolveStepForAccumulate) — kept here
 // to preserve the domain package's self-containment.
