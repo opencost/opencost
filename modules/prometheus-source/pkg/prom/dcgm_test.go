@@ -33,7 +33,7 @@ func TestDCGMQueries_ReadBothMetricNames(t *testing.T) {
 				_, err := q.QueryGPUsUsageAvg(start, end).Await()
 				return err
 			},
-			want: `avg(avg_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!=""}[1h]) or avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[1h])) by (container, pod, namespace, pod_uid, cluster_id)`,
+			want: `avg((sum_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!=""}[1h]) + sum_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[1h]) or sum_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!=""}[1h]) or sum_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[1h])) / (count_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!=""}[1h]) + count_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[1h]) or count_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!=""}[1h]) or count_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[1h]))) by (container, pod, namespace, pod_uid, cluster_id)`,
 		},
 		{
 			name: "QueryGPUsUsageMax",
@@ -41,7 +41,7 @@ func TestDCGMQueries_ReadBothMetricNames(t *testing.T) {
 				_, err := q.QueryGPUsUsageMax(start, end).Await()
 				return err
 			},
-			want: `max(max_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!=""}[1h]) or max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[1h])) by (container, pod, namespace, pod_uid, cluster_id)`,
+			want: `max((max_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!=""}[1h]) >= max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[1h]) or max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[1h]) or max_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!=""}[1h]))) by (container, pod, namespace, pod_uid, cluster_id)`,
 		},
 		{
 			name: "QueryDCGMDeviceInfo",
@@ -65,7 +65,7 @@ func TestDCGMQueries_ReadBothMetricNames(t *testing.T) {
 				_, err := q.QueryDCGMContainerUsageAvg(start, end).Await()
 				return err
 			},
-			want: `avg(avg_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!="", cluster_id="k"}[1h]) or avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", cluster_id="k"}[1h])) by (UUID, pod_uid, container, cluster_id)`,
+			want: `avg((sum_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!="", cluster_id="k"}[1h]) + sum_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", cluster_id="k"}[1h]) or sum_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!="", cluster_id="k"}[1h]) or sum_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", cluster_id="k"}[1h])) / (count_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!="", cluster_id="k"}[1h]) + count_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", cluster_id="k"}[1h]) or count_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!="", cluster_id="k"}[1h]) or count_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", cluster_id="k"}[1h]))) by (UUID, pod_uid, container, cluster_id)`,
 		},
 		{
 			name: "QueryDCGMContainerUsageMax",
@@ -73,7 +73,7 @@ func TestDCGMQueries_ReadBothMetricNames(t *testing.T) {
 				_, err := q.QueryDCGMContainerUsageMax(start, end).Await()
 				return err
 			},
-			want: `max(max_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!="", cluster_id="k"}[1h]) or max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", cluster_id="k"}[1h])) by (UUID, pod_uid, container, cluster_id)`,
+			want: `max((max_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!="", cluster_id="k"}[1h]) >= max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", cluster_id="k"}[1h]) or max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", cluster_id="k"}[1h]) or max_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{container!="", cluster_id="k"}[1h]))) by (UUID, pod_uid, container, cluster_id)`,
 		},
 		{
 			name: "QueryGPUInfo",

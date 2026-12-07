@@ -1190,7 +1190,7 @@ func (pds *PrometheusMetricsQuerier) QueryGPUsUsageAvg(start, end time.Time) *so
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	usage := dcgmEither(fmt.Sprintf(`avg_over_time(<metric>{container!=""}[%s])`, durStr), dcgmGREngineActiveMetrics)
+	usage := dcgmAvgOverTime(`{container!=""}`, durStr)
 	queryGPUsUsageAvg := fmt.Sprintf(queryFmtGPUsUsageAvg, usage, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryGPUsUsageAvg)
 
@@ -1209,7 +1209,7 @@ func (pds *PrometheusMetricsQuerier) QueryGPUsUsageMax(start, end time.Time) *so
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	usage := dcgmEither(fmt.Sprintf(`max_over_time(<metric>{container!=""}[%s])`, durStr), dcgmGREngineActiveMetrics)
+	usage := dcgmMaxOverTime(`{container!=""}`, durStr)
 	queryGPUsUsageMax := fmt.Sprintf(queryFmtGPUsUsageMax, usage, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryGPUsUsageMax)
 
@@ -1303,7 +1303,7 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMContainerUsageAvg(start, end time.
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	usage := dcgmEither(fmt.Sprintf(`avg_over_time(<metric>{container!="", %s}[%s])`, cfg.ClusterFilter, durStr), dcgmGREngineActiveMetrics)
+	usage := dcgmAvgOverTime(fmt.Sprintf(`{container!="", %s}`, cfg.ClusterFilter), durStr)
 	queryDCGMContainerUsageAvg := fmt.Sprintf(queryFmtDCGMContainerUsageAvg, usage, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryDCGMContainerUsageAvg)
 
@@ -1322,7 +1322,7 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMContainerUsageMax(start, end time.
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	usage := dcgmEither(fmt.Sprintf(`max_over_time(<metric>{container!="", %s}[%s])`, cfg.ClusterFilter, durStr), dcgmGREngineActiveMetrics)
+	usage := dcgmMaxOverTime(fmt.Sprintf(`{container!="", %s}`, cfg.ClusterFilter), durStr)
 	queryDCGMContainerUsageMax := fmt.Sprintf(queryFmtDCGMContainerUsageMax, usage, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryDCGMContainerUsageMax)
 
