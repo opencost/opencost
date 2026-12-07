@@ -53,6 +53,72 @@ func newRecordingQuerier() (*PrometheusMetricsQuerier, *recordingPromClient) {
 	return newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg)), client
 }
 
+// TestQueryInferenceDimensionTokens_ClusterFilterScopesSelectors verifies
+// that every selector queryDimensionSeriesDeltas issues is scoped to this
+// cluster's series when a cluster filter is configured
+// (CURRENT_CLUSTER_ID_FILTER_ENABLED against a shared Prometheus endpoint).
+// The dimension identities are built from the series labels without the
+// cluster label, so an unscoped selector would merge other clusters'
+// traffic into this cluster's tenant costs.
+// TestQueryInferenceCacheConfig_ClusterFilterScopesSelectors verifies the
+// cache-config join (and its diagnostic fallback) is scoped to this cluster's
+// series too: the join key is (namespace, pod) without a cluster label, so an
+// unscoped join against a shared Prometheus endpoint could adopt another
+// cluster's prefix-caching setting for the same model and namespace.
+func TestQueryInferenceCacheConfig_ClusterFilterScopesSelectors(t *testing.T) {
+	client := &recordingPromClient{}
+	cfg := &OpenCostPrometheusConfig{
+		ClusterLabel:  "cluster_id",
+		ClusterFilter: `cluster_id="my-cluster"`,
+	}
+	querier := newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg))
+
+	if _, err := querier.QueryInferenceCacheConfig(time.Now()).Await(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	queries := client.recorded()
+	if len(queries) == 0 {
+		t.Fatal("no queries recorded")
+	}
+	for _, q := range queries {
+		if !strings.Contains(q, `cluster_id="my-cluster"`) {
+			t.Errorf("query not scoped to this cluster: %s", q)
+		}
+	}
+}
+
+func TestQueryInferenceDimensionTokens_ClusterFilterScopesSelectors(t *testing.T) {
+	t.Setenv("INFERENCE_ATTRIBUTION_ENABLED", "true")
+	t.Setenv("INFERENCE_ATTRIBUTION_CONFIG_PATH", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_INPUT_TOKENS_SERIES", "litellm_input_tokens_metric_total")
+	t.Setenv("INFERENCE_ATTRIBUTION_OUTPUT_TOKENS_SERIES", "litellm_output_tokens_metric_total")
+
+	client := &recordingPromClient{}
+	cfg := &OpenCostPrometheusConfig{
+		ClusterLabel:  "cluster_id",
+		ClusterFilter: `cluster_id="my-cluster"`,
+	}
+	querier := newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg))
+
+	start := time.Now().Add(-60 * time.Second)
+	end := time.Now()
+	if _, err := querier.QueryInferenceDimensionTokens(start, end).Await(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	queries := client.recorded()
+	if len(queries) == 0 {
+		t.Fatal("no queries recorded")
+	}
+	for _, q := range queries {
+		if !strings.Contains(q, `litellm_input_tokens_metric_total{cluster_id="my-cluster"}`) &&
+			!strings.Contains(q, `litellm_output_tokens_metric_total{cluster_id="my-cluster"}`) {
+			t.Errorf("query not scoped to this cluster: %s", q)
+		}
+	}
+}
+
 // TestQueryInferenceProcessingTime_MetricSelection pins the vLLM metric each
 // processing-time query reads.
 //

@@ -294,6 +294,19 @@ var maxRawSampleChunkSeconds int64 = 6 * 3600
 // The delta is taken per series, before any grouping, so a counter reset on one
 // replica does not corrupt the others. A series with no sample at the start of
 // the window is treated as new (start value 0).
+// clusterScopedMetric returns the metric selector scoped to this cluster's
+// series when a cluster filter is configured (CURRENT_CLUSTER_ID_FILTER_
+// ENABLED). The inference queries build dimension identities from the series
+// labels without the cluster label, so against a shared Prometheus endpoint
+// an unscoped selector would merge other clusters' traffic into this
+// cluster's tenant costs.
+func clusterScopedMetric(ctx *Context, metric string) string {
+	if f := ctx.config.ClusterFilter; f != "" {
+		return metric + "{" + f + "}"
+	}
+	return metric
+}
+
 func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Time) ([]*source.QueryResult, []float64, error) {
 	effectiveEnd := end
 	if now := time.Now(); end.After(now) {
@@ -330,7 +343,7 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 	if startLookbackSeconds < minBoundaryLookbackSeconds {
 		startLookbackSeconds = minBoundaryLookbackSeconds
 	}
-	startQuery := fmt.Sprintf("last_over_time(%s[%ds] @ %d)", metric, startLookbackSeconds, startUnix)
+	startQuery := fmt.Sprintf("last_over_time(%s[%ds] @ %d)", clusterScopedMetric(ctx, metric), startLookbackSeconds, startUnix)
 	rawStart, _, err := ctx.query(startQuery, effectiveEnd)
 	if err != nil {
 		return nil, nil, fmt.Errorf("start-of-window query for %s: %w", metric, err)
@@ -380,7 +393,7 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 		chunkStart := start.Add(time.Duration(offset) * time.Second)
 		chunkEnd := chunkStart.Add(time.Duration(chunkDur) * time.Second)
 
-		chunkQuery := fmt.Sprintf("%s[%ds] @ %d", metric, chunkDur, chunkEnd.Unix())
+		chunkQuery := fmt.Sprintf("%s[%ds] @ %d", clusterScopedMetric(ctx, metric), chunkDur, chunkEnd.Unix())
 		rawChunk, _, err := ctx.query(chunkQuery, chunkEnd)
 		if err != nil {
 			return nil, nil, fmt.Errorf("window query for %s: %w", metric, err)
@@ -621,13 +634,16 @@ func queryCounterDelta(ctx *Context, metric string, start, end time.Time) (map[s
 func queryCacheConfigs(ctx *Context, t time.Time) (map[string]*source.InferenceCacheConfig, error) {
 	// Join cache_config_info (has enable_prefix_caching label) with
 	// prompt_tokens_total (has model_name) using namespace+pod as the join key.
-	query := `
+	// Both sides are scoped to this cluster's series: the join key carries no
+	// cluster label, so against a shared Prometheus endpoint an unscoped join
+	// would match another cluster's pods with the same namespace and name.
+	query := fmt.Sprintf(`
 		max by (model_name, namespace, enable_prefix_caching) (
-			sum by (model_name, namespace, pod) (vllm:prompt_tokens_total)
+			sum by (model_name, namespace, pod) (%s)
 			* on (namespace, pod) group_left(enable_prefix_caching)
-			max by (namespace, pod, enable_prefix_caching) (vllm:cache_config_info)
+			max by (namespace, pod, enable_prefix_caching) (%s)
 		)
-	`
+	`, clusterScopedMetric(ctx, "vllm:prompt_tokens_total"), clusterScopedMetric(ctx, "vllm:cache_config_info"))
 
 	raw, _, err := ctx.query(query, t)
 	if err != nil {
@@ -662,7 +678,7 @@ func queryCacheConfigs(ctx *Context, t time.Time) (map[string]*source.InferenceC
 	// failure due to pod-label mismatch between cache_config_info and prompt_tokens_total.
 	// Only run the diagnostic query when the join produced nothing; skip it on the happy path.
 	if len(out) == 0 {
-		rawQuery := `max by (namespace) (vllm:cache_config_info)`
+		rawQuery := fmt.Sprintf("max by (namespace) (%s)", clusterScopedMetric(ctx, "vllm:cache_config_info"))
 		rawResult, _, rawErr := ctx.query(rawQuery, t)
 		if rawErr == nil {
 			diagResults := NewQueryResults(rawQuery, rawResult, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
