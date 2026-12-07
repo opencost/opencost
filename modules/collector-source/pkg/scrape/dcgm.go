@@ -77,7 +77,9 @@ func renameDCGMMetrics(updates []metric.Update) {
 	}
 }
 
-// seriesKey identifies a series by its metric name and labels.
+// seriesKey identifies a series by its metric name and labels. Label names and
+// values are quoted, so a value that contains a separator cannot make two
+// different label sets produce the same key.
 func seriesKey(name string, labels map[string]string) string {
 	keys := make([]string, 0, len(labels))
 	for key := range labels {
@@ -88,10 +90,10 @@ func seriesKey(name string, labels map[string]string) string {
 	var b strings.Builder
 	b.WriteString(name)
 	for _, key := range keys {
-		b.WriteString("|")
-		b.WriteString(key)
+		b.WriteString(",")
+		b.WriteString(strconv.Quote(key))
 		b.WriteString("=")
-		b.WriteString(labels[key])
+		b.WriteString(strconv.Quote(labels[key]))
 	}
 	return b.String()
 }

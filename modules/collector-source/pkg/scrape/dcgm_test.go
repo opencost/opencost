@@ -241,6 +241,13 @@ func Test_renameDCGMMetrics(t *testing.T) {
 			},
 			want: []string{metric.DCGMFIPROFGRENGINEUTILRATIO, metric.DCGMFIPROFGRENGINEACTIVE},
 		},
+		"label values with separators do not look like another series": {
+			updates: []metric.Update{
+				{Name: metric.DCGMFIPROFGRENGINEUTILRATIO, Labels: map[string]string{"UUID": "GPU-1", "a": "x|b=y"}},
+				{Name: metric.DCGMFIPROFGRENGINEACTIVE, Labels: map[string]string{"UUID": "GPU-1", "a": "x", "b": "y"}},
+			},
+			want: []string{metric.DCGMFIPROFGRENGINEACTIVE, metric.DCGMFIPROFGRENGINEACTIVE},
+		},
 		"different GPUs under different names are both kept": {
 			updates: []metric.Update{
 				{Name: metric.DCGMFIPROFGRENGINEUTILRATIO, Labels: gpu1},
