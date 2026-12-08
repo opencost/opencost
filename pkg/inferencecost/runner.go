@@ -5,7 +5,27 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/source"
 )
+
+type queryResolutionProvider interface {
+	QueryResolution() time.Duration
+}
+
+// EffectiveQueryResolution returns the effective query step for ds. Data
+// sources whose underlying queries round their step (such as Prometheus, which
+// uses whole-minute DataResolutionMinutes with a 1m minimum) can implement
+// QueryResolution() so the runner aligns to the actual query grid without
+// applying Prometheus-specific rounding to other data sources.
+func EffectiveQueryResolution(ds source.OpenCostDataSource) time.Duration {
+	if ds == nil {
+		return 0
+	}
+	if p, ok := ds.(queryResolutionProvider); ok {
+		return p.QueryResolution()
+	}
+	return ds.Resolution()
+}
 
 // Runner periodically drives the collect → calculate → export pipeline.
 type Runner struct {
@@ -73,7 +93,14 @@ func (r *Runner) windowDuration() time.Duration {
 func (r *Runner) queryWindow(now time.Time) (start, end time.Time) {
 	end = now.UTC()
 	if r.resolution > 0 {
-		end = end.Truncate(r.resolution)
+		// Align to the Unix epoch (matching Prometheus subquery step alignment)
+		// rather than time.Time.Truncate, which aligns to year 1 and diverges
+		// for resolutions that do not evenly divide a day (e.g. 7m).
+		rem := end.UnixNano() % int64(r.resolution)
+		if rem < 0 {
+			rem += int64(r.resolution)
+		}
+		end = end.Add(-time.Duration(rem))
 	}
 	return end.Add(-r.windowDuration()), end
 }

@@ -78,6 +78,14 @@ func TestRunnerQueryWindow(t *testing.T) {
 			expectedEnd:   time.Date(2026, 11, 5, 10, 7, 0, 0, time.UTC),
 		},
 		{
+			name:          "7m resolution aligns to Unix epoch not year 1",
+			interval:      2 * time.Minute,
+			resolution:    7 * time.Minute,
+			now:           time.Date(2026, 11, 5, 10, 7, 23, 0, time.UTC),
+			expectedStart: time.Date(2026, 11, 5, 9, 55, 0, 0, time.UTC),
+			expectedEnd:   time.Date(2026, 11, 5, 10, 2, 0, 0, time.UTC),
+		},
+		{
 			name:          "zero resolution keeps unaligned interval",
 			interval:      2 * time.Minute,
 			resolution:    0,
@@ -97,8 +105,59 @@ func TestRunnerQueryWindow(t *testing.T) {
 			if !end.Equal(tc.expectedEnd) {
 				t.Errorf("end = %v, want %v", end, tc.expectedEnd)
 			}
+			if tc.resolution > 0 {
+				if rem := end.UnixNano() % int64(tc.resolution); rem != 0 {
+					t.Errorf("end %v is not aligned to Unix epoch step %v (rem=%v)", end, tc.resolution, time.Duration(rem))
+				}
+			}
 		})
 	}
+}
+
+type mockQueryResolutionDataSource struct {
+	*source.MockOpenCostDataSource
+	queryResolution time.Duration
+}
+
+func (m *mockQueryResolutionDataSource) QueryResolution() time.Duration {
+	return m.queryResolution
+}
+
+func TestEffectiveQueryResolution(t *testing.T) {
+	t.Run("nil data source", func(t *testing.T) {
+		if got := EffectiveQueryResolution(nil); got != 0 {
+			t.Errorf("EffectiveQueryResolution(nil) = %v, want 0", got)
+		}
+	})
+
+	t.Run("uses QueryResolution when provided (e.g. Prometheus 90s -> 1m effective step)", func(t *testing.T) {
+		base := source.NewMockOpenCostDataSource()
+		base.ResolutionValue = 90 * time.Second
+		ds := &mockQueryResolutionDataSource{
+			MockOpenCostDataSource: base,
+			queryResolution:        1 * time.Minute,
+		}
+		if got := EffectiveQueryResolution(ds); got != time.Minute {
+			t.Errorf("EffectiveQueryResolution() = %v, want 1m", got)
+		}
+
+		// With effective 1m step and 2m interval, window stays 2m aligned to 1m grid.
+		r := NewRunner(nil, nil, nil, 2*time.Minute, EffectiveQueryResolution(ds))
+		start, end := r.queryWindow(time.Date(2026, 11, 5, 10, 7, 45, 0, time.UTC))
+		wantStart := time.Date(2026, 11, 5, 10, 5, 0, 0, time.UTC)
+		wantEnd := time.Date(2026, 11, 5, 10, 7, 0, 0, time.UTC)
+		if !start.Equal(wantStart) || !end.Equal(wantEnd) {
+			t.Errorf("window = [%v, %v], want [%v, %v]", start, end, wantStart, wantEnd)
+		}
+	})
+
+	t.Run("preserves raw Resolution for non-Prometheus data sources", func(t *testing.T) {
+		ds := source.NewMockOpenCostDataSource()
+		ds.ResolutionValue = 90 * time.Second
+		if got := EffectiveQueryResolution(ds); got != 90*time.Second {
+			t.Errorf("EffectiveQueryResolution() = %v, want 90s", got)
+		}
+	})
 }
 
 func TestRunnerRunOnceAlignsWindowToResolution(t *testing.T) {
