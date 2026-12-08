@@ -1,11 +1,14 @@
 package costmodel
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/opencost/opencost/core/pkg/clusters"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/core/pkg/util/promutil"
+	"k8s.io/apimachinery/pkg/version"
 )
 
 func TestClusterInfoLabels(t *testing.T) {
@@ -52,5 +55,51 @@ func TestWriteClusterProfile(t *testing.T) {
 
 	if _, ok := clusterInfo[clusters.ClusterInfoProfileKey]; !ok {
 		t.Errorf("Expected profile key %s to be present", clusters.ClusterInfoProfileKey)
+	}
+}
+
+type fakeVersionGetter struct {
+	calls int
+	info  *version.Info
+	err   error
+}
+
+func (f *fakeVersionGetter) ServerVersion() (*version.Info, error) {
+	f.calls++
+	return f.info, f.err
+}
+
+func TestServerVersionIsCached(t *testing.T) {
+	g := &fakeVersionGetter{info: &version.Info{Major: "1", Minor: "29+"}}
+	p := &localClusterInfoProvider{versionGetter: g}
+
+	for i := 0; i < 5; i++ {
+		v, err := p.serverVersion()
+		if err != nil || v != "1.29+" {
+			t.Fatalf("unexpected result %q, %v", v, err)
+		}
+	}
+	if g.calls != 1 {
+		t.Errorf("expected 1 API server call, got %d", g.calls)
+	}
+
+	// an expired entry is refreshed
+	p.versionAt = time.Now().Add(-2 * serverVersionTTL)
+	if _, err := p.serverVersion(); err != nil || g.calls != 2 {
+		t.Errorf("expected refresh after TTL, calls=%d err=%v", g.calls, err)
+	}
+}
+
+func TestServerVersionErrorNotCached(t *testing.T) {
+	g := &fakeVersionGetter{err: fmt.Errorf("boom")}
+	p := &localClusterInfoProvider{versionGetter: g}
+
+	for i := 0; i < 2; i++ {
+		if _, err := p.serverVersion(); err == nil {
+			t.Fatal("expected error")
+		}
+	}
+	if g.calls != 2 {
+		t.Errorf("failed lookups must be retried, got %d calls", g.calls)
 	}
 }
