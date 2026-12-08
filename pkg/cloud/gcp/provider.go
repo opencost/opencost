@@ -1065,28 +1065,7 @@ func (gcp *GCP) DownloadPricingData() error {
 		inputkeys[key.Features()] = key
 	}
 
-	pvList := gcp.Clientset.GetAllPersistentVolumes()
-	storageClasses := gcp.Clientset.GetAllStorageClasses()
-	storageClassMap := make(map[string]map[string]string)
-	for _, storageClass := range storageClasses {
-		params := storageClass.Parameters
-		storageClassMap[storageClass.Name] = params
-		if storageClass.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" || storageClass.Annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true" {
-			storageClassMap["default"] = params
-			storageClassMap[""] = params
-		}
-	}
-
-	pvkeys := make(map[string]models.PVKey)
-	for _, pv := range pvList {
-		params, ok := storageClassMap[pv.Spec.StorageClassName]
-		if !ok {
-			log.DedupedWarningf(5, "Unable to find params for storageClassName %s", pv.Name)
-			continue
-		}
-		key := gcp.GetPVKey(pv, params, defaultRegion)
-		pvkeys[key.Features()] = key
-	}
+	pvkeys := gcp.pvPricingKeys(defaultRegion)
 
 	reserved, err := gcp.getReservedInstances()
 	if err != nil {
@@ -1414,6 +1393,34 @@ func (gcp *GCP) getReservedInstances() ([]*GCPReservedInstance, error) {
 	}
 
 	return results, nil
+}
+
+// pvPricingKeys returns the PV pricing keys to request from the billing catalog: one for
+// each persistent volume in the cluster, keyed by region and disk type.
+func (gcp *GCP) pvPricingKeys(defaultRegion string) map[string]models.PVKey {
+	pvList := gcp.Clientset.GetAllPersistentVolumes()
+	storageClasses := gcp.Clientset.GetAllStorageClasses()
+	storageClassMap := make(map[string]map[string]string)
+	for _, storageClass := range storageClasses {
+		params := storageClass.Parameters
+		storageClassMap[storageClass.Name] = params
+		if storageClass.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" || storageClass.Annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true" {
+			storageClassMap["default"] = params
+			storageClassMap[""] = params
+		}
+	}
+
+	pvkeys := make(map[string]models.PVKey)
+	for _, pv := range pvList {
+		params, ok := storageClassMap[pv.Spec.StorageClassName]
+		if !ok {
+			log.DedupedWarningf(5, "Unable to find params for storageClassName %s", pv.Name)
+			continue
+		}
+		key := gcp.GetPVKey(pv, params, defaultRegion)
+		pvkeys[key.Features()] = key
+	}
+	return pvkeys
 }
 
 // gcpDiskType describes a Compute Engine disk type: the StorageClass "type" parameter
