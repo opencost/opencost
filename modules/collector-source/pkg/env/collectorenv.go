@@ -7,6 +7,7 @@ import (
 const (
 	CollectorEnvVarPrefix   = "COLLECTOR_"
 	CollectorScrapeInterval = "COLLECTOR_SCRAPE_INTERVAL"
+	CollectorRestoreWorkers = "COLLECTOR_RESTORE_WORKERS"
 	NetworkPortEnvVar       = "NETWORK_PORT"
 )
 
@@ -28,4 +29,10 @@ func GetCollectionResolution1dRetention() int {
 
 func GetCollectorScrapeIntervalSeconds() string {
 	return env.Get(CollectorScrapeInterval, "30s")
+}
+
+// GetCollectorRestoreWorkers returns the number of workers that read and decode WAL files
+// at startup. It returns 0 when the variable is unset, and the WAL then uses its default.
+func GetCollectorRestoreWorkers() int {
+	return env.GetInt(CollectorRestoreWorkers, 0)
 }
