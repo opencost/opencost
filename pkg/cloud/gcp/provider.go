@@ -1051,6 +1051,7 @@ func (gcp *GCP) DownloadPricingData() error {
 	inputkeys := make(map[string]models.Key)
 
 	defaultRegion := "" // Sometimes, PVs may be missing the region label. In that case assume that they are in the same region as the nodes
+	nodeRegions := make(map[string]struct{})
 	for _, n := range nodeList {
 		labels := n.Labels
 		if _, ok := labels["cloud.google.com/gke-nodepool"]; ok { // The node is part of a GKE nodepool, so you're paying a cluster management cost
@@ -1060,12 +1061,13 @@ func (gcp *GCP) DownloadPricingData() error {
 		r, _ := util.GetRegion(labels)
 		if r != "" {
 			defaultRegion = r
+			nodeRegions[r] = struct{}{}
 		}
 		key := gcp.GetKey(labels, n)
 		inputkeys[key.Features()] = key
 	}
 
-	pvkeys := gcp.pvPricingKeys(defaultRegion)
+	pvkeys := gcp.pvPricingKeys(nodeRegions, defaultRegion)
 
 	reserved, err := gcp.getReservedInstances()
 	if err != nil {
@@ -1396,8 +1398,11 @@ func (gcp *GCP) getReservedInstances() ([]*GCPReservedInstance, error) {
 }
 
 // pvPricingKeys returns the PV pricing keys to request from the billing catalog: one for
-// each persistent volume in the cluster, keyed by region and disk type.
-func (gcp *GCP) pvPricingKeys(defaultRegion string) map[string]models.PVKey {
+// each persistent volume in the cluster, plus every supported disk type in each of the
+// given regions. Pricing is downloaded again only for an unknown node type or on
+// /refreshPricing, so without the latter a PV whose disk type first appears after the
+// download would keep the default storage price until then.
+func (gcp *GCP) pvPricingKeys(regions map[string]struct{}, defaultRegion string) map[string]models.PVKey {
 	pvList := gcp.Clientset.GetAllPersistentVolumes()
 	storageClasses := gcp.Clientset.GetAllStorageClasses()
 	storageClassMap := make(map[string]map[string]string)
@@ -1419,6 +1424,25 @@ func (gcp *GCP) pvPricingKeys(defaultRegion string) map[string]models.PVKey {
 		}
 		key := gcp.GetPVKey(pv, params, defaultRegion)
 		pvkeys[key.Features()] = key
+	}
+
+	for region := range regions {
+		for _, dt := range gcpDiskTypes {
+			replicationTypes := []string{"none"}
+			if dt.hasRegional {
+				replicationTypes = append(replicationTypes, "regional-pd")
+			}
+			for _, rt := range replicationTypes {
+				key := &pvKey{
+					StorageClass:           dt.storageClassType,
+					StorageClassParameters: map[string]string{"type": dt.storageClassType, "replication-type": rt},
+					DefaultRegion:          region,
+				}
+				if _, ok := pvkeys[key.Features()]; !ok {
+					pvkeys[key.Features()] = key
+				}
+			}
+		}
 	}
 	return pvkeys
 }

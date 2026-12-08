@@ -6,9 +6,11 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	v1 "k8s.io/api/core/v1"
 )
 
 // test/disk_skus.json holds real us-east4 Cloud Billing Catalog SKUs: the capacity SKU of every
@@ -154,4 +156,67 @@ func TestSkuHourlyPricePerGiB(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = skuHourlyPricePerGiB(sku("not-a-number", 0))
 	assert.False(t, ok)
+}
+
+func TestGCP_pvPricingKeys(t *testing.T) {
+	gcp := &GCP{Clientset: &clustercache.MockClusterCache{
+		StorageClasses: []*clustercache.StorageClass{{
+			Name:        "standard-rwo",
+			Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": "true"},
+			Parameters:  map[string]string{"type": "pd-balanced"},
+		}},
+		PersistentVolumes: []*clustercache.PersistentVolume{
+			{
+				Name: "pv-default-region",
+				Spec: v1.PersistentVolumeSpec{
+					StorageClassName:       "standard-rwo",
+					PersistentVolumeSource: v1.PersistentVolumeSource{GCEPersistentDisk: &v1.GCEPersistentDiskVolumeSource{PDName: "disk-1"}},
+				},
+			},
+			{
+				// A PV in a region with no nodes is still priced from its own label.
+				Name:   "pv-labeled-region",
+				Labels: map[string]string{"topology.kubernetes.io/region": "europe-west1"},
+				Spec:   v1.PersistentVolumeSpec{StorageClassName: "standard-rwo"},
+			},
+		},
+	}}
+
+	keys := gcp.pvPricingKeys(map[string]struct{}{"us-east4": {}, "us-west4": {}}, "us-east4")
+
+	// Every supported type in every node region: 3 types zonal + regional, 6 zonal only.
+	for _, region := range []string{"us-east4", "us-west4"} {
+		for _, token := range []string{
+			"pdstandard", "pdstandard,regional", "pdbalanced", "pdbalanced,regional", "ssd", "ssd,regional",
+			"pdextreme", "hyperdiskbalanced", "hyperdiskbalancedha", "hyperdiskextreme", "hyperdiskml", "hyperdiskthroughput",
+		} {
+			assert.Contains(t, keys, region+","+token)
+		}
+	}
+	assert.Contains(t, keys, "europe-west1,pdbalanced")
+	assert.Len(t, keys, 2*12+1)
+
+	// The key of an existing PV is kept rather than replaced by a synthetic one.
+	assert.Equal(t, "disk-1", keys["us-east4,pdbalanced"].ID())
+}
+
+// A PV whose disk type didn't exist in the cluster at download time is still priced
+// from the billing catalog, not with the default storage price.
+func TestGCP_PVPricing_DiskTypeAddedAfterDownload(t *testing.T) {
+	gcp := &GCP{Clientset: &clustercache.MockClusterCache{}} // no PVs at download time
+
+	fileBytes, err := os.ReadFile("./test/disk_skus.json")
+	require.NoError(t, err)
+	pricing, _, err := gcp.parsePage(bytes.NewReader(fileBytes), map[string]models.Key{},
+		gcp.pvPricingKeys(map[string]struct{}{"us-east4": {}}, "us-east4"))
+	require.NoError(t, err)
+	gcp.Pricing = pricing
+
+	newPV := &clustercache.PersistentVolume{Spec: v1.PersistentVolumeSpec{StorageClassName: "premium-rwo"}}
+	pv, err := gcp.PVPricing(gcp.GetPVKey(newPV, map[string]string{"type": "pd-ssd"}, "us-east4"))
+	require.NoError(t, err)
+	require.NotNil(t, pv)
+	hourly, err := strconv.ParseFloat(pv.Cost, 64)
+	require.NoError(t, err)
+	assert.InDelta(t, 0.187/730, hourly, 1e-12)
 }
