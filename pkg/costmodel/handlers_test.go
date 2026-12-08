@@ -121,3 +121,12 @@ func TestAssetsHandlers_InvalidFilter_Returns400(t *testing.T) {
 		})
 	}
 }
+
+func TestComputeAssetsFromCostmodel_NilFilter_ReturnsError(t *testing.T) {
+	start := time.Now().Add(-time.Hour)
+	end := time.Now()
+
+	// Accesses has no Model: a nil filter must be rejected before ComputeAssets runs.
+	_, err := (&Accesses{}).ComputeAssetsFromCostmodel(opencost.NewClosedWindow(start, end), nil)
+	require.ErrorContains(t, err, "unexpected nil filter")
+}

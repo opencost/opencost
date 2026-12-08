@@ -86,20 +86,22 @@ func parseAssetFilter(filterString string) (opencost.AssetMatcher, error) {
 
 	tree, err := assetfilter.NewAssetFilterParser().Parse(filterString)
 	if err != nil {
-		return nil, fmt.Errorf("err parsing filter '%s': %v", filterString, err)
+		return nil, fmt.Errorf("err parsing filter '%s': %w", filterString, err)
 	}
 	filter, err := opencost.NewAssetMatchCompiler().Compile(tree)
 	if err != nil {
-		return nil, fmt.Errorf("err compiling filter '%s': %v", filterString, err)
-	}
-	if filter == nil {
-		return nil, fmt.Errorf("unexpected nil filter")
+		return nil, fmt.Errorf("err compiling filter '%s': %w", filterString, err)
 	}
 
 	return filter, nil
 }
 
 func (a *Accesses) ComputeAssetsFromCostmodel(window opencost.Window, filter opencost.AssetMatcher) (*opencost.AssetSet, error) {
+	// A nil matcher is a compiler bug, not a bad request, so it is reported
+	// here as a server error, before any assets are computed.
+	if filter == nil {
+		return nil, fmt.Errorf("unexpected nil filter")
+	}
 
 	assetSet, err := a.Model.ComputeAssets(*window.Start(), *window.End())
 	if err != nil {
