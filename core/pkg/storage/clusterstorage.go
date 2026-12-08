@@ -13,10 +13,15 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"gopkg.in/yaml.v2"
 )
+
+// clusterStorageClientTimeout bounds each request to the cluster storage service so that an
+// unresponsive peer cannot block a caller forever.
+const clusterStorageClientTimeout = 5 * time.Minute
 
 var defaultClusterConfig = ClusterConfig{
 	Host: "localhost",
@@ -74,7 +79,7 @@ func NewClusterStorageWith(config ClusterConfig) (*ClusterStorage, error) {
 	cs := &ClusterStorage{
 		host:   config.Host,
 		port:   config.Port,
-		client: &http.Client{Transport: dt},
+		client: &http.Client{Transport: dt, Timeout: clusterStorageClientTimeout},
 	}
 
 	// Wait on cluster storage to respond before returning
@@ -304,11 +309,11 @@ func (c *ClusterStorage) ReadToLocalFile(path, destPath string) error {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(destPath), os.ModePerm); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destPath), fileutil.PrivateDirMode); err != nil {
 		return fmt.Errorf("ClusterStorage: ReadToLocalFile: creating destination directory: %w", err)
 	}
 
-	if err := os.WriteFile(destPath, data, 0600); err != nil {
+	if err := fileutil.WriteFilePrivate(destPath, data); err != nil {
 		return fmt.Errorf("ClusterStorage: ReadToLocalFile: writing destination file: %w", err)
 	}
 

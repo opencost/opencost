@@ -40,6 +40,10 @@ func (s3c *S3Configuration) Validate() error {
 		return fmt.Errorf("S3Configuration: missing account")
 	}
 
+	if err := validateIdentifier("bucket", s3c.Bucket, s3BucketNameRx); err != nil {
+		return fmt.Errorf("S3Configuration: %w", err)
+	}
+
 	return nil
 }
 
@@ -98,7 +102,7 @@ func (s3c *S3Configuration) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 
 	fmap := f.(map[string]interface{})

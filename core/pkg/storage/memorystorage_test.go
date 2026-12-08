@@ -1,7 +1,10 @@
 package storage
 
 import (
+	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/opencost/opencost/core/pkg/util/json"
@@ -394,4 +397,28 @@ func TestMemoryStorage_ReadStream(t *testing.T) {
 func TestMemoryStorage_WriteStream(t *testing.T) {
 	store := NewMemoryStorage()
 	TestStorageWriteStream(t, store)
+}
+
+func TestMemoryStorage_ReadToLocalFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode bits are not meaningful on windows")
+	}
+	store := NewMemoryStorage()
+	if err := store.Write("src.bin", []byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "new", "dest.bin")
+	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dest, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReadToLocalFile("src.bin", dest); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, dest, 0600)
 }

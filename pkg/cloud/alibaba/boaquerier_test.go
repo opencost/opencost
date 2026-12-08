@@ -1,9 +1,16 @@
 package alibaba
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
-	"github.com/aliyun/alibaba-cloud-sdk-go/services/bssopenapi"
+	bssopenapi "github.com/alibabacloud-go/bssopenapi-20171214/v5/client"
+	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
+	"github.com/alibabacloud-go/tea/tea"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/pkg/cloud"
 )
@@ -107,84 +114,208 @@ func TestBoaQuerier_Equals(t *testing.T) {
 	}
 }
 
-func TestBoaQuerier_QueryInstanceBill(t *testing.T) {
-	// This test would require a mock BSS client
-	// For now, we'll test the function signature and basic error handling
-	querier := BoaQuerier{
+// newTestBSSClient returns a BSS Open API V2 client that talks plain HTTP to the given test server.
+func newTestBSSClient(t *testing.T, srv *httptest.Server) *bssopenapi.Client {
+	t.Helper()
+	client, err := bssopenapi.NewClient(&openapi.Config{
+		AccessKeyId:     tea.String(fakeAccessKeyID),
+		AccessKeySecret: tea.String(fakeAccessKeySecret),
+		Endpoint:        tea.String(strings.TrimPrefix(srv.URL, "http://")),
+		Protocol:        tea.String("HTTP"),
+		ConnectTimeout:  tea.Int(alibabaConnectTimeoutMs),
+		ReadTimeout:     tea.Int(alibabaReadTimeoutMs),
+	})
+	if err != nil {
+		t.Fatalf("failed to create BSS client: %v", err)
+	}
+	return client
+}
+
+func newTestQuerier() *BoaQuerier {
+	return &BoaQuerier{
 		BOAConfiguration: BOAConfiguration{
-			Account: "test-account",
-			Region:  "test-region",
-			Authorizer: &AccessKey{
-				AccessKeyID:     "test-id",
-				AccessKeySecret: "test-secret",
-			},
+			Account:    "test-account",
+			Region:     "test-region",
+			Authorizer: &AccessKey{AccessKeyID: fakeAccessKeyID, AccessKeySecret: fakeAccessKeySecret},
 		},
 	}
+}
 
-	// Test with nil client (should panic or return error)
-	defer func() {
-		if r := recover(); r == nil {
-			// Expected to panic with nil client
+// bssPage renders a QueryInstanceBill response body.
+func bssPage(total, pageSize int, instanceIDs ...string) string {
+	items := make([]string, 0, len(instanceIDs))
+	for _, id := range instanceIDs {
+		items = append(items, fmt.Sprintf(`{"InstanceID":%q,"ProductCode":"ecs"}`, id))
+	}
+	return fmt.Sprintf(`{"Code":"200","Success":true,"RequestId":"req","Data":{"TotalCount":%d,"PageSize":%d,"Items":{"Item":[%s]}}}`, total, pageSize, strings.Join(items, ","))
+}
+
+func TestBoaQuerier_QueryInstanceBill(t *testing.T) {
+	var gotQuery url.Values
+	var gotAuth, gotAction, gotVersion string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotQuery = r.Form
+		gotAuth = r.Header.Get("Authorization")
+		gotAction, gotVersion = r.Header.Get("X-Acs-Action"), r.Header.Get("X-Acs-Version")
+		_, _ = w.Write([]byte(bssPage(1, 20, "i-abc")))
+	}))
+	defer srv.Close()
+
+	querier := newTestQuerier()
+	resp, err := querier.QueryInstanceBill(newTestBSSClient(t, srv), true, "https", "DAILY", "2023-01", "2023-01-01", 3)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := tea.Int32Value(resp.Body.Data.TotalCount); got != 1 {
+		t.Errorf("expected total count 1, got %d", got)
+	}
+	if got := tea.StringValue(resp.Body.Data.Items.Item[0].InstanceID); got != "i-abc" {
+		t.Errorf("expected instance i-abc, got %q", got)
+	}
+	for k, v := range map[string]string{
+		"BillingCycle":  "2023-01",
+		"BillingDate":   "2023-01-01",
+		"Granularity":   "DAILY",
+		"IsBillingItem": "true",
+		"PageNum":       "3",
+	} {
+		if gotQuery.Get(k) != v {
+			t.Errorf("expected request parameter %s=%q, got %q", k, v, gotQuery.Get(k))
 		}
-	}()
+	}
+	if gotAction != "QueryInstanceBill" || gotVersion != "2017-12-14" {
+		t.Errorf("unexpected action/version %q %q", gotAction, gotVersion)
+	}
+	if !strings.Contains(gotAuth, fakeAccessKeyID) {
+		t.Errorf("expected the request to be signed with the access key id, got Authorization %q", gotAuth)
+	}
+	if strings.Contains(gotAuth, fakeAccessKeySecret) || strings.Contains(gotQuery.Encode(), fakeAccessKeySecret) {
+		t.Errorf("the access key secret must never be sent on the wire")
+	}
+}
 
-	_, err := querier.QueryInstanceBill(nil, true, "https", "DAILY", "2023-01", "2023-01-01", 1)
-	if err == nil {
+func TestBoaQuerier_QueryInstanceBill_Errors(t *testing.T) {
+	querier := newTestQuerier()
+
+	if _, err := querier.QueryInstanceBill(nil, true, "https", "DAILY", "2023-01", "2023-01-01", 1); err == nil {
 		t.Error("expected error with nil client")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		// a misbehaving endpoint that echoes the credentials back must not leak them through the error
+		_, _ = fmt.Fprintf(w, `{"Code":"Forbidden","Message":"bad key %s secret %s","RequestId":"r"}`, fakeAccessKeyID, fakeAccessKeySecret)
+	}))
+	defer srv.Close()
+	client := newTestBSSClient(t, srv)
+
+	if _, err := querier.QueryInstanceBill(client, true, "http", "DAILY", "2023-01", "2023-01-01", 1); err == nil || !strings.Contains(err.Error(), "only https") {
+		t.Errorf("expected plain http to be refused, got %v", err)
+	}
+
+	_, err := querier.QueryInstanceBill(client, true, "https", "DAILY", "2023-01", "2023-01-01", 1)
+	if err == nil {
+		t.Fatal("expected error for a 403 response")
+	}
+	assertNoSecrets(t, err.Error())
+	if !strings.Contains(err.Error(), cloud.Redacted) {
+		t.Errorf("expected the echoed credentials to be redacted, got %q", err.Error())
+	}
+
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Code":"200"}`))
+	}))
+	defer empty.Close()
+	if _, err := querier.QueryInstanceBill(newTestBSSClient(t, empty), true, "", "DAILY", "2023-01", "2023-01-01", 1); err == nil || !strings.Contains(err.Error(), "empty response") {
+		t.Errorf("expected empty response error, got %v", err)
 	}
 }
 
 func TestBoaQuerier_QueryBoaPaginated(t *testing.T) {
-	querier := BoaQuerier{
-		BOAConfiguration: BOAConfiguration{
-			Account: "test-account",
-			Region:  "test-region",
-			Authorizer: &AccessKey{
-				AccessKeyID:     "test-id",
-				AccessKeySecret: "test-secret",
-			},
-		},
+	var pages []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		page := r.Form.Get("PageNum")
+		pages = append(pages, page)
+		switch page {
+		case "1":
+			_, _ = w.Write([]byte(bssPage(3, 2, "i-1", "d-2")))
+		default:
+			_, _ = w.Write([]byte(bssPage(3, 2, "i-3")))
+		}
+	}))
+	defer srv.Close()
+
+	var seen []string
+	fn := GetBoaQueryInstanceBillFunc(func(item *BoaItem) error {
+		seen = append(seen, tea.StringValue(item.InstanceID))
+		return nil
+	}, "2023-01-01")
+	err := newTestQuerier().QueryBoaPaginated(newTestBSSClient(t, srv), true, "https", "DAILY", "2023-01", "2023-01-01", fn)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Join(pages, ",") != "1,2" {
+		t.Errorf("expected pages 1,2 to be requested, got %v", pages)
+	}
+	if strings.Join(seen, ",") != "i-1,d-2,i-3" {
+		t.Errorf("expected all items to be processed, got %v", seen)
+	}
+}
+
+func TestBoaQuerier_QueryBoaPaginated_Errors(t *testing.T) {
+	querier := newTestQuerier()
+	noop := func(*bssopenapi.QueryInstanceBillResponse) bool { return true }
+
+	if err := querier.QueryBoaPaginated(nil, true, "https", "DAILY", "2023-01", "2023-01-01", noop); err == nil {
+		t.Error("expected error with nil client")
 	}
 
-	// Test with nil client - this will panic, so we need to recover
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("expected panic with nil client")
-		}
-	}()
-
-	querier.QueryBoaPaginated(nil, true, "https", "DAILY", "2023-01", "2023-01-01", func(*bssopenapi.QueryInstanceBillResponse) bool {
-		return true
-	})
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		// a page size of 0 can never make progress and must not loop forever
+		_, _ = w.Write([]byte(bssPage(5, 0, "i-1")))
+	}))
+	defer srv.Close()
+	if err := querier.QueryBoaPaginated(newTestBSSClient(t, srv), true, "https", "DAILY", "2023-01", "2023-01-01", noop); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("expected a single request for a zero page size, got %d", calls)
+	}
 }
 
 func TestGetBoaQueryInstanceBillFunc(t *testing.T) {
+	withItems := &bssopenapi.QueryInstanceBillResponse{Body: &bssopenapi.QueryInstanceBillResponseBody{
+		Data: &bssopenapi.QueryInstanceBillResponseBodyData{
+			TotalCount: tea.Int32(2),
+			Items: &bssopenapi.QueryInstanceBillResponseBodyDataItems{
+				Item: []*BoaItem{{InstanceID: tea.String("i-1")}, nil},
+			},
+		},
+	}}
 	testCases := map[string]struct {
 		response       *bssopenapi.QueryInstanceBillResponse
 		expectedReturn bool
 		callCount      int
 	}{
-		"nil response": {
-			response:       nil,
-			expectedReturn: false,
-			callCount:      0,
+		"nil response":     {response: nil},
+		"empty response":   {response: &bssopenapi.QueryInstanceBillResponse{}},
+		"nil data":         {response: &bssopenapi.QueryInstanceBillResponse{Body: &bssopenapi.QueryInstanceBillResponseBody{}}},
+		"zero total count": {response: &bssopenapi.QueryInstanceBillResponse{Body: &bssopenapi.QueryInstanceBillResponseBody{Data: &bssopenapi.QueryInstanceBillResponseBodyData{}}}},
+		"total without items": {
+			response:       &bssopenapi.QueryInstanceBillResponse{Body: &bssopenapi.QueryInstanceBillResponseBody{Data: &bssopenapi.QueryInstanceBillResponseBodyData{TotalCount: tea.Int32(1)}}},
+			expectedReturn: true,
 		},
-		"empty response": {
-			response:       &bssopenapi.QueryInstanceBillResponse{},
-			expectedReturn: false,
-			callCount:      0,
-		},
-		"valid response with items": {
-			response:       &bssopenapi.QueryInstanceBillResponse{},
-			expectedReturn: false,
-			callCount:      0,
-		},
+		"valid response with items (nil item skipped)": {response: withItems, expectedReturn: true, callCount: 1},
 	}
 
 	for name, testCase := range testCases {
 		t.Run(name, func(t *testing.T) {
 			callCount := 0
-			handler := func(item bssopenapi.Item) error {
+			handler := func(item *BoaItem) error {
 				callCount++
 				return nil
 			}
@@ -195,7 +326,6 @@ func TestGetBoaQueryInstanceBillFunc(t *testing.T) {
 			if result != testCase.expectedReturn {
 				t.Errorf("expected return %t, got %t", testCase.expectedReturn, result)
 			}
-
 			if callCount != testCase.callCount {
 				t.Errorf("expected %d calls to handler, got %d", testCase.callCount, callCount)
 			}
@@ -205,120 +335,124 @@ func TestGetBoaQueryInstanceBillFunc(t *testing.T) {
 
 func TestSelectAlibabaCategory(t *testing.T) {
 	testCases := map[string]struct {
-		item             bssopenapi.Item
+		item             *BoaItem
 		expectedCategory string
 	}{
+		"nil item": {
+			item:             nil,
+			expectedCategory: opencost.OtherCategory,
+		},
 		"empty item": {
-			item:             bssopenapi.Item{},
+			item:             &BoaItem{},
 			expectedCategory: opencost.OtherCategory,
 		},
 		"node instance": {
-			item: bssopenapi.Item{
-				InstanceID: "i-test123",
+			item: &BoaItem{
+				InstanceID: tea.String("i-test123"),
 			},
 			expectedCategory: opencost.ComputeCategory,
 		},
 		"disk instance": {
-			item: bssopenapi.Item{
-				InstanceID: "d-test123",
+			item: &BoaItem{
+				InstanceID: tea.String("d-test123"),
 			},
 			expectedCategory: opencost.StorageCategory,
 		},
 		"network usage": {
-			item: bssopenapi.Item{
-				UsageUnit: "piece",
+			item: &BoaItem{
+				UsageUnit: tea.String("piece"),
 			},
 			expectedCategory: opencost.NetworkCategory,
 		},
 		"SLB product": {
-			item: bssopenapi.Item{
-				ProductCode: "slb",
+			item: &BoaItem{
+				ProductCode: tea.String("slb"),
 			},
 			expectedCategory: opencost.NetworkCategory,
 		},
 		"EIP product": {
-			item: bssopenapi.Item{
-				ProductCode: "eip",
+			item: &BoaItem{
+				ProductCode: tea.String("eip"),
 			},
 			expectedCategory: opencost.NetworkCategory,
 		},
 		"NIS product": {
-			item: bssopenapi.Item{
-				ProductCode: "nis",
+			item: &BoaItem{
+				ProductCode: tea.String("nis"),
 			},
 			expectedCategory: opencost.NetworkCategory,
 		},
 		"GTM product": {
-			item: bssopenapi.Item{
-				ProductCode: "gtm",
+			item: &BoaItem{
+				ProductCode: tea.String("gtm"),
 			},
 			expectedCategory: opencost.NetworkCategory,
 		},
 		"ECS product": {
-			item: bssopenapi.Item{
-				ProductCode: "ecs",
+			item: &BoaItem{
+				ProductCode: tea.String("ecs"),
 			},
 			expectedCategory: opencost.ComputeCategory,
 		},
 		"EDS product": {
-			item: bssopenapi.Item{
-				ProductCode: "eds",
+			item: &BoaItem{
+				ProductCode: tea.String("eds"),
 			},
 			expectedCategory: opencost.ComputeCategory,
 		},
 		"SAS product": {
-			item: bssopenapi.Item{
-				ProductCode: "sas",
+			item: &BoaItem{
+				ProductCode: tea.String("sas"),
 			},
 			expectedCategory: opencost.ComputeCategory,
 		},
 		"ACK product": {
-			item: bssopenapi.Item{
-				ProductCode: "ack",
+			item: &BoaItem{
+				ProductCode: tea.String("ack"),
 			},
 			expectedCategory: opencost.ManagementCategory,
 		},
 		"EBS product": {
-			item: bssopenapi.Item{
-				ProductCode: "ebs",
+			item: &BoaItem{
+				ProductCode: tea.String("ebs"),
 			},
 			expectedCategory: opencost.StorageCategory,
 		},
 		"OSS product": {
-			item: bssopenapi.Item{
-				ProductCode: "oss",
+			item: &BoaItem{
+				ProductCode: tea.String("oss"),
 			},
 			expectedCategory: opencost.StorageCategory,
 		},
 		"SCU product": {
-			item: bssopenapi.Item{
-				ProductCode: "scu",
+			item: &BoaItem{
+				ProductCode: tea.String("scu"),
 			},
 			expectedCategory: opencost.StorageCategory,
 		},
 		"unknown product": {
-			item: bssopenapi.Item{
-				ProductCode: "unknown",
+			item: &BoaItem{
+				ProductCode: tea.String("unknown"),
 			},
 			expectedCategory: opencost.OtherCategory,
 		},
 		"case insensitive product code": {
-			item: bssopenapi.Item{
-				ProductCode: "SLB",
+			item: &BoaItem{
+				ProductCode: tea.String("SLB"),
 			},
 			expectedCategory: opencost.NetworkCategory,
 		},
 		"node with network usage (node takes precedence)": {
-			item: bssopenapi.Item{
-				InstanceID: "i-test123",
-				UsageUnit:  "piece",
+			item: &BoaItem{
+				InstanceID: tea.String("i-test123"),
+				UsageUnit:  tea.String("piece"),
 			},
 			expectedCategory: opencost.ComputeCategory,
 		},
 		"disk with network usage (disk takes precedence)": {
-			item: bssopenapi.Item{
-				InstanceID: "d-test123",
-				UsageUnit:  "piece",
+			item: &BoaItem{
+				InstanceID: tea.String("d-test123"),
+				UsageUnit:  tea.String("piece"),
 			},
 			expectedCategory: opencost.StorageCategory,
 		},
@@ -368,5 +502,14 @@ func TestBoaQuerier_Integration(t *testing.T) {
 	provider := querier.Provider()
 	if provider != opencost.AlibabaProvider {
 		t.Errorf("expected provider %s, got %s", opencost.AlibabaProvider, provider)
+	}
+}
+
+func TestBoaQuerier_secrets(t *testing.T) {
+	if got := (&BoaQuerier{}).secrets(); got != nil {
+		t.Errorf("expected no secrets without an authorizer, got %v", got)
+	}
+	if got := newTestQuerier().secrets(); len(got) != 2 || got[1] != fakeAccessKeySecret {
+		t.Errorf("unexpected secrets %v", got)
 	}
 }

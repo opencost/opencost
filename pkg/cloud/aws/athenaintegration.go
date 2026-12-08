@@ -151,11 +151,19 @@ func (ai *AthenaIntegration) getCloudCost(start, end time.Time, limit int) (*ope
 	// of columns to query.
 	for column := range allColumns {
 		if strings.HasPrefix(column, LabelColumnPrefix) {
-			quotedTag := fmt.Sprintf(`"%s"`, column)
+			quotedTag, err := quoteAthenaIdentifier("tag column", column, athenaColumnRx)
+			if err != nil {
+				log.Warnf("AthenaIntegration[%s]: GetCloudCost: skipping column: %s", ai.Key(), err.Error())
+				continue
+			}
 			groupByColumns = append(groupByColumns, quotedTag)
 			aqi.TagColumns = append(aqi.TagColumns, quotedTag)
 		}
 		if strings.HasPrefix(column, AWSLabelColumnPrefix) {
+			if err := validateIdentifier("tag column", column, athenaColumnRx); err != nil {
+				log.Warnf("AthenaIntegration[%s]: GetCloudCost: skipping column: %s", ai.Key(), err.Error())
+				continue
+			}
 			groupByColumns = append(groupByColumns, column)
 			aqi.AWSTagColumns = append(aqi.AWSTagColumns, column)
 		}
@@ -221,14 +229,18 @@ func (ai *AthenaIntegration) getCloudCost(start, end time.Time, limit int) (*ope
 	groupByStr := strings.Join(groupByColumns, ", ")
 	queryStr := `
 		SELECT %s
-		FROM "%s"
+		FROM %s
 		WHERE %s
 		GROUP BY %s
 	`
 	if limit > 0 {
 		queryStr = fmt.Sprintf("%s LIMIT %d", queryStr, limit)
 	}
-	aqi.Query = fmt.Sprintf(queryStr, columnStr, ai.Table, whereClause, groupByStr)
+	quotedTable, err := quoteAthenaIdentifier("table", ai.Table, athenaNameRx)
+	if err != nil {
+		return nil, fmt.Errorf("GetCloudCost: %w", err)
+	}
+	aqi.Query = fmt.Sprintf(queryStr, columnStr, quotedTable, whereClause, groupByStr)
 
 	ccsr, err := opencost.NewCloudCostSetRange(start, end, opencost.AccumulateOptionDay, ai.Key())
 	if err != nil {

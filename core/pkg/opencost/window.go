@@ -409,6 +409,38 @@ func (w Window) Duration() time.Duration {
 	return w.end.Sub(*w.start)
 }
 
+// ValidateQueryBounds returns an error if the window cannot be queried: it must be closed,
+// must not be negative, must not exceed MAX_QUERY_WINDOW and, when step is positive, must not
+// split into more than MAX_QUERY_STEPS steps. These limits bound the CPU and memory a single
+// request can consume.
+func (w Window) ValidateQueryBounds(step time.Duration) error {
+	if w.IsOpen() {
+		return fmt.Errorf("window must have both a start and an end")
+	}
+	if w.IsNegative() {
+		return fmt.Errorf("window end must not be before its start")
+	}
+
+	duration := w.Duration()
+	if maxWindow := env.GetMaxQueryWindow(); duration > maxWindow {
+		return fmt.Errorf("window of %s exceeds the maximum query window of %s (%s)", duration, maxWindow, env.MaxQueryWindowEnvVar)
+	}
+
+	if step > 0 {
+		maxSteps := int64(env.GetMaxQuerySteps())
+		// ceil(duration / step) without overflow
+		steps := int64(duration / step)
+		if duration%step != 0 {
+			steps++
+		}
+		if steps > maxSteps {
+			return fmt.Errorf("window of %s with step %s needs %d steps, which exceeds the maximum of %d (%s)", duration, step, steps, maxSteps, env.MaxQueryStepsEnvVar)
+		}
+	}
+
+	return nil
+}
+
 func (w Window) End() *time.Time {
 	return w.end
 }

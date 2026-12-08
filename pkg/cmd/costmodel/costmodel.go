@@ -16,7 +16,6 @@ import (
 	"github.com/opencost/opencost/pkg/cloudcost"
 	"github.com/opencost/opencost/pkg/customcost"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/rs/cors"
 
 	mcp_sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/opencost/opencost/core/pkg/errors"
@@ -28,6 +27,7 @@ import (
 	"github.com/opencost/opencost/pkg/inferencecost"
 	opencost_mcp "github.com/opencost/opencost/pkg/mcp"
 	"github.com/opencost/opencost/pkg/metrics"
+	"github.com/opencost/opencost/pkg/util/httpserver"
 )
 
 const shutdownTimeout = 30 * time.Second
@@ -116,13 +116,10 @@ func Execute(conf *Config) error {
 	rootMux := http.NewServeMux()
 	rootMux.Handle("/", router)
 	rootMux.Handle("/metrics", promhttp.Handler())
-	telemetryHandler := metrics.ResponseMetricMiddleware(rootMux)
-	handler := cors.AllowAll().Handler(telemetryHandler)
+	telemetryHandler := metrics.ResponseMetricMiddleware(rootMux, metrics.NewRouteResolver(rootMux, router))
+	handler := httpserver.CORSMiddleware(env.GetCORSAllowedOrigins())(telemetryHandler)
 
-	server := &http.Server{
-		Addr:    fmt.Sprint(":", conf.Port),
-		Handler: errors.PanicHandlerMiddleware(handler),
-	}
+	server := httpserver.NewServer(fmt.Sprint(":", conf.Port), errors.PanicHandlerMiddleware(handler))
 
 	serverErrors := make(chan error, 1)
 	go func() {
@@ -409,12 +406,13 @@ func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 	// Add logging middleware
 	loggingHandler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		log.Debugf("MCP HTTP request: %s %s from %s", req.Method, req.URL.Path, req.RemoteAddr)
+		req.Body = http.MaxBytesReader(w, req.Body, apiutil.MaxRequestBodyBytes)
 		handler.ServeHTTP(w, req)
 	})
 
-	server := &http.Server{
-		Handler: loggingHandler,
-	}
+	server := httpserver.NewServer("", loggingHandler)
+	// The MCP transport can hold a server-sent-events stream open, which a write deadline would cut.
+	server.WriteTimeout = 0
 
 	// Start server in a goroutine
 	go func() {

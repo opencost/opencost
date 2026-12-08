@@ -19,24 +19,24 @@ runs:
     using: "composite"
     steps:
       - name: Log into registry ghcr.io
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ inputs.actor }}
           password: ${{ inputs.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
           buildkitd-flags: --debug
 
       - name: Install Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: 'stable'
 
       - name: Set up just
-        uses: extractions/setup-just@v2
+        uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2.0.0
 
       ## Install manifest-tool, which is required to combine multi-arch images
       ## https://github.com/estesp/manifest-tool
@@ -46,6 +46,8 @@ runs:
           mkdir -p manifest-tool
           pushd manifest-tool
           wget -q https://github.com/estesp/manifest-tool/releases/download/v2.0.8/binaries-manifest-tool-2.0.8.tar.gz
+          # Verify against the sha256 of the v2.0.8 release asset before extracting.
+          echo "2db11295462538ba2245eae34d054a19fd4587c71c6f6ed27b36b3212042b4b2  binaries-manifest-tool-2.0.8.tar.gz" | sha256sum --check --strict
           tar -xzf binaries-manifest-tool-2.0.8.tar.gz
           cp manifest-tool-linux-amd64 manifest-tool
           echo "$(pwd)" >> $GITHUB_PATH

@@ -3,6 +3,8 @@ package provider_test
 import (
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -126,6 +128,85 @@ func TestPVPriceFromCSV(t *testing.T) {
 		}
 	}
 
+}
+
+func setupS3CSVEnv(t *testing.T, endpoint string) {
+	t.Setenv("CSV_REGION", "us-east-1")
+	t.Setenv("CSV_ENDPOINT", endpoint)
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_CONFIG_FILE", os.DevNull)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", os.DevNull)
+}
+
+func TestPVPriceFromS3CSV(t *testing.T) {
+	csvData, err := os.ReadFile("../../../configs/pricing_schema_pv.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "text/csv")
+		_, _ = w.Write(csvData)
+	}))
+	defer srv.Close()
+	setupS3CSVEnv(t, srv.URL)
+
+	pv := &clustercache.PersistentVolume{}
+	pv.Name = "pvc-08e1f205-d7a9-4430-90fc-7b3965a18c4d"
+	c := &provider.CSVProvider{
+		CSVLocation: "s3://mybucket/pricing.csv",
+		CustomProvider: &provider.CustomProvider{
+			Config: provider.NewProviderConfig(config.NewConfigFileManager(storage.NewFileStorage("./")), "../../../configs/default.json"),
+		},
+	}
+	if err := c.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData: %s", err)
+	}
+	if gotPath != "/mybucket/pricing.csv" {
+		t.Errorf("unexpected S3 request path %q", gotPath)
+	}
+	res, err := c.PVPricing(c.GetPVKey(pv, make(map[string]string), ""))
+	if err != nil {
+		t.Fatalf("PVPricing: %s", err)
+	}
+	if res.Cost != "0.1337" {
+		t.Errorf("want cost 0.1337, got %s", res.Cost)
+	}
+}
+
+func TestS3CSVErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "denied", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	setupS3CSVEnv(t, srv.URL)
+
+	newProv := func(loc string) *provider.CSVProvider {
+		return &provider.CSVProvider{
+			CSVLocation: loc,
+			CustomProvider: &provider.CustomProvider{
+				Config: provider.NewProviderConfig(config.NewConfigFileManager(storage.NewFileStorage("./")), "../../../configs/default.json"),
+			},
+		}
+	}
+
+	// A failed GetObject is logged and leaves empty pricing, as before the SDK migration.
+	c := newProv("s3://mybucket/pricing.csv")
+	if err := c.DownloadPricingData(); err != nil {
+		t.Errorf("expected nil error on S3 failure, got %s", err)
+	}
+	if len(c.PricingPV) != 0 {
+		t.Errorf("expected empty pricing, got %d PV entries", len(c.PricingPV))
+	}
+
+	// A malformed S3 URI is an error.
+	if err := newProv("s3://mybucket/a/b.csv").DownloadPricingData(); err == nil || !strings.Contains(err.Error(), "Invalid s3 URI") {
+		t.Errorf("expected invalid s3 URI error, got %v", err)
+	}
 }
 
 func TestPVPriceFromCSVStorageClass(t *testing.T) {

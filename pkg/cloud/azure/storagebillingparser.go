@@ -161,8 +161,16 @@ func (asbp *AzureStorageBillingParser) ParseBillingData(start, end time.Time, re
 
 func (asbp *AzureStorageBillingParser) getClient() (*azblob.Client, error) {
 	serviceURL := fmt.Sprintf(asbp.StorageConnection.getBlobURLTemplate(), asbp.Account, "")
+	if _, err := validateBlobServiceURL(serviceURL); err != nil {
+		return nil, fmt.Errorf("invalid Azure storage account %q: %w", asbp.Account, err)
+	}
 	client, err := asbp.Authorizer.GetBlobClient(serviceURL)
 	if err != nil {
+		return nil, sanitizeError(err)
+	}
+	// Some authorizers (connection strings) derive the endpoint from their own
+	// configuration and ignore serviceURL, so check the endpoint actually used.
+	if _, err := validateBlobServiceURL(client.URL()); err != nil {
 		return nil, err
 	}
 	return client, nil

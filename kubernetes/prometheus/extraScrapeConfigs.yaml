@@ -1,9 +1,10 @@
 extraScrapeConfigs: |
   - job_name: opencost
-    honor_labels: true
     scrape_interval: 1m
     scrape_timeout: 10s
     metrics_path: /metrics
+    # shortcut: the OpenCost exporter serves plain HTTP on 9003. If it is fronted by a
+    # TLS-terminating proxy or mesh, switch to `scheme: https` and add a `tls_config`.
     scheme: http
     dns_sd_configs:
     - names:

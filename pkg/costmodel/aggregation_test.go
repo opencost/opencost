@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/julienschmidt/httprouter"
+	sysenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
 )
@@ -539,6 +540,39 @@ func TestAllocationHandlers_NonPositiveStep_Returns400(t *testing.T) {
 				}
 				if !strings.Contains(w.Body.String(), "greater than zero") {
 					t.Fatalf("expected non-positive step error in body, got: %q", w.Body.String())
+				}
+			})
+		}
+	}
+}
+
+// A window or step count beyond the configured limits must be refused with a 400 before
+// any (here nil) Model is touched, since each step costs a full allocation computation.
+func TestAllocationHandlers_QueryLimits_Return400(t *testing.T) {
+	t.Setenv(sysenv.MaxQueryWindowEnvVar, "30d")
+	t.Setenv(sysenv.MaxQueryStepsEnvVar, "100")
+
+	a := &Accesses{}
+	handlers := map[string]func(http.ResponseWriter, *http.Request, httprouter.Params){
+		"/allocation":         a.ComputeAllocationHandler,
+		"/allocation/summary": a.ComputeAllocationHandlerSummary,
+	}
+
+	queries := map[string]string{
+		"window over the maximum":   "window=31d",
+		"explicit window over max":  "window=2020-01-01T00:00:00Z,2024-01-01T00:00:00Z",
+		"too many steps":            "window=10d&step=1m",
+		"too many accumulate steps": "window=30d&accumulate=hour",
+	}
+	for path, handler := range handlers {
+		for name, query := range queries {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				r, _ := http.NewRequest(http.MethodGet, path+"?"+query, nil)
+				w := httptest.NewRecorder()
+				handler(w, r, httprouter.Params{})
+
+				if w.Code != http.StatusBadRequest {
+					t.Fatalf("expected status %d, got %d (body %q)", http.StatusBadRequest, w.Code, w.Body.String())
 				}
 			})
 		}

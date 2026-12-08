@@ -18,7 +18,7 @@ func TestBigQueryConfiguration_Validate(t *testing.T) {
 	}{
 		"valid config GCP Key": {
 			config: BigQueryConfiguration{
-				ProjectID: "projectID",
+				ProjectID: "project-id",
 				Dataset:   "dataset",
 				Table:     "table",
 				Authorizer: &ServiceAccountKey{
@@ -32,7 +32,7 @@ func TestBigQueryConfiguration_Validate(t *testing.T) {
 		},
 		"valid config WorkloadIdentity": {
 			config: BigQueryConfiguration{
-				ProjectID:  "projectID",
+				ProjectID:  "project-id",
 				Dataset:    "dataset",
 				Table:      "table",
 				Authorizer: &WorkloadIdentity{},
@@ -869,4 +869,57 @@ func TestBigQueryConfiguration_UnmarshalJSON_InvalidExcludePartitionTime(t *test
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "excludePartitionTime")
+}
+
+func TestBigQueryConfiguration_QuotedBillingTable(t *testing.T) {
+	bqc := BigQueryConfiguration{Dataset: "billing_export", Table: "gcp_billing_export_v1_01AB"}
+	got, err := bqc.QuotedBillingTable()
+	require.NoError(t, err)
+	assert.Equal(t, "`billing_export.gcp_billing_export_v1_01AB`", got)
+
+	for name, payload := range injectionPayloads {
+		bad := BigQueryConfiguration{Dataset: payload, Table: "t"}
+		_, err := bad.QuotedBillingTable()
+		assert.Error(t, err, "dataset %s", name)
+
+		bad = BigQueryConfiguration{Dataset: "d", Table: payload}
+		_, err = bad.QuotedBillingTable()
+		assert.Error(t, err, "table %s", name)
+	}
+}
+
+func TestBigQueryConfiguration_Validate_Identifiers(t *testing.T) {
+	valid := func() BigQueryConfiguration {
+		return BigQueryConfiguration{
+			ProjectID:      "my-project",
+			QueryProjectID: "query-project",
+			Dataset:        "billing_export",
+			Table:          "gcp_billing_export_v1_01AB",
+			Location:       "US",
+			Authorizer:     &WorkloadIdentity{},
+		}
+	}
+	base := valid()
+	require.NoError(t, base.Validate())
+
+	setters := map[string]func(*BigQueryConfiguration, string){
+		"ProjectID":      func(c *BigQueryConfiguration, v string) { c.ProjectID = v },
+		"QueryProjectID": func(c *BigQueryConfiguration, v string) { c.QueryProjectID = v },
+		"Dataset":        func(c *BigQueryConfiguration, v string) { c.Dataset = v },
+		"Table":          func(c *BigQueryConfiguration, v string) { c.Table = v },
+		"Location":       func(c *BigQueryConfiguration, v string) { c.Location = v },
+	}
+	for field, set := range setters {
+		for name, payload := range injectionPayloads {
+			if payload == "" {
+				continue // empty ProjectID/Dataset/Table report "missing"; empty QueryProjectID/Location are optional
+			}
+			c := valid()
+			set(&c, payload)
+			err := c.Validate()
+			require.Error(t, err, "%s %s", field, name)
+			assert.Contains(t, err.Error(), "invalid "+field)
+			assert.NotContains(t, err.Error(), "DROP")
+		}
+	}
 }

@@ -25,7 +25,7 @@ jobs:
           ismaintainer: ${{ steps.determine-maintainer.outputs.ismaintainer }}
       steps:
         - name: Check team membership
-          uses: tspascoal/get-user-teams-membership@v3
+          uses: tspascoal/get-user-teams-membership@57e9f42acd78f4d0f496b3be4368fc5f62696662 # v3.0.0
           if: ${{ github.actor != 'dependabot[bot]' }}
           id: teamAffiliation
           with:
@@ -37,7 +37,7 @@ jobs:
           env:
             TEAMS: ${{ join(steps.teamAffiliation.outputs.teams, ',') }}
             ACTOR: ${{ github.actor }}
-            IS_MAINTAINER: ${{ contains(join(steps.teamAffiliation.outputs.teams, ','), 'OpenCost Maintainers') || (github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == 'opencost/opencost') }}
+            IS_MAINTAINER: ${{ (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository) && (contains(join(steps.teamAffiliation.outputs.teams, ','), 'OpenCost Maintainers') || (github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
           run: |
               echo "Actor: $ACTOR"
               echo "Is maintainer: $IS_MAINTAINER"
@@ -67,9 +67,10 @@ jobs:
             MAINBRANCH: ${{ steps.set_image_tags.outputs.mainbranch }}
             passed: ${{ steps.wait_for_image_ready.outputs.passed }}
         steps:
-          - uses: actions/checkout@v6.0.2
+          - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
             with:
               ref: ${{ github.event.merge_group.head.sha || github.event.pull_request.head.sha || github.ref }}
+              persist-credentials: false
           - name: Set OC SHA
             id: sha
             run: |
@@ -101,7 +102,7 @@ jobs:
                     fi
 
           - name: Log into ghcr.io
-            uses: docker/login-action@v4
+            uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
             with:
               registry: ghcr.io
               username: ${{ github.actor }}
@@ -114,7 +115,7 @@ jobs:
             run: |
                 max_attempts=100
                 # Loop until the Docker image can be pulled
-                until docker manifest inspect $IMAGE_TAG; do
+                until docker manifest inspect "$IMAGE_TAG"; do
                     echo "Waiting for Docker image $IMAGE_TAG to be available, $max_attempts tries remain..."
                     sleep 6
                     max_attempts=$((max_attempts - 1))
@@ -131,7 +132,7 @@ jobs:
     build-test-stack:
         needs: wait_for_image_ready
         if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
-        uses: opencost/opencost-infra/.github/workflows/build-stack.yaml@main
+        uses: opencost/opencost-infra/.github/workflows/build-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit
         with:
             oc-container-version: "${{ needs.wait_for_image_ready.outputs.IMAGE_TAG }}"
@@ -140,7 +141,7 @@ jobs:
     build-test-stack-promless:
         needs: wait_for_image_ready
         if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
-        uses: opencost/opencost-infra/.github/workflows/build-stack.yaml@main
+        uses: opencost/opencost-infra/.github/workflows/build-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit
         with:
             oc-container-version: "${{ needs.wait_for_image_ready.outputs.IMAGE_TAG }}"
@@ -177,7 +178,7 @@ jobs:
         needs: [wait_for_image_ready, build-test-stack, wait-for-dns]
         if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
         permissions: {}
-        uses: opencost/opencost-infra/.github/workflows/test-stack.yaml@main
+        uses: opencost/opencost-infra/.github/workflows/test-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit
         with:
             namespace: "${{ needs.wait_for_image_ready.outputs.NAMESPACE }}"
@@ -197,7 +198,7 @@ jobs:
       needs: [wait_for_image_ready, build-test-stack, build-test-stack-promless, wait-for-data-collection]
       if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
       permissions: {}
-      uses: opencost/opencost-infra/.github/workflows/test-stack.yaml@main
+      uses: opencost/opencost-infra/.github/workflows/test-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
       secrets: inherit
       with:
         namespace: "${{ needs.wait_for_image_ready.outputs.NAMESPACE }}"
@@ -212,12 +213,17 @@ jobs:
       permissions: {}
       steps:
         - name: Print outputs
+          env:
+            NAMESPACE: ${{ needs.wait_for_image_ready.outputs.NAMESPACE }}
+            TARGET_BRANCH: ${{ github.event.pull_request.head.ref || 'main' }}
+            PASSED_COMPARISON: ${{ needs.run-comparison-tests.outputs.passed }}
+            PASSED_INTEGRATION: ${{ needs.run-tests.outputs.passed }}
           run: |
-            echo "NAMESPACE: ${{ needs.wait_for_image_ready.outputs.NAMESPACE }}"
-            echo "COMPARISON_NAMESPACE: ${{ needs.wait_for_image_ready.outputs.NAMESPACE }}-promless"
-            echo "TARGET_BRANCH: ${{ github.event.pull_request.head.ref || 'main' }}"
-            echo "PASSED COMPARISON: ${{ needs.run-comparison-tests.outputs.passed }}"
-            echo "PASSED INTEGRATION: ${{ needs.run-tests.outputs.passed }}"
+            echo "NAMESPACE: $NAMESPACE"
+            echo "COMPARISON_NAMESPACE: ${NAMESPACE}-promless"
+            echo "TARGET_BRANCH: $TARGET_BRANCH"
+            echo "PASSED COMPARISON: $PASSED_COMPARISON"
+            echo "PASSED INTEGRATION: $PASSED_INTEGRATION"
            
     hold-on-failure:
       needs: [wait_for_image_ready, run-tests, run-comparison-tests]
@@ -237,7 +243,7 @@ jobs:
     teardown-test-stack:
         needs: [wait_for_image_ready, run-tests, run-comparison-tests, hold-on-failure]
         if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
-        uses: opencost/opencost-infra/.github/workflows/destroy-stack.yaml@main
+        uses: opencost/opencost-infra/.github/workflows/destroy-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit 
         permissions: {}
         with:
@@ -246,7 +252,7 @@ jobs:
     teardown-test-stack-comparison:
         needs: [wait_for_image_ready, run-comparison-tests, hold-on-failure]
         if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
-        uses: opencost/opencost-infra/.github/workflows/destroy-stack.yaml@main
+        uses: opencost/opencost-infra/.github/workflows/destroy-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit 
         permissions: {}
         with:
@@ -287,10 +293,10 @@ jobs:
       steps:
         - name: label integration tests failing
           if: ${{ always()  && contains(needs.*.result, 'failure') && !cancelled()}}
-          uses: andymckay/labeler@1.0.4
+          uses: andymckay/labeler@e6c4322d0397f3240f0e7e30a33b5c5df2d39e90 # 1.0.4
           with:
             add-labels: "integration tests failed"
-        - uses: mondeja/remove-labels-gh-action@v2
+        - uses: mondeja/remove-labels-gh-action@b7118e4ba5dca74acf1059b3cb7660378ff9ab1a # v2.0.0
           if: ${{ always()  && contains(needs.*.result, 'failure') && !cancelled()}}
           with:
                 token: ${{ secrets.GITHUB_TOKEN }}
@@ -298,10 +304,10 @@ jobs:
                   integration tests passed
         - name: Label integration tests passing
           if: ${{ always()  && !contains(needs.*.result, 'failure') && !cancelled()}}
-          uses: andymckay/labeler@1.0.4
+          uses: andymckay/labeler@e6c4322d0397f3240f0e7e30a33b5c5df2d39e90 # 1.0.4
           with:
             add-labels: "integration tests passed"
-        - uses: mondeja/remove-labels-gh-action@v2
+        - uses: mondeja/remove-labels-gh-action@b7118e4ba5dca74acf1059b3cb7660378ff9ab1a # v2.0.0
           if: ${{ always()  && !contains(needs.*.result, 'failure') && !cancelled()}}
           with:
               token: ${{ secrets.GITHUB_TOKEN }}

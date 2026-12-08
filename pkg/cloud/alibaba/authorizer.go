@@ -3,18 +3,18 @@ package alibaba
 import (
 	"fmt"
 
-	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth"
-	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
+	"github.com/alibabacloud-go/tea/tea"
+	credential "github.com/aliyun/credentials-go/credentials"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/pkg/cloud"
 )
 
 const AccessKeyAuthorizerType = "AlibabaAccessKey"
 
-// Authorizer provide *bssopenapi.Client for Alibaba cloud BOS for Billing related SDK calls
+// Authorizer provide credentials for the Alibaba cloud V2 SDK clients used for Billing related SDK calls
 type Authorizer interface {
 	cloud.Authorizer
-	GetCredentials() (auth.Credential, error)
+	GetCredentials() (credential.Credential, error)
 }
 
 // SelectAuthorizerByType is an implementation of AuthorizerSelectorFn and acts as a register for Authorizer types
@@ -77,11 +77,28 @@ func (ak *AccessKey) Sanitize() cloud.Config {
 	}
 }
 
+// String and GoString redact the secret so that formatting an AccessKey with %v, %+v or %#v can never leak it.
+func (ak AccessKey) String() string {
+	return fmt.Sprintf("AccessKey{AccessKeyID: %s, AccessKeySecret: %s}", ak.AccessKeyID, cloud.Redacted)
+}
+
+func (ak AccessKey) GoString() string {
+	return ak.String()
+}
+
 // GetCredentials creates a credentials object to authorize the use of service sdk calls
-func (ak *AccessKey) GetCredentials() (auth.Credential, error) {
+func (ak *AccessKey) GetCredentials() (credential.Credential, error) {
 	err := ak.Validate()
 	if err != nil {
 		return nil, err
 	}
-	return &credentials.AccessKeyCredential{AccessKeyId: ak.AccessKeyID, AccessKeySecret: ak.AccessKeySecret}, nil
+	creds, err := credential.NewCredential(&credential.Config{
+		Type:            tea.String("access_key"),
+		AccessKeyId:     tea.String(ak.AccessKeyID),
+		AccessKeySecret: tea.String(ak.AccessKeySecret),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("AccessKey: failed to create credentials: %w", redactSecrets(err, ak.AccessKeyID, ak.AccessKeySecret))
+	}
+	return creds, nil
 }

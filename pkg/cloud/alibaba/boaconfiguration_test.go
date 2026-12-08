@@ -364,3 +364,18 @@ func TestConvertAlibabaInfoToConfig(t *testing.T) {
 		t.Errorf("ConvertAlibabaInfoToConfig did not set AccessKey correctly")
 	}
 }
+
+func TestBOAConfiguration_UnmarshalJSON_ErrorsDoNotLeakSecrets(t *testing.T) {
+	// the json library echoes a snippet of the input in its syntax errors
+	malformed := []byte(fmt.Sprintf(`{"account":"a","region":"r","authorizer":{"type":"AlibabaAccessKey","accessKeyID":%q,"accessKeySecret":%q} "x"}`, fakeAccessKeyID, fakeAccessKeySecret))
+	var cfg BOAConfiguration
+	err := cfg.UnmarshalJSON(malformed)
+	if err == nil {
+		t.Fatal("expected error for malformed JSON")
+	}
+	assertNoSecrets(t, err.Error())
+
+	if err := cfg.UnmarshalJSON([]byte(`["not","an","object"]`)); err == nil {
+		t.Error("expected error for a JSON value that is not an object")
+	}
+}

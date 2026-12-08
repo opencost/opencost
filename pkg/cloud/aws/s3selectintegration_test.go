@@ -443,3 +443,31 @@ func Test_hasK8sLabel(t *testing.T) {
 		})
 	}
 }
+
+func Test_s3SelectTagColumns(t *testing.T) {
+	all := map[string]struct{}{
+		"lineItem/UsageStartDate":              {},
+		"resourceTags/user:team":               {},
+		"resourceTags/user:kubernetes.io/name": {},
+		"resourceTags/aws:eks:cluster-name":    {},
+		`resourceTags/user:x" OR s."a`:         {},
+		"resourceTags/user:x'; --":             {},
+		"resourceTags/aws:tablé":               {},
+	}
+	gotAll, gotUser, gotAWS := s3SelectTagColumns("key", all)
+	wantUser := map[string]bool{`s."resourceTags/user:team"`: true, `s."resourceTags/user:kubernetes.io/name"`: true}
+	wantAWS := map[string]bool{`s."resourceTags/aws:eks:cluster-name"`: true}
+	if len(gotAll) != 3 || len(gotUser) != 2 || len(gotAWS) != 1 {
+		t.Fatalf("unexpected columns: all=%v user=%v aws=%v", gotAll, gotUser, gotAWS)
+	}
+	for _, c := range gotUser {
+		if !wantUser[c] {
+			t.Errorf("unexpected user column %s", c)
+		}
+	}
+	for _, c := range gotAWS {
+		if !wantAWS[c] {
+			t.Errorf("unexpected aws column %s", c)
+		}
+	}
+}

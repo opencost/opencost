@@ -3,6 +3,7 @@ package storage
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -52,4 +53,91 @@ func TestFileStorage_WriteStream(t *testing.T) {
 	storeBaseDir := t.TempDir()
 	store := NewFileStorage(storeBaseDir)
 	TestStorageWriteStream(t, store)
+}
+
+func requirePerm(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %s", path, err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("%s: mode is %o, want %o", path, got, want)
+	}
+}
+
+func TestFileStorage_WritePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode bits are not meaningful on windows")
+	}
+	base := t.TempDir()
+	store := NewFileStorage(base)
+
+	// new file in a new directory
+	if err := store.Write("sub/dir/cloud.json", []byte("secret")); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, filepath.Join(base, "sub", "dir", "cloud.json"), 0600)
+	requirePerm(t, filepath.Join(base, "sub", "dir"), 0700)
+	got, err := store.Read("sub/dir/cloud.json")
+	if err != nil || string(got) != "secret" {
+		t.Fatalf("read back %q, %v", got, err)
+	}
+
+	// existing file with loose permissions is tightened
+	loose := filepath.Join(base, "loose.json")
+	if err := os.WriteFile(loose, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write("loose.json", []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, loose, 0600)
+
+	// streamed write tightens as well
+	if err := os.Chmod(loose, 0644); err != nil {
+		t.Fatal(err)
+	}
+	w, err := store.WriteStream("loose.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("streamed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, loose, 0600)
+	if got, _ := store.Read("loose.json"); string(got) != "streamed" {
+		t.Errorf("content %q, want streamed", got)
+	}
+}
+
+func TestFileStorage_ReadToLocalFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode bits are not meaningful on windows")
+	}
+	base := t.TempDir()
+	store := NewFileStorage(base)
+	if err := store.Write("src.bin", []byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "new", "dest.bin")
+	if err := store.ReadToLocalFile("src.bin", dest); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, dest, 0600)
+	requirePerm(t, filepath.Dir(dest), 0700)
+
+	if err := os.Chmod(dest, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReadToLocalFile("src.bin", dest); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, dest, 0600)
 }

@@ -32,6 +32,16 @@ import (
 // Interpreters by Robert Nystrom
 // ============================================================================
 
+const (
+	// MaxFilterLength is the longest filter string, in bytes, that Parse accepts.
+	MaxFilterLength = 32 * 1024
+
+	// MaxFilterDepth is the deepest nesting of parentheses that Parse accepts. The parser and
+	// the compilers and walkers that consume its tree recurse once per level, so an unbounded
+	// depth lets a short request exhaust the goroutine stack.
+	MaxFilterDepth = 32
+)
+
 // parseError produces error messages tailored to the needs of the parser
 func parseError(t token, message string) error {
 	if t.kind == eof {
@@ -134,6 +144,10 @@ func (p *parser) synchronize(tokens ...tokenKind) {
 // parameter is the number of edges from the node to the tree's root node, which
 // is initially 0. As we recurse into the tree, the depth will increase.
 func (p *parser) filter(depth int) (FilterNode, error) {
+	if depth > MaxFilterDepth {
+		return nil, fmt.Errorf("filter nesting exceeds the maximum depth of %d", MaxFilterDepth)
+	}
+
 	var errs *multierror.Error
 
 	// ----------------------------------------------------------------------------
@@ -542,6 +556,10 @@ type defaultFilterParser struct {
 
 // Parse parses a filter string into a FilterNode AST.
 func (dfp *defaultFilterParser) Parse(filter string) (FilterNode, error) {
+	if len(filter) > MaxFilterLength {
+		return nil, fmt.Errorf("filter is %d bytes long, which exceeds the maximum of %d", len(filter), MaxFilterLength)
+	}
+
 	tokens, err := lex(filter, dfp.fields, dfp.mapFields)
 	if err != nil {
 		return nil, fmt.Errorf("lexing filter: %w", err)

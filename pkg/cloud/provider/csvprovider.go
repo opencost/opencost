@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"io"
@@ -16,9 +17,9 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/env"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jszwec/csvutil"
 	"github.com/opencost/opencost/core/pkg/log"
 )
@@ -59,6 +60,32 @@ func GetCsv(location string) (io.Reader, error) {
 	return os.Open(location)
 }
 
+// getS3Csv opens an object in S3 (or an S3-compatible service when endpoint is set) using the default
+// AWS credentials chain. The caller must close the returned body.
+func getS3Csv(ctx context.Context, region, endpoint, bucket, key string) (io.ReadCloser, error) {
+	var opts []func(*awsconfig.LoadOptions) error
+	if region != "" {
+		opts = append(opts, awsconfig.WithRegion(region))
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
+	if err != nil {
+		return nil, err
+	}
+	s3Client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		if endpoint != "" {
+			o.BaseEndpoint = aws.String(endpoint)
+		}
+	})
+	out, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out.Body, nil
+}
+
 func (c *CSVProvider) DownloadPricingData() error {
 	c.DownloadPricingDataLock.Lock()
 	defer time.AfterFunc(refreshMinutes*time.Minute, func() { c.DownloadPricingData() })
@@ -78,21 +105,14 @@ func (c *CSVProvider) DownloadPricingData() error {
 	var csvr io.Reader
 	var csverr error
 	if strings.HasPrefix(c.CSVLocation, "s3://") {
-		region := env.GetCSVRegion()
-		conf := aws.NewConfig().WithRegion(region).WithCredentialsChainVerboseErrors(true)
-		endpoint := env.GetCSVEndpoint()
-		if endpoint != "" {
-			conf = conf.WithEndpoint(endpoint)
-		}
-		s3Client := s3.New(session.New(conf))
 		bucketAndKey := strings.Split(strings.TrimPrefix(c.CSVLocation, "s3://"), "/")
 		if len(bucketAndKey) == 2 {
-			out, err := s3Client.GetObject(&s3.GetObjectInput{
-				Bucket: aws.String(bucketAndKey[0]),
-				Key:    aws.String(bucketAndKey[1]),
-			})
+			body, err := getS3Csv(context.TODO(), env.GetCSVRegion(), env.GetCSVEndpoint(), bucketAndKey[0], bucketAndKey[1])
 			csverr = err
-			csvr = out.Body
+			if body != nil {
+				defer body.Close()
+				csvr = body
+			}
 		} else {
 			c.Pricing = pricing
 			c.NodeClassPricing = nodeclasspricing

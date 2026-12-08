@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/profiles/2020-09-01/commerce/mgmt/commerce"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 
@@ -27,19 +26,42 @@ type PriceSheetDownloader struct {
 	ClientSecret     string
 	BillingAccount   string
 	OfferID          string
-	ConvertMeterInfo func(info commerce.MeterInfo) (map[string]*AzurePricing, error)
+	ConvertMeterInfo func(info MeterInfo) (map[string]*AzurePricing, error)
+
+	// getURL replaces getDownloadURL when set. It exists so tests can supply a
+	// download URL without calling the billing API.
+	getURL func(ctx context.Context) (string, error)
+}
+
+// MeterInfo is the part of an Azure rate card meter that pricing needs. Prices
+// are float64, which the track-2 armcommerce.MeterInfo (float32) cannot hold
+// without rounding.
+type MeterInfo struct {
+	MeterName        *string
+	MeterCategory    *string
+	MeterSubCategory *string
+	Unit             *string
+	MeterRegion      *string
+	MeterRates       map[string]*float64
 }
 
 func (d *PriceSheetDownloader) GetPricing(ctx context.Context) (map[string]*AzurePricing, error) {
 	log.Infof("requesting pricesheet download link")
-	url, err := d.getDownloadURL(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("getting download URL: %w", err)
+	getURL := d.getDownloadURL
+	if d.getURL != nil {
+		getURL = d.getURL
 	}
-	log.Infof("downloading pricesheet from %q", url)
+	url, err := getURL(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("getting download URL: %w", d.sanitize(err))
+	}
+	// The download URL carries a SAS token (sig=, se=), so only the redacted
+	// form is ever logged or put in an error.
+	safeURL := redactURL(url)
+	log.Infof("downloading pricesheet from %q", safeURL)
 	data, err := d.saveData(ctx, url, "pricesheet")
 	if err != nil {
-		return nil, fmt.Errorf("saving pricesheet from %q: %w", url, err)
+		return nil, fmt.Errorf("saving pricesheet from %q: %w", safeURL, d.sanitize(err, url))
 	}
 	defer data.Close()
 
@@ -49,6 +71,11 @@ func (d *PriceSheetDownloader) GetPricing(ctx context.Context) (map[string]*Azur
 	}
 	log.Infof("loaded %d pricings from pricesheet", len(prices))
 	return prices, nil
+}
+
+// sanitize redacts the downloader's credentials, and any extra secrets, from err.
+func (d *PriceSheetDownloader) sanitize(err error, extra ...string) error {
+	return sanitizeError(err, append([]string{d.ClientSecret}, extra...)...)
 }
 
 func (d *PriceSheetDownloader) getDownloadURL(ctx context.Context) (string, error) {
@@ -73,19 +100,39 @@ func (d *PriceSheetDownloader) getDownloadURL(ctx context.Context) (string, erro
 	return resp.Properties.DownloadURL, nil
 }
 
-func (d PriceSheetDownloader) saveData(ctx context.Context, url, tempName string) (io.ReadCloser, error) {
-	// Download file from URL in response.
+func (d PriceSheetDownloader) saveData(ctx context.Context, downloadURL, tempName string) (io.ReadCloser, error) {
+	// The download URL comes from an API response; only fetch from Azure Blob
+	// endpoints so a tampered response cannot redirect the request elsewhere.
+	if _, err := validateBlobServiceURL(downloadURL); err != nil {
+		return nil, fmt.Errorf("refusing pricesheet download: %w", err)
+	}
+	return d.download(ctx, downloadURL, tempName)
+}
+
+// download saves the body of downloadURL to a new temp file and returns it,
+// positioned at the start, as a reader that deletes the file when closed.
+func (d PriceSheetDownloader) download(ctx context.Context, downloadURL, tempName string) (io.ReadCloser, error) {
+	// os.CreateTemp picks an unpredictable name and creates the file 0600.
 	out, err := os.CreateTemp("", tempName)
 	if err != nil {
 		return nil, fmt.Errorf("creating %s temp file: %w", tempName, err)
 	}
+	// Remove the file on every failure path; on success the caller owns it
+	// through removeOnClose.
+	ok := false
+	defer func() {
+		if !ok {
+			out.Close()
+			os.Remove(out.Name())
+		}
+	}()
 
 	// The price sheet can be large, so the streaming client bounds connect/TLS/
 	// response-header time but not the body read, avoiding truncation of a slow
 	// download. Pass the caller's context so the download is cancelable.
-	resp, err := httputil.StreamingGet(ctx, url)
+	resp, err := httputil.StreamingGet(ctx, downloadURL)
 	if err != nil {
-		return nil, fmt.Errorf("downloading: %w", err)
+		return nil, fmt.Errorf("downloading: %w", sanitizeError(err, downloadURL))
 	}
 	defer resp.Body.Close()
 
@@ -102,6 +149,7 @@ func (d PriceSheetDownloader) saveData(ctx context.Context, url, tempName string
 		return nil, fmt.Errorf("seeking to start of file: %w", err)
 	}
 
+	ok = true
 	return &removeOnClose{File: out}, nil
 }
 
@@ -218,13 +266,13 @@ func checkPricesheetHeader(header []string) error {
 	return nil
 }
 
-func makeMeterInfo(row []string) (commerce.MeterInfo, error) {
+func makeMeterInfo(row []string) (MeterInfo, error) {
 	price, err := strconv.ParseFloat(row[pricesheetUnitPrice], 64)
 	if err != nil {
-		return commerce.MeterInfo{}, fmt.Errorf("parsing unit price: %w", err)
+		return MeterInfo{}, fmt.Errorf("parsing unit price: %w", err)
 	}
 	newPrice, unit := normalisePrice(price, row[pricesheetUnit])
-	return commerce.MeterInfo{
+	return MeterInfo{
 		MeterName:        ptr(row[pricesheetMeterName]),
 		MeterCategory:    ptr(row[pricesheetMeterCategory]),
 		MeterSubCategory: ptr(row[pricesheetMeterSubCategory]),

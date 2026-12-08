@@ -35,5 +35,8 @@ func ValidateWindow(window opencost.Window) error {
 	if window.Start() == nil || window.End() == nil {
 		return fmt.Errorf("%w: invalid window: missing start or end", autocomplete.ErrBadRequest)
 	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return fmt.Errorf("%w: invalid window: %w", autocomplete.ErrBadRequest, err)
+	}
 	return nil
 }

@@ -57,6 +57,31 @@ func (ac *AthenaConfiguration) Validate() error {
 		return fmt.Errorf("AthenaConfiguration: missing account")
 	}
 
+	// Validate that names which end up in queries or API calls are well-formed
+	if err := validateIdentifier("bucket", ac.Bucket, athenaOutputLocationRx); err != nil {
+		return fmt.Errorf("AthenaConfiguration: %w", err)
+	}
+
+	if err := validateIdentifier("database", ac.Database, athenaNameRx); err != nil {
+		return fmt.Errorf("AthenaConfiguration: %w", err)
+	}
+
+	if err := validateIdentifier("table", ac.Table, athenaNameRx); err != nil {
+		return fmt.Errorf("AthenaConfiguration: %w", err)
+	}
+
+	if ac.Catalog != "" {
+		if err := validateIdentifier("catalog", ac.Catalog, athenaCatalogRx); err != nil {
+			return fmt.Errorf("AthenaConfiguration: %w", err)
+		}
+	}
+
+	if ac.Workgroup != "" {
+		if err := validateIdentifier("workgroup", ac.Workgroup, athenaWorkgroupRx); err != nil {
+			return fmt.Errorf("AthenaConfiguration: %w", err)
+		}
+	}
+
 	return nil
 }
 
@@ -140,7 +165,7 @@ func (ac *AthenaConfiguration) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 
 	fmap := f.(map[string]interface{})

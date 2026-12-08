@@ -3,6 +3,7 @@ package opencost
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,4 +254,22 @@ func Test_NetworkInsightFilterNetworkDetails(t *testing.T) {
 		t.Fatalf("Test_NetworkIngressCombineAndAdd: NetworkIngressDetailSet:filterNetworkDetails failed with contains to filter")
 	}
 
+}
+
+func Test_NetworkInsight_SetWithNetworkInsightProperty_WrongTypeDoesNotPanic(t *testing.T) {
+	for _, prop := range []NetworkInsightProperty{NetworkInsightsCluster, NetworkInsightsNamespace, NetworkInsightsPod} {
+		ni := &NetworkInsight{}
+		err := ni.SetWithNetworkInsightProperty(prop, 42)
+		if err == nil || !strings.Contains(err.Error(), "requires a string value") {
+			t.Errorf("%s: expected a type error, got %v", prop, err)
+		}
+	}
+
+	ni := &NetworkInsight{}
+	_ = ni.SetWithNetworkInsightProperty(NetworkInsightsCluster, "c1")
+	_ = ni.SetWithNetworkInsightProperty(NetworkInsightsNamespace, "ns1")
+	_ = ni.SetWithNetworkInsightProperty(NetworkInsightsPod, "p1")
+	if ni.Cluster != "c1" || ni.Namespace != "ns1" || ni.Pod != "p1" {
+		t.Errorf("string values were not applied: %+v", ni)
+	}
 }

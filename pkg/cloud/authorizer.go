@@ -42,12 +42,13 @@ func AuthorizerFromInterface[T Authorizer](f any, authSelectFn AuthorizerSelecto
 	// convert the interface back to a []Byte so that it can be unmarshalled into the correct type
 	fBin, err := json.Marshal(f)
 	if err != nil {
-		return emptyAuth, fmt.Errorf("AuthorizerFromInterface: could not marshal value %v: %w", f, err)
+		return emptyAuth, fmt.Errorf("AuthorizerFromInterface: could not marshal value: %w", RedactJSONError(err))
 	}
 
 	err = json.Unmarshal(fBin, authorizer)
 	if err != nil {
-		return emptyAuth, fmt.Errorf("AuthorizerFromInterface: failed to unmarshal into Authorizer type %T from value %v: %w", authorizer, f, err)
+		// the value is left out of the message: it holds the credentials
+		return emptyAuth, fmt.Errorf("AuthorizerFromInterface: failed to unmarshal into Authorizer type %T: %w", authorizer, RedactJSONError(err))
 	}
 	return authorizer, nil
 }

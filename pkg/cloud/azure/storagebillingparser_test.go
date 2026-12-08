@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestAzureStorageBillingParser_getMonthStrings(t *testing.T) {
@@ -547,4 +549,58 @@ func TestDecompressIfGzipped_LargeFile(t *testing.T) {
 	}
 
 	t.Logf("Successfully processed large gzipped file with %d bytes", len(output))
+}
+
+func TestAzureStorageBillingParser_getClientChecksHost(t *testing.T) {
+	// 32 bytes of base64 as a stand-in storage key
+	const key = "dGVzdC1rZXktMDEyMzQ1Njc4OWFiY2RlZg=="
+	parser := func(account, cloudName string, auth StorageAuthorizer) *AzureStorageBillingParser {
+		return &AzureStorageBillingParser{StorageConnection{StorageConfiguration: StorageConfiguration{
+			Account: account, Cloud: cloudName, Authorizer: auth,
+		}}}
+	}
+	sharedKey := func(account string) StorageAuthorizer {
+		return &SharedKeyCredential{Account: account, AccessKey: key}
+	}
+
+	t.Run("valid accounts", func(t *testing.T) {
+		for _, tc := range []struct{ account, cloudName, host string }{
+			{"myaccount", "", "myaccount.blob.core.windows.net"},
+			{"myaccount", "AzureUSGovernmentCloud", "myaccount.blob.core.usgovcloudapi.net"},
+			{"myaccount", "AzureChinaCloud", "myaccount.blob.core.chinacloudapi.cn"},
+		} {
+			client, err := parser(tc.account, tc.cloudName, sharedKey(tc.account)).getClient()
+			require.NoError(t, err)
+			require.Contains(t, client.URL(), tc.host)
+		}
+	})
+
+	t.Run("hostile account names", func(t *testing.T) {
+		for _, account := range []string{
+			"evil.com/", "evil.com#", "evil.com?", "x@evil.com", "evil.com:8080", "a.b", "x\\y", "../x", " ", "x@evil.com/",
+		} {
+			_, err := parser(account, "", sharedKey(account)).getClient()
+			require.Error(t, err, "account %q must be rejected", account)
+		}
+	})
+
+	t.Run("connection string endpoint is checked", func(t *testing.T) {
+		cs := func(endpoint string) StorageAuthorizer {
+			return &StorageConnectionStringCredential{
+				StorageConnectionString: "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=" + key + ";BlobEndpoint=" + endpoint,
+			}
+		}
+		_, err := parser("myaccount", "", cs("https://myaccount.blob.core.windows.net/")).getClient()
+		require.NoError(t, err)
+		_, err = parser("myaccount", "", cs("https://evil.example.com/")).getClient()
+		require.ErrorContains(t, err, "not an Azure Blob endpoint")
+		_, err = parser("myaccount", "", cs("http://myaccount.blob.core.windows.net/")).getClient()
+		require.ErrorContains(t, err, "https")
+	})
+
+	t.Run("authorizer errors do not leak the key", func(t *testing.T) {
+		_, err := parser("myaccount", "", &SharedKeyCredential{Account: "myaccount", AccessKey: "not base64 !!!"}).getClient()
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "not base64 !!!")
+	})
 }

@@ -2,13 +2,25 @@ package azure
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/Azure/azure-sdk-for-go/services/compute/mgmt/2021-11-01/compute"
-	"github.com/Azure/azure-sdk-for-go/services/preview/commerce/mgmt/2015-06-01-preview/commerce"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	azcloud "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/commerce/armcommerce"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v5"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armsubscriptions"
 	"github.com/stretchr/testify/require"
 
 	"github.com/opencost/opencost/core/pkg/util/mathutil"
@@ -56,8 +68,8 @@ func TestConvertMeterToPricings(t *testing.T) {
 	}
 	baseCPUPrice := "0.30000"
 
-	meterInfo := func(category, subcategory, name, region string, rate float64) commerce.MeterInfo {
-		return commerce.MeterInfo{
+	meterInfo := func(category, subcategory, name, region string, rate float64) MeterInfo {
+		return MeterInfo{
 			MeterCategory:    &category,
 			MeterSubCategory: &subcategory,
 			MeterName:        &name,
@@ -199,8 +211,8 @@ func TestConvertMeterToPricings_PremiumSSDIgnoresDiskMount(t *testing.T) {
 	}
 	baseCPUPrice := "0.30000"
 
-	meterInfo := func(category, subcategory, name, region string, rate float64) commerce.MeterInfo {
-		return commerce.MeterInfo{
+	meterInfo := func(category, subcategory, name, region string, rate float64) MeterInfo {
+		return MeterInfo{
 			MeterCategory:    &category,
 			MeterSubCategory: &subcategory,
 			MeterName:        &name,
@@ -211,7 +223,7 @@ func TestConvertMeterToPricings_PremiumSSDIgnoresDiskMount(t *testing.T) {
 
 	// Order matters: Disk first, Disk Mount second mirrors the Azure Rate Card
 	// sort order and reproduces the overwrite bug.
-	meters := []commerce.MeterInfo{
+	meters := []MeterInfo{
 		meterInfo("Storage", "Premium SSD Managed Disks", "P4 LRS Disk", "US Central", 5.2795),
 		meterInfo("Storage", "Premium SSD Managed Disks", "P4 LRS Disk Mount", "US Central", 0.32),
 	}
@@ -510,12 +522,12 @@ func TestFindCostForDisk_TierAware(t *testing.T) {
 			"centralus,premium_ssd,LRS,P10": tierHourlyFromMonthly(19.71),
 		},
 	}
-	cost, err := az.findCostForDisk(&compute.Disk{
+	cost, err := az.findCostForDisk(&armcompute.Disk{
 		Location: &loc,
-		Sku: &compute.DiskSku{
-			Name: "Premium_LRS",
+		SKU: &armcompute.DiskSKU{
+			Name: ptr(armcompute.DiskStorageAccountTypes("Premium_LRS")),
 		},
-		DiskProperties: &compute.DiskProperties{
+		Properties: &armcompute.DiskProperties{
 			DiskSizeGB: &size,
 		},
 	})
@@ -543,7 +555,7 @@ func TestAzure_findCostForDisk(t *testing.T) {
 
 	testCases := []struct {
 		name   string
-		disk   *compute.Disk
+		disk   *armcompute.Disk
 		exp    float64
 		expErr error
 	}{
@@ -555,12 +567,12 @@ func TestAzure_findCostForDisk(t *testing.T) {
 		},
 		{
 			"nil location",
-			&compute.Disk{
+			&armcompute.Disk{
 				Location: nil,
-				Sku: &compute.DiskSku{
-					Name: "ssd",
+				SKU: &armcompute.DiskSKU{
+					Name: ptr(armcompute.DiskStorageAccountTypes("ssd")),
 				},
-				DiskProperties: &compute.DiskProperties{
+				Properties: &armcompute.DiskProperties{
 					DiskSizeGB: &size,
 				},
 			},
@@ -569,24 +581,24 @@ func TestAzure_findCostForDisk(t *testing.T) {
 		},
 		{
 			"nil disk properties",
-			&compute.Disk{
+			&armcompute.Disk{
 				Location: &loc,
-				Sku: &compute.DiskSku{
-					Name: "ssd",
+				SKU: &armcompute.DiskSKU{
+					Name: ptr(armcompute.DiskStorageAccountTypes("ssd")),
 				},
-				DiskProperties: nil,
+				Properties: nil,
 			},
 			0.0,
 			fmt.Errorf("disk properties are nil"),
 		},
 		{
 			"nil disk size",
-			&compute.Disk{
+			&armcompute.Disk{
 				Location: &loc,
-				Sku: &compute.DiskSku{
-					Name: "ssd",
+				SKU: &armcompute.DiskSKU{
+					Name: ptr(armcompute.DiskStorageAccountTypes("ssd")),
 				},
-				DiskProperties: &compute.DiskProperties{
+				Properties: &armcompute.DiskProperties{
 					DiskSizeGB: nil,
 				},
 			},
@@ -595,12 +607,12 @@ func TestAzure_findCostForDisk(t *testing.T) {
 		},
 		{
 			"sku does not exist",
-			&compute.Disk{
+			&armcompute.Disk{
 				Location: &loc,
-				Sku: &compute.DiskSku{
-					Name: "doesnotexist",
+				SKU: &armcompute.DiskSKU{
+					Name: ptr(armcompute.DiskStorageAccountTypes("doesnotexist")),
 				},
-				DiskProperties: &compute.DiskProperties{
+				Properties: &armcompute.DiskProperties{
 					DiskSizeGB: &size,
 				},
 			},
@@ -609,11 +621,11 @@ func TestAzure_findCostForDisk(t *testing.T) {
 		},
 		{
 			"pricing is nil",
-			&compute.Disk{
-				Sku: &compute.DiskSku{
-					Name: "nil",
+			&armcompute.Disk{
+				SKU: &armcompute.DiskSKU{
+					Name: ptr(armcompute.DiskStorageAccountTypes("nil")),
 				},
-				DiskProperties: &compute.DiskProperties{
+				Properties: &armcompute.DiskProperties{
 					DiskSizeGB: &size,
 				},
 			},
@@ -622,11 +634,11 @@ func TestAzure_findCostForDisk(t *testing.T) {
 		},
 		{
 			"pricing.PV is nil",
-			&compute.Disk{
-				Sku: &compute.DiskSku{
-					Name: "nilpv",
+			&armcompute.Disk{
+				SKU: &armcompute.DiskSKU{
+					Name: ptr(armcompute.DiskStorageAccountTypes("nilpv")),
 				},
-				DiskProperties: &compute.DiskProperties{
+				Properties: &armcompute.DiskProperties{
 					DiskSizeGB: &size,
 				},
 			},
@@ -635,12 +647,12 @@ func TestAzure_findCostForDisk(t *testing.T) {
 		},
 		{
 			"valid (ssd)",
-			&compute.Disk{
+			&armcompute.Disk{
 				Location: &loc,
-				Sku: &compute.DiskSku{
-					Name: "ssd",
+				SKU: &armcompute.DiskSKU{
+					Name: ptr(armcompute.DiskStorageAccountTypes("ssd")),
 				},
-				DiskProperties: &compute.DiskProperties{
+				Properties: &armcompute.DiskProperties{
 					DiskSizeGB: &size,
 				},
 			},
@@ -649,10 +661,10 @@ func TestAzure_findCostForDisk(t *testing.T) {
 		},
 		{
 			"nil sku",
-			&compute.Disk{
-				Location:       nil,
-				Sku:            nil,
-				DiskProperties: nil,
+			&armcompute.Disk{
+				Location:   nil,
+				SKU:        nil,
+				Properties: nil,
 			},
 			0.0,
 			fmt.Errorf("disk sku is nil"),
@@ -1244,4 +1256,309 @@ func TestAzureRefreshCustomPricingNilNode(t *testing.T) {
 	if err := az.RefreshCustomPricing(); err != nil {
 		t.Fatalf("RefreshCustomPricing() unexpected error: %v", err)
 	}
+}
+
+// fakeTransport is an azcore policy.Transporter that serves canned responses so
+// the track-2 clients are tested without calling Azure.
+type fakeTransport func(req *http.Request) (*http.Response, error)
+
+func (f fakeTransport) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+// fakeCredential is a static azcore.TokenCredential.
+type fakeCredential struct{}
+
+func (fakeCredential) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	return azcore.AccessToken{Token: "fake-token", ExpiresOn: time.Now().Add(time.Hour)}, nil
+}
+
+func jsonResp(req *http.Request, status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}
+}
+
+func fakeARMOptions(cfg azcloud.Configuration, rt fakeTransport) *arm.ClientOptions {
+	opts := newARMClientOptions(cfg)
+	opts.Transport = rt
+	opts.Retry = policy.RetryOptions{MaxRetries: -1}
+	opts.DisableRPRegistration = true
+	return opts
+}
+
+func TestDetermineCloudByRegion(t *testing.T) {
+	cases := map[string]azcloud.Configuration{
+		"eastus":             azcloud.AzurePublic,
+		"":                   azcloud.AzurePublic,
+		"chinaeast2":         azcloud.AzureChina,
+		"ChinaNorth3":        azcloud.AzureChina,
+		"usgovvirginia":      azcloud.AzureGovernment,
+		"usdodcentral":       azcloud.AzureGovernment,
+		"USGovArizona":       azcloud.AzureGovernment,
+		"westeurope":         azcloud.AzurePublic,
+		"australiasoutheast": azcloud.AzurePublic,
+	}
+	for region, want := range cases {
+		require.Equal(t, want, determineCloudByRegion(region), region)
+	}
+}
+
+func TestNewARMCredential(t *testing.T) {
+	t.Run("service principal uses the client secret flow", func(t *testing.T) {
+		cred, err := newARMCredential("client-id", "client-secret", "00000000-0000-0000-0000-000000000000", azcloud.AzureChina)
+		require.NoError(t, err)
+		require.IsType(t, &azidentity.ClientSecretCredential{}, cred)
+	})
+	t.Run("incomplete service principal falls back to the default chain", func(t *testing.T) {
+		for _, args := range [][3]string{{"", "", ""}, {"client-id", "", "tenant"}, {"client-id", "secret", ""}, {"", "secret", "tenant"}} {
+			cred, err := newARMCredential(args[0], args[1], args[2], azcloud.AzurePublic)
+			require.NoError(t, err)
+			require.IsType(t, &azidentity.DefaultAzureCredential{}, cred)
+		}
+	})
+	t.Run("invalid tenant is an error that does not echo the secret", func(t *testing.T) {
+		_, err := newARMCredential("client-id", "s3cr3t-value", "not a tenant!", azcloud.AzurePublic)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "s3cr3t-value")
+	})
+}
+
+func TestMeterInfoFromARM(t *testing.T) {
+	name, region := "D2s v3", "US East"
+	rate, zero := float32(0.096), float32(0)
+	info := meterInfoFromARM(&armcommerce.MeterInfo{
+		MeterName:   &name,
+		MeterRegion: &region,
+		MeterRates:  map[string]*float32{"0": &rate, "100": &zero, "skipped": nil},
+	})
+	require.Equal(t, &name, info.MeterName)
+	require.Equal(t, &region, info.MeterRegion)
+	require.Len(t, info.MeterRates, 2)
+	// 0.096 as float32 widened to float64 would be 0.09600000083446503.
+	require.Equal(t, 0.096, *info.MeterRates["0"])
+	require.Equal(t, 0.0, *info.MeterRates["100"])
+}
+
+func TestGetRateCardMeters(t *testing.T) {
+	const body = `{"Currency":"USD","Locale":"en-US","Meters":[
+		{"MeterName":"D2s v3","MeterCategory":"Virtual Machines","MeterSubCategory":"Dsv3 Series","MeterRegion":"US East","Unit":"1 Hour","MeterRates":{"0":0.096}},
+		null]}`
+
+	var got *http.Request
+	rt := fakeTransport(func(req *http.Request) (*http.Response, error) {
+		got = req
+		return jsonResp(req, http.StatusOK, body), nil
+	})
+	opts := fakeARMOptions(azcloud.AzureGovernment, rt)
+	client, err := armcommerce.NewRateCardClient("sub-1", fakeCredential{}, opts)
+	require.NoError(t, err)
+
+	meters, err := getRateCardMeters(context.Background(), client, "OfferDurableId eq 'MS-AZR-0003p'")
+	require.NoError(t, err)
+	require.Len(t, meters, 1)
+	require.Equal(t, "D2s v3", *meters[0].MeterName)
+	require.Equal(t, "1 Hour", *meters[0].Unit)
+	require.Equal(t, 0.096, *meters[0].MeterRates["0"])
+
+	// The sovereign cloud endpoint, subscription and filter are used, with the bearer token.
+	require.Equal(t, "management.usgovcloudapi.net", got.URL.Host)
+	require.Equal(t, "/subscriptions/sub-1/providers/Microsoft.Commerce/rateCard", got.URL.Path)
+	require.Equal(t, "OfferDurableId eq 'MS-AZR-0003p'", got.URL.Query().Get("$filter"))
+	require.Equal(t, "Bearer fake-token", got.Header.Get("Authorization"))
+
+	t.Run("error response", func(t *testing.T) {
+		rt := fakeTransport(func(req *http.Request) (*http.Response, error) {
+			return jsonResp(req, http.StatusForbidden, `{"error":{"code":"AuthorizationFailed","message":"nope"}}`), nil
+		})
+		client, err := armcommerce.NewRateCardClient("sub-1", fakeCredential{}, fakeARMOptions(azcloud.AzurePublic, rt))
+		require.NoError(t, err)
+		_, err = getRateCardMeters(context.Background(), client, "f")
+		var respErr *azcore.ResponseError
+		require.ErrorAs(t, err, &respErr)
+		require.Equal(t, http.StatusForbidden, respErr.StatusCode)
+	})
+}
+
+func newTestRegionClients(t *testing.T, rt fakeTransport) (*armsubscriptions.Client, *armresources.ProvidersClient) {
+	t.Helper()
+	opts := fakeARMOptions(azcloud.AzurePublic, rt)
+	sClient, err := armsubscriptions.NewClient(fakeCredential{}, opts)
+	require.NoError(t, err)
+	pClient, err := armresources.NewProvidersClient("sub-1", fakeCredential{}, opts)
+	require.NoError(t, err)
+	return sClient, pClient
+}
+
+func TestGetRegions(t *testing.T) {
+	const locations = `{"value":[
+		{"name":"eastus","displayName":"East US"},
+		{"name":"westeurope","displayName":"West Europe"},
+		{"name":"norwayeast","displayName":"Norway East"},
+		{"displayName":"No Name"},
+		null]}`
+	const compute = `{"namespace":"Microsoft.Compute","resourceTypes":[
+		{"resourceType":"disks","locations":["Norway East"]},
+		{"resourceType":"locations/vmSizes","locations":["East US","West Europe","Unknown Place"]}]}`
+	const aks = `{"namespace":"Microsoft.ContainerService","resourceTypes":[
+		{"resourceType":"managedClusters","locations":["East US"]}]}`
+
+	var namespaces []string
+	rt := fakeTransport(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/locations"):
+			return jsonResp(req, http.StatusOK, locations), nil
+		case strings.HasSuffix(req.URL.Path, "/providers/Microsoft.Compute"):
+			namespaces = append(namespaces, "Microsoft.Compute")
+			return jsonResp(req, http.StatusOK, compute), nil
+		case strings.HasSuffix(req.URL.Path, "/providers/Microsoft.ContainerService"):
+			namespaces = append(namespaces, "Microsoft.ContainerService")
+			return jsonResp(req, http.StatusOK, aks), nil
+		}
+		return jsonResp(req, http.StatusNotFound, `{"error":{"code":"NotFound","message":"x"}}`), nil
+	})
+	sClient, pClient := newTestRegionClients(t, rt)
+
+	regions, err := getRegions(context.Background(), "compute", sClient, pClient, "sub-1")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"eastus": "East US", "westeurope": "West Europe"}, regions)
+
+	regions, err = getRegions(context.Background(), "aks", sClient, pClient, "sub-1")
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"eastus": "East US"}, regions)
+	require.Equal(t, []string{"Microsoft.Compute", "Microsoft.ContainerService"}, namespaces)
+
+	t.Run("locations error", func(t *testing.T) {
+		sClient, pClient := newTestRegionClients(t, func(req *http.Request) (*http.Response, error) {
+			return jsonResp(req, http.StatusUnauthorized, `{"error":{"code":"InvalidAuthenticationToken","message":"bad"}}`), nil
+		})
+		_, err := getRegions(context.Background(), "compute", sClient, pClient, "sub-1")
+		require.Error(t, err)
+	})
+
+	t.Run("provider error", func(t *testing.T) {
+		sClient, pClient := newTestRegionClients(t, func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/locations") {
+				return jsonResp(req, http.StatusOK, locations), nil
+			}
+			return jsonResp(req, http.StatusInternalServerError, `{"error":{"code":"Oops","message":"x"}}`), nil
+		})
+		_, err := getRegions(context.Background(), "compute", sClient, pClient, "sub-1")
+		require.Error(t, err)
+	})
+}
+
+func TestListDisks(t *testing.T) {
+	pages := map[string]string{
+		"": `{"value":[
+			{"name":"d1","location":"eastus","properties":{"diskState":"Unattached","diskSizeGB":10}},
+			null],
+			"nextLink":"https://management.azure.com/subscriptions/sub-1/providers/Microsoft.Compute/disks?page=2"}`,
+		"2": `{"value":[{"name":"d2","location":"eastus","properties":{"diskState":"Attached","diskSizeGB":20}}]}`,
+	}
+	rt := fakeTransport(func(req *http.Request) (*http.Response, error) {
+		return jsonResp(req, http.StatusOK, pages[req.URL.Query().Get("page")]), nil
+	})
+	client, err := armcompute.NewDisksClient("sub-1", fakeCredential{}, fakeARMOptions(azcloud.AzurePublic, rt))
+	require.NoError(t, err)
+
+	disks, err := listDisks(context.Background(), client)
+	require.NoError(t, err)
+	require.Len(t, disks, 2)
+	require.Equal(t, "d1", *disks[0].Name)
+	require.Equal(t, "d2", *disks[1].Name)
+
+	az := &Azure{}
+	require.True(t, az.isDiskOrphaned(disks[0]))
+	require.False(t, az.isDiskOrphaned(disks[1]))
+
+	t.Run("error", func(t *testing.T) {
+		rt := fakeTransport(func(req *http.Request) (*http.Response, error) {
+			return jsonResp(req, http.StatusForbidden, `{"error":{"code":"AuthorizationFailed","message":"x"}}`), nil
+		})
+		client, err := armcompute.NewDisksClient("sub-1", fakeCredential{}, fakeARMOptions(azcloud.AzurePublic, rt))
+		require.NoError(t, err)
+		_, err = listDisks(context.Background(), client)
+		require.ErrorContains(t, err, "error getting disks")
+	})
+}
+
+func TestIsDiskOrphaned(t *testing.T) {
+	az := &Azure{}
+	state := func(s armcompute.DiskState) *armcompute.Disk {
+		return &armcompute.Disk{Properties: &armcompute.DiskProperties{DiskState: &s}}
+	}
+	require.True(t, az.isDiskOrphaned(state(armcompute.DiskStateUnattached)))
+	require.True(t, az.isDiskOrphaned(state(armcompute.DiskStateReserved)))
+	require.False(t, az.isDiskOrphaned(state(armcompute.DiskStateAttached)))
+	require.False(t, az.isDiskOrphaned(&armcompute.Disk{}))
+	require.False(t, az.isDiskOrphaned(&armcompute.Disk{Properties: &armcompute.DiskProperties{}}))
+	require.False(t, az.isDiskOrphaned(nil))
+}
+
+func TestFindCostForDisk_NilSKUName(t *testing.T) {
+	az := &Azure{}
+	var size int32 = 1
+	_, err := az.findCostForDisk(&armcompute.Disk{
+		SKU:        &armcompute.DiskSKU{},
+		Properties: &armcompute.DiskProperties{DiskSizeGB: &size},
+	})
+	require.ErrorContains(t, err, "disk sku is nil")
+}
+
+func TestConvertMeterToPricings_MissingFields(t *testing.T) {
+	name := "x"
+	_, err := convertMeterToPricings(MeterInfo{MeterName: &name}, nil, "0.3")
+	require.ErrorContains(t, err, "missing")
+}
+
+func TestDownloadPricingData_ErrorDoesNotLeakSecret(t *testing.T) {
+	const secret = "fake-client-secret-0123456789"
+	az := &Azure{
+		Config: &azureMockConfig{customPricing: &models.CustomPricing{
+			AzureSubscriptionID: "sub-1",
+			AzureClientID:       "client-id",
+			AzureClientSecret:   secret,
+			AzureTenantID:       "not a valid tenant!",
+		}},
+	}
+	err := az.DownloadPricingData()
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), secret)
+	require.NotContains(t, az.rateCardPricingError.Error(), secret)
+}
+
+func TestSanitizedARMErrorHidesSecrets(t *testing.T) {
+	const secret = "fake-client-secret-0123456789"
+	rt := fakeTransport(func(req *http.Request) (*http.Response, error) {
+		return jsonResp(req, http.StatusUnauthorized,
+			`{"error":{"code":"InvalidAuth","message":"bad client_secret `+secret+` Authorization: Bearer eyJhbGciOi.eyJzdWIiOi.c2ln"}}`), nil
+	})
+	client, err := armcommerce.NewRateCardClient("sub-1", fakeCredential{}, fakeARMOptions(azcloud.AzurePublic, rt))
+	require.NoError(t, err)
+	_, err = getRateCardMeters(context.Background(), client, "f")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), secret, "precondition: the raw SDK error carries the secret")
+
+	safe := sanitizeError(err, secret)
+	require.NotContains(t, safe.Error(), secret)
+	require.NotContains(t, safe.Error(), "eyJhbGciOi")
+	var respErr *azcore.ResponseError
+	require.True(t, errors.As(safe, &respErr), "sanitized error still unwraps to the SDK error")
+}
+
+func TestBuildAzureRetailPricesURLEscapesInjection(t *testing.T) {
+	got := buildAzureRetailPricesURL("eastus' or 1 eq 1 or 'a' eq 'a", "Standard_D2s_v3' or armSkuName ne '", "USD&$top=5")
+	u, err := url.Parse(got)
+	require.NoError(t, err)
+	filter := u.Query().Get("$filter")
+	require.Contains(t, filter, "armRegionName eq 'eastus'' or 1 eq 1 or ''a'' eq ''a'")
+	require.Contains(t, filter, "armSkuName eq 'Standard_D2s_v3'' or armSkuName ne '''")
+	require.Empty(t, u.Query().Get("$top"), "currency code must not add query parameters")
+}
+
+func TestODataQuote(t *testing.T) {
+	require.Equal(t, "plain", odataQuote("plain"))
+	require.Equal(t, "it''s", odataQuote("it's"))
 }

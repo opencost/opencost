@@ -53,6 +53,13 @@ func (aq *AthenaQuerier) GetColumns() (map[string]bool, error) {
 	columnSet := map[string]bool{}
 
 	// This Query is supported by Athena tables and views
+	// Database and table are allowlist-validated, so they can not terminate the string literals.
+	if err := validateIdentifier("database", aq.Database, athenaNameRx); err != nil {
+		return columnSet, fmt.Errorf("AthenaQuerier: GetColumns: %w", err)
+	}
+	if err := validateIdentifier("table", aq.Table, athenaNameRx); err != nil {
+		return columnSet, fmt.Errorf("AthenaQuerier: GetColumns: %w", err)
+	}
 	q := `SELECT column_name FROM information_schema.columns WHERE table_schema = '%s' AND table_name = '%s'`
 	query := fmt.Sprintf(q, aq.Database, aq.Table)
 

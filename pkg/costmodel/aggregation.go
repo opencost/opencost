@@ -246,6 +246,10 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid step parameter: %s", err)))
 		return
 	}
+	if err := window.ValidateQueryBounds(step); err != nil {
+		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid 'window' or 'step' parameter: %s", err)))
+		return
+	}
 	queryWindow, err := resolveQueryWindowForAccumulate(window, accumulateBy)
 	if err != nil {
 		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid accumulation configuration: %s", err)))
@@ -376,6 +380,10 @@ func (a *Accesses) ComputeAllocationHandler(w http.ResponseWriter, r *http.Reque
 	step, err := resolveStepFromQuery(qp, window, accumulateBy)
 	if err != nil {
 		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid step parameter: %s", err)))
+		return
+	}
+	if err := window.ValidateQueryBounds(step); err != nil {
+		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid 'window' or 'step' parameter: %s", err)))
 		return
 	}
 

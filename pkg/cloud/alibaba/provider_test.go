@@ -2,18 +2,30 @@ package alibaba
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
-	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
-	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
-	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/signers"
+	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
+	"github.com/alibabacloud-go/tea/tea"
 	"github.com/opencost/opencost/core/pkg/clustercache"
+	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
+	"github.com/rs/zerolog"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
+
+// TestMain makes sure that no test in this package can reach the real Alibaba cloud: clients created by the package
+// talk to a local address that refuses connections unless a test starts its own server with newTestECSServer.
+func TestMain(m *testing.M) {
+	ecsEndpoint = "127.0.0.1:1"
+	ecsProtocol = "HTTP"
+	os.Exit(m.Run())
+}
 
 func TestCreateDescribePriceACSRequest(t *testing.T) {
 	node := &SlimK8sNode{
@@ -75,12 +87,10 @@ func TestProcessDescribePriceAndCreateAlibabaPricing(t *testing.T) {
 
 	t.Skip()
 
-	client, err := sdk.NewClientWithAccessKey("cn-hangzhou", "XXX_KEY_ID", "XXX_SECRET_ID")
+	client, err := newECSClient("cn-hangzhou", &AccessKeyCredential{AccessKeyId: "XXX_KEY_ID", AccessKeySecret: "XXX_SECRET_ID"})
 	if err != nil {
 		t.Errorf("Error connecting to the Alibaba cloud")
 	}
-	aak := credentials.NewAccessKeyCredential("XXX_KEY_ID", "XXX_SECRET_ID")
-	signer := signers.NewAccessKeySigner(aak)
 
 	cases := []struct {
 		name          string
@@ -453,7 +463,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing(t *testing.T) {
 	custom := &models.CustomPricing{}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			pricingObj, err := processDescribePriceAndCreateAlibabaPricing(client, c.teststruct, signer, custom)
+			pricingObj, err := processDescribePriceAndCreateAlibabaPricing(client, c.teststruct, custom)
 			if err != nil && c.expectedError == nil {
 				t.Fatalf("Case name %s: got an error %s", c.name, err)
 			}
@@ -1034,11 +1044,11 @@ func TestCreateDescribeNodePriceACSRequest(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			req, err := createDescribePriceACSRequest(c.testStruct)
-			t.Logf("Request Params SystemDisk.Category: %v", req.QueryParams["SystemDisk.Category"])
+			t.Logf("Request Params SystemDisk.Category: %v", tea.StringValue(req.Query["SystemDisk.Category"]))
 			if err != nil && c.expectedError != nil {
 				t.Fatalf("Case name %s: Error converting to Alibaba cloud request", c.name)
 			}
-			if c.expectedDiskCategory != req.QueryParams["SystemDisk.Category"] {
+			if c.expectedDiskCategory != tea.StringValue(req.Query["SystemDisk.Category"]) {
 				t.Fatalf("Case name %s: Disk Category is not set correctly", c.name)
 			}
 		})
@@ -1327,14 +1337,14 @@ func TestAlibaba_ApplyReservedInstancePricing(t *testing.T) {
 }
 
 func TestAlibaba_GetKey(t *testing.T) {
-	a := &Alibaba{clients: map[string]*sdk.Client{}, Config: &fakeProviderConfig{}}
+	a := &Alibaba{clients: map[string]*openapi.Client{}, Config: &fakeProviderConfig{}}
 	node := &clustercache.Node{Labels: map[string]string{"topology.kubernetes.io/region": "r", "beta.kubernetes.io/os": "linux", "node.kubernetes.io/instance-type": "ecs.t1.small"}}
 	key := a.GetKey(nil, node)
 	if key == nil {
 		t.Fatalf("GetKey should not return nil")
 	}
 	// Simulate missing accessKey
-	a = &Alibaba{clients: map[string]*sdk.Client{}, accessKey: &credentials.AccessKeyCredential{AccessKeyId: "id", AccessKeySecret: "secret"}}
+	a = &Alibaba{clients: map[string]*openapi.Client{}, accessKey: &AccessKeyCredential{AccessKeyId: "id", AccessKeySecret: "secret"}}
 	key = a.GetKey(nil, node)
 	if key == nil {
 		t.Fatalf("GetKey should not return nil with accessKey present")
@@ -1358,20 +1368,20 @@ func Test_createDescribeDisksACSRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("createDescribeDisksACSRequest should not error: %v", err)
 	}
-	if req.QueryParams["InstanceId"] != "iid" || req.QueryParams["RegionId"] != "region" || req.QueryParams["DiskType"] != "system" {
+	if tea.StringValue(req.Query["InstanceId"]) != "iid" || tea.StringValue(req.Query["RegionId"]) != "region" || tea.StringValue(req.Query["DiskType"]) != "system" {
 		t.Fatalf("createDescribeDisksACSRequest did not set query params correctly")
 	}
 }
 
 func Test_processDescribePriceAndCreateAlibabaPricing_nil(t *testing.T) {
-	_, err := processDescribePriceAndCreateAlibabaPricing(nil, nil, nil, nil)
+	_, err := processDescribePriceAndCreateAlibabaPricing(nil, nil, nil)
 	if err == nil {
 		t.Fatalf("Should error on nil input")
 	}
 }
 
 func Test_processDescribePriceAndCreateAlibabaPricing_unsupported(t *testing.T) {
-	_, err := processDescribePriceAndCreateAlibabaPricing(nil, struct{}{}, nil, nil)
+	_, err := processDescribePriceAndCreateAlibabaPricing(nil, struct{}{}, nil)
 	if err == nil {
 		t.Fatalf("Should error on unsupported type")
 	}
@@ -1813,7 +1823,7 @@ func TestPVPricing_WithValidKey(t *testing.T) {
 
 func TestGetKey_WithValidNode(t *testing.T) {
 	a := &Alibaba{
-		clients: map[string]*sdk.Client{},
+		clients: map[string]*openapi.Client{},
 		Config:  &fakeProviderConfig{},
 	}
 
@@ -1833,8 +1843,8 @@ func TestGetKey_WithValidNode(t *testing.T) {
 
 func TestGetKey_WithAccessKey(t *testing.T) {
 	a := &Alibaba{
-		clients: map[string]*sdk.Client{},
-		accessKey: &credentials.AccessKeyCredential{
+		clients: map[string]*openapi.Client{},
+		accessKey: &AccessKeyCredential{
 			AccessKeyId:     "test-id",
 			AccessKeySecret: "test-secret",
 		},
@@ -2017,7 +2027,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_WithValidNode(t *testing.T)
 	}
 
 	// Test with nil client - should return error
-	_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil, nil)
+	_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil)
 	if err == nil {
 		t.Errorf("Expected error when client is nil, but got nil")
 	} else {
@@ -2025,7 +2035,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_WithValidNode(t *testing.T)
 	}
 
 	// Test with nil node - should return error
-	_, err = processDescribePriceAndCreateAlibabaPricing(nil, nil, nil, nil)
+	_, err = processDescribePriceAndCreateAlibabaPricing(nil, nil, nil)
 	if err == nil {
 		t.Errorf("Expected error when node is nil, but got nil")
 	} else {
@@ -2034,7 +2044,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_WithValidNode(t *testing.T)
 
 	// Test with unsupported type
 	unsupportedType := "unsupported"
-	_, err = processDescribePriceAndCreateAlibabaPricing(nil, unsupportedType, nil, nil)
+	_, err = processDescribePriceAndCreateAlibabaPricing(nil, unsupportedType, nil)
 	if err == nil {
 		t.Errorf("Expected error when type is unsupported, but got nil")
 	} else {
@@ -2051,7 +2061,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_WithValidDisk(t *testing.T)
 	}
 
 	// Test with nil client - should return error
-	_, err := processDescribePriceAndCreateAlibabaPricing(nil, disk, nil, nil)
+	_, err := processDescribePriceAndCreateAlibabaPricing(nil, disk, nil)
 	if err == nil {
 		t.Errorf("Expected error when client is nil, but got nil")
 	} else {
@@ -2059,7 +2069,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_WithValidDisk(t *testing.T)
 	}
 
 	// Test with nil disk - should return error
-	_, err = processDescribePriceAndCreateAlibabaPricing(nil, nil, nil, nil)
+	_, err = processDescribePriceAndCreateAlibabaPricing(nil, nil, nil)
 	if err == nil {
 		t.Errorf("Expected error when disk is nil, but got nil")
 	} else {
@@ -2069,7 +2079,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_WithValidDisk(t *testing.T)
 
 func TestGetSystemDiskInfoOfANode_WithValidParams(t *testing.T) {
 	// Test with valid parameters but nil client
-	disk := getSystemDiskInfoOfANode("test-instance", "test-region", nil, nil)
+	disk := getSystemDiskInfoOfANode("test-instance", "test-region", nil)
 	if disk == nil {
 		t.Fatalf("getSystemDiskInfoOfANode should return empty disk even with nil client")
 	}
@@ -2173,7 +2183,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_EdgeCases(t *testing.T) {
 			RegionID:     "cn-hangzhou",
 		}
 
-		_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil, nil)
+		_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil)
 		if err == nil {
 			t.Errorf("Expected error when client is nil, but got nil")
 		}
@@ -2185,7 +2195,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_EdgeCases(t *testing.T) {
 	t.Run("nil component", func(t *testing.T) {
 		// We can't easily create a mock SDK client, so we'll test with a real nil client
 		// The function should handle nil client properly
-		_, err := processDescribePriceAndCreateAlibabaPricing(nil, nil, nil, nil)
+		_, err := processDescribePriceAndCreateAlibabaPricing(nil, nil, nil)
 		if err == nil {
 			t.Errorf("Expected error when component is nil, but got nil")
 		}
@@ -2199,7 +2209,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_EdgeCases(t *testing.T) {
 		// The function should handle nil client properly
 		unsupportedType := "unsupported"
 
-		_, err := processDescribePriceAndCreateAlibabaPricing(nil, unsupportedType, nil, nil)
+		_, err := processDescribePriceAndCreateAlibabaPricing(nil, unsupportedType, nil)
 		if err == nil {
 			t.Errorf("Expected error when type is unsupported, but got nil")
 		}
@@ -2211,7 +2221,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_EdgeCases(t *testing.T) {
 	t.Run("empty node with nil client", func(t *testing.T) {
 		emptyNode := &SlimK8sNode{}
 
-		_, err := processDescribePriceAndCreateAlibabaPricing(nil, emptyNode, nil, nil)
+		_, err := processDescribePriceAndCreateAlibabaPricing(nil, emptyNode, nil)
 		if err == nil {
 			t.Errorf("Expected error when client is nil, but got nil")
 		}
@@ -2220,7 +2230,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_EdgeCases(t *testing.T) {
 	t.Run("empty disk with nil client", func(t *testing.T) {
 		emptyDisk := &SlimK8sDisk{}
 
-		_, err := processDescribePriceAndCreateAlibabaPricing(nil, emptyDisk, nil, nil)
+		_, err := processDescribePriceAndCreateAlibabaPricing(nil, emptyDisk, nil)
 		if err == nil {
 			t.Errorf("Expected error when client is nil, but got nil")
 		}
@@ -2247,7 +2257,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_WithValidData(t *testing.T)
 			},
 		}
 
-		_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil, nil)
+		_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil)
 		if err == nil {
 			t.Errorf("Expected error when client is nil, but got nil")
 		}
@@ -2265,7 +2275,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_WithValidData(t *testing.T)
 			StorageClass:     "alicloud-disk-efficiency",
 		}
 
-		_, err := processDescribePriceAndCreateAlibabaPricing(nil, disk, nil, nil)
+		_, err := processDescribePriceAndCreateAlibabaPricing(nil, disk, nil)
 		if err == nil {
 			t.Errorf("Expected error when client is nil, but got nil")
 		}
@@ -2280,7 +2290,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_ErrorHandling(t *testing.T)
 			RegionID:     "cn-hangzhou",
 		}
 
-		_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil, nil)
+		_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil)
 		if err == nil {
 			t.Errorf("Expected error when client is nil, but got nil")
 		}
@@ -2292,7 +2302,7 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_ErrorHandling(t *testing.T)
 			RegionID:     "cn-hangzhou",
 		}
 
-		_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil, nil)
+		_, err := processDescribePriceAndCreateAlibabaPricing(nil, node, nil)
 		if err == nil {
 			t.Errorf("Expected error when client is nil, but got nil")
 		}
@@ -2324,4 +2334,394 @@ func TestAlibabaRefreshCustomPricing(t *testing.T) {
 	if pricingEntry.Node.BaseGPUPrice != cp.GPU {
 		t.Errorf("BaseGPUPrice = %q, want %q", pricingEntry.Node.BaseGPUPrice, cp.GPU)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// V2 SDK client tests, served by local httptest servers (no live calls)
+// ---------------------------------------------------------------------------
+
+// newTestECSServer starts a fake ECS endpoint and points the clients created by newECSClient at it.
+func newTestECSServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	oldEndpoint, oldProtocol := ecsEndpoint, ecsProtocol
+	ecsEndpoint, ecsProtocol = strings.TrimPrefix(srv.URL, "http://"), "HTTP"
+	t.Cleanup(func() {
+		ecsEndpoint, ecsProtocol = oldEndpoint, oldProtocol
+		srv.Close()
+	})
+	return srv
+}
+
+func testAccessKey() *AccessKeyCredential {
+	return &AccessKeyCredential{AccessKeyId: fakeAccessKeyID, AccessKeySecret: fakeAccessKeySecret}
+}
+
+const describePriceBody = `{"RequestId":"r","PriceInfo":{"Price":{"OriginalPrice":2,"DiscountPrice":0.5,"Currency":"CNY","TradePrice":1.5}}}`
+
+func TestNewECSClient(t *testing.T) {
+	if _, err := newECSClient("cn-hangzhou", nil); err == nil {
+		t.Fatal("expected error for nil access key")
+	}
+
+	client, err := newECSClient("cn-hangzhou", testAccessKey())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := tea.IntValue(client.ConnectTimeout); got != alibabaConnectTimeoutMs {
+		t.Errorf("expected explicit connect timeout %dms, got %d", alibabaConnectTimeoutMs, got)
+	}
+	if got := tea.IntValue(client.ReadTimeout); got != alibabaReadTimeoutMs {
+		t.Errorf("expected explicit read timeout %dms, got %d", alibabaReadTimeoutMs, got)
+	}
+	if got := tea.StringValue(client.RegionId); got != "cn-hangzhou" {
+		t.Errorf("expected region cn-hangzhou, got %q", got)
+	}
+}
+
+func TestNewECSClient_DefaultEndpointIsGlobalECSOverHTTPS(t *testing.T) {
+	if ecsEndpoint != "127.0.0.1:1" { // TestMain override is in place
+		t.Fatalf("TestMain should override the endpoint, got %q", ecsEndpoint)
+	}
+	oldEndpoint, oldProtocol := ecsEndpoint, ecsProtocol
+	ecsEndpoint, ecsProtocol = ALIBABA_ECS_DOMAIN, "HTTPS"
+	defer func() { ecsEndpoint, ecsProtocol = oldEndpoint, oldProtocol }()
+
+	client, err := newECSClient("cn-hangzhou", testAccessKey())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if tea.StringValue(client.Endpoint) != "ecs.aliyuncs.com" || tea.StringValue(client.Protocol) != "HTTPS" {
+		t.Errorf("expected ecs.aliyuncs.com over HTTPS, got %q %q", tea.StringValue(client.Endpoint), tea.StringValue(client.Protocol))
+	}
+}
+
+func TestProcessDescribePrice_Node_Success(t *testing.T) {
+	var got http.Request
+	var gotQuery map[string][]string
+	newTestECSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		got = *r
+		gotQuery = r.Form
+		_, _ = w.Write([]byte(describePriceBody))
+	})
+	client, err := newECSClient("cn-hangzhou", testAccessKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &SlimK8sNode{InstanceType: "ecs.g6.large", RegionID: "cn-hangzhou", PriceUnit: "Hour", InstanceTypeFamily: "g6", SystemDisk: &SlimK8sDisk{DiskCategory: "cloud_ssd", SizeInGiB: "40", PerformanceLevel: "PL1"}}
+	pricing, err := processDescribePriceAndCreateAlibabaPricing(client, node, &models.CustomPricing{CPU: "0.1", RAM: "0.2", GPU: "0.3"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if pricing.Node == nil || pricing.Node.Cost != "1.500000" || pricing.Node.BaseCPUPrice != "0.1" {
+		t.Errorf("unexpected node pricing: %+v", pricing.Node)
+	}
+	if pricing.PricingTerms == nil || pricing.PricingTerms.PricingDetails.CurrencyCode != "CNY" {
+		t.Errorf("unexpected pricing terms: %+v", pricing.PricingTerms)
+	}
+
+	if got.Method != http.MethodGet {
+		t.Errorf("expected GET, got %s", got.Method)
+	}
+	for k, v := range map[string]string{
+		"RegionId":                    "cn-hangzhou",
+		"ResourceType":                ALIBABA_INSTANCE_RESOURCE_TYPE,
+		"InstanceType":                "ecs.g6.large",
+		"PriceUnit":                   "Hour",
+		"SystemDisk.Category":         "cloud_ssd",
+		"SystemDisk.Size":             "40",
+		"SystemDisk.PerformanceLevel": "PL1",
+	} {
+		if len(gotQuery[k]) != 1 || gotQuery[k][0] != v {
+			t.Errorf("expected request parameter %s=%q, got %v", k, v, gotQuery[k])
+		}
+	}
+	if got.Header.Get("X-Acs-Action") != ALIBABA_DESCRIBE_PRICE_API_ACTION || got.Header.Get("X-Acs-Version") != ALIBABA_ECS_VERSION {
+		t.Errorf("unexpected action/version %q %q", got.Header.Get("X-Acs-Action"), got.Header.Get("X-Acs-Version"))
+	}
+	if !strings.Contains(got.Header.Get("Authorization"), fakeAccessKeyID) {
+		t.Errorf("expected the request to be signed with the access key id, got %q", got.Header.Get("Authorization"))
+	}
+	for _, values := range gotQuery {
+		for _, v := range values {
+			if v == fakeAccessKeySecret {
+				t.Error("the access key secret must never be sent as a request parameter")
+			}
+		}
+	}
+}
+
+func TestProcessDescribePrice_Disk_SuccessAndFailure(t *testing.T) {
+	fail := false
+	var gotQuery map[string][]string
+	newTestECSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotQuery = r.Form
+		if fail {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprintf(w, `{"Code":"Forbidden","Message":"key %s secret %s rejected","RequestId":"r"}`, fakeAccessKeyID, fakeAccessKeySecret)
+			return
+		}
+		_, _ = w.Write([]byte(describePriceBody))
+	})
+	client, err := newECSClient("cn-hangzhou", testAccessKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := &SlimK8sDisk{DiskType: "data", RegionID: "cn-hangzhou", PriceUnit: "Hour", DiskCategory: "cloud_essd", PerformanceLevel: "PL0", SizeInGiB: "20"}
+
+	pricing, err := processDescribePriceAndCreateAlibabaPricing(client, disk, &models.CustomPricing{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if pricing.PV == nil || pricing.PV.Cost != "1.500000" {
+		t.Errorf("unexpected PV pricing: %+v", pricing.PV)
+	}
+	if gotQuery["DataDisk.1.Size"][0] != "20" || gotQuery["DataDisk.1.Category"][0] != "cloud_essd" || gotQuery["DataDisk.1.PerformanceLevel"][0] != "PL0" || gotQuery["ResourceType"][0] != "disk" {
+		t.Errorf("unexpected disk request parameters: %v", gotQuery)
+	}
+
+	fail = true
+	_, err = processDescribePriceAndCreateAlibabaPricing(client, disk, &models.CustomPricing{})
+	if err == nil {
+		t.Fatal("expected an error for a 403 response")
+	}
+	assertNoSecrets(t, err.Error())
+
+	node := &SlimK8sNode{InstanceType: "ecs.g6.large", RegionID: "cn-hangzhou", PriceUnit: "Hour", InstanceTypeFamily: "g6"}
+	_, err = processDescribePriceAndCreateAlibabaPricing(client, node, &models.CustomPricing{})
+	if err == nil || !strings.Contains(err.Error(), "unable to fetch information for node with InstanceType: ecs.g6.large") {
+		t.Fatalf("expected node fetch error, got %v", err)
+	}
+	assertNoSecrets(t, err.Error())
+}
+
+func TestProcessDescribePrice_InvalidJSON(t *testing.T) {
+	newTestECSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`not json`))
+	})
+	client, _ := newECSClient("cn-hangzhou", testAccessKey())
+	node := &SlimK8sNode{InstanceType: "ecs.g6.large", RegionID: "cn-hangzhou", PriceUnit: "Hour", InstanceTypeFamily: "g6"}
+	if _, err := processDescribePriceAndCreateAlibabaPricing(client, node, &models.CustomPricing{}); err == nil {
+		t.Error("expected an unmarshal error")
+	}
+	disk := &SlimK8sDisk{RegionID: "cn-hangzhou", PriceUnit: "Hour", DiskCategory: "cloud", SizeInGiB: "20"}
+	if _, err := processDescribePriceAndCreateAlibabaPricing(client, disk, &models.CustomPricing{}); err == nil {
+		t.Error("expected an unmarshal error")
+	}
+}
+
+func TestGetSystemDiskInfoOfANode_V2(t *testing.T) {
+	body := `{"TotalCount":1,"Disks":{"Disk":[{"Category":"cloud_essd","Size":40,"PerformanceLevel":"PL0","Type":"system","RegionId":"cn-hangzhou","DiskId":"d-1"}]}}`
+	status := http.StatusOK
+	var gotQuery map[string][]string
+	var gotAction string
+	newTestECSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotQuery = r.Form
+		gotAction = r.Header.Get("X-Acs-Action")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
+	client, _ := newECSClient("cn-hangzhou", testAccessKey())
+
+	disk := getSystemDiskInfoOfANode("i-abc", "cn-hangzhou", client)
+	if disk.DiskCategory != "cloud_essd" || disk.SizeInGiB != "40" || disk.PerformanceLevel != "PL0" {
+		t.Errorf("unexpected system disk: %+v", disk)
+	}
+	if gotAction != ALIBABA_DESCRIBE_DISK_API_ACTION || gotQuery["InstanceId"][0] != "i-abc" || gotQuery["DiskType"][0] != "system" || gotQuery["RegionId"][0] != "cn-hangzhou" {
+		t.Errorf("unexpected request parameters: %v", gotQuery)
+	}
+
+	// every failure mode yields an empty disk so that the default pricing is not impacted
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+	}{
+		"server error":    {http.StatusInternalServerError, `{"Code":"Boom"}`},
+		"invalid json":    {http.StatusOK, `nope`},
+		"two disks":       {http.StatusOK, `{"TotalCount":2,"Disks":{"Disk":[]}}`},
+		"no disks object": {http.StatusOK, `{"TotalCount":1}`},
+		"empty disk list": {http.StatusOK, `{"TotalCount":1,"Disks":{"Disk":[]}}`},
+	} {
+		status, body = tc.status, tc.body
+		if d := getSystemDiskInfoOfANode("i-abc", "cn-hangzhou", client); d == nil || d.DiskCategory != "" {
+			t.Errorf("%s: expected an empty system disk, got %+v", name, d)
+		}
+	}
+}
+
+func TestDownloadPricingData_V2EndToEnd(t *testing.T) {
+	var actions []string
+	newTestECSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		actions = append(actions, r.Header.Get("X-Acs-Action"))
+		switch r.Header.Get("X-Acs-Action") {
+		case ALIBABA_DESCRIBE_DISK_API_ACTION:
+			_, _ = w.Write([]byte(`{"TotalCount":1,"Disks":{"Disk":[{"Category":"cloud_essd","Size":40,"PerformanceLevel":"PL0","Type":"system","RegionId":"cn-hangzhou","DiskId":"d-1"}]}}`))
+		default:
+			_, _ = w.Write([]byte(describePriceBody))
+		}
+	})
+	node := &clustercache.Node{
+		Name:           "n1",
+		SpecProviderID: "cn-hangzhou.i-abc",
+		Labels: map[string]string{
+			"topology.kubernetes.io/region":    "cn-hangzhou",
+			"beta.kubernetes.io/os":            "linux",
+			"node.kubernetes.io/instance-type": "ecs.g6.large",
+		},
+	}
+	pv := &clustercache.PersistentVolume{}
+	pv.Name = "d-pv1"
+	pv.Labels = map[string]string{ALIBABA_DISK_TOPOLOGY_REGION_LABEL: "cn-beijing"}
+	a := &Alibaba{
+		Clientset: &clustercache.MockClusterCache{Nodes: []*clustercache.Node{node}, PersistentVolumes: []*clustercache.PersistentVolume{pv}},
+		Config:    &fakeProviderConfig{customPricing: &models.CustomPricing{CPU: "0.1", RAM: "0.2", GPU: "0.3"}},
+		accessKey: testAccessKey(),
+	}
+	if err := a.DownloadPricingData(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(a.Pricing) != 2 {
+		t.Fatalf("expected a node and a pv pricing entry, got %d", len(a.Pricing))
+	}
+	if len(a.clients) != 2 || a.clients["cn-hangzhou"] == nil || a.clients["cn-beijing"] == nil {
+		t.Errorf("expected one cached client per region, got %v", a.clients)
+	}
+	if strings.Join(actions, ",") != "DescribeDisks,DescribePrice,DescribePrice" {
+		t.Errorf("unexpected API calls: %v", actions)
+	}
+
+	// GetKey reuses the cached client and picks up the system disk
+	key := a.GetKey(nil, node)
+	if !strings.Contains(key.Features(), "cloud_essd") {
+		t.Errorf("expected the system disk in the key features, got %q", key.Features())
+	}
+}
+
+func TestDownloadPricingData_ServerRejectsKeyDoesNotLeak(t *testing.T) {
+	newTestECSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `{"Code":"Forbidden","Message":"%s/%s"}`, fakeAccessKeyID, fakeAccessKeySecret)
+	})
+	node := &clustercache.Node{
+		SpecProviderID: "cn-hangzhou.i-abc",
+		Labels: map[string]string{
+			"topology.kubernetes.io/region":    "cn-hangzhou",
+			"node.kubernetes.io/instance-type": "ecs.g6.large",
+		},
+	}
+	a := &Alibaba{
+		Clientset: &clustercache.MockClusterCache{Nodes: []*clustercache.Node{node}},
+		Config:    &fakeProviderConfig{customPricing: &models.CustomPricing{}},
+		accessKey: testAccessKey(),
+	}
+	err := a.DownloadPricingData()
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	assertNoSecrets(t, err.Error())
+}
+
+func TestRedactSecrets(t *testing.T) {
+	if redactSecrets(nil, "x") != nil {
+		t.Error("nil error must stay nil")
+	}
+	orig := fmt.Errorf("no secrets here")
+	if redactSecrets(orig, "") != orig || redactSecrets(orig, "abc") != orig {
+		t.Error("an error without secrets must be returned unchanged")
+	}
+	err := redactSecrets(fmt.Errorf("id=%s secret=%s", fakeAccessKeyID, fakeAccessKeySecret), fakeAccessKeyID, "", fakeAccessKeySecret)
+	assertNoSecrets(t, err.Error())
+	if err.Error() != "id=REDACTED secret=REDACTED" {
+		t.Errorf("unexpected redaction result %q", err.Error())
+	}
+}
+
+func TestClientSecrets(t *testing.T) {
+	if clientSecrets(nil) != nil {
+		t.Error("nil client has no secrets")
+	}
+	if clientSecrets(&openapi.Client{}) != nil {
+		t.Error("client without credential has no secrets")
+	}
+	client, _ := newECSClient("r", testAccessKey())
+	got := strings.Join(clientSecrets(client), ",")
+	if !strings.Contains(got, fakeAccessKeyID) || !strings.Contains(got, fakeAccessKeySecret) {
+		t.Errorf("expected the client credentials, got %q", got)
+	}
+}
+
+func TestAccessKeyCredential_DoesNotPrintSecret(t *testing.T) {
+	c := testAccessKey()
+	for _, out := range []string{fmt.Sprintf("%v", c), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", c), fmt.Sprintf("%s", c), fmt.Sprintf("%v", *c)} {
+		assertNoSecrets(t, out)
+		if !strings.Contains(out, fakeAccessKeyID) {
+			t.Errorf("expected the key id in %q", out)
+		}
+	}
+}
+
+func TestParseAlibabaAccessKey(t *testing.T) {
+	ak, err := parseAlibabaAccessKey([]byte(`{"alibaba_access_key_id":"id","alibaba_secret_access_key":"secret"}`))
+	if err != nil || ak.AccessKeyID != "id" || ak.SecretAccessKey != "secret" {
+		t.Fatalf("unexpected result %+v %v", ak, err)
+	}
+	// the json library echoes input snippets in its errors; none of them may reach the returned error
+	for _, bad := range []string{
+		fmt.Sprintf(`{"alibaba_access_key_id":%q,"alibaba_secret_access_key":%q "x":1}`, fakeAccessKeyID, fakeAccessKeySecret),
+		fmt.Sprintf(`{"alibaba_access_key_id":%q,"alibaba_secret_access_key":12345}`, fakeAccessKeyID),
+		`null`,
+	} {
+		_, err := parseAlibabaAccessKey([]byte(bad))
+		if err == nil {
+			t.Fatalf("expected an error for %q", bad)
+		}
+		assertNoSecrets(t, err.Error())
+		if strings.Contains(err.Error(), fakeAccessKeyID) {
+			t.Errorf("the key id must not be echoed either: %q", err.Error())
+		}
+	}
+}
+
+func TestNoSecretsInLogsOrErrors(t *testing.T) {
+	var logs strings.Builder
+	old := log.GetLogger()
+	logger := zerolog.New(&logs).Level(zerolog.TraceLevel)
+	log.SetLogger(&logger)
+	defer log.SetLogger(old)
+
+	newTestECSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `{"Code":"Forbidden","Message":"%s %s"}`, fakeAccessKeyID, fakeAccessKeySecret)
+	})
+	node := &clustercache.Node{
+		SpecProviderID: "cn-hangzhou.i-abc",
+		Labels: map[string]string{
+			"topology.kubernetes.io/region":    "cn-hangzhou",
+			"node.kubernetes.io/instance-type": "ecs.g6.large",
+		},
+	}
+	a := &Alibaba{
+		Clientset: &clustercache.MockClusterCache{Nodes: []*clustercache.Node{node}},
+		Config:    &fakeProviderConfig{customPricing: &models.CustomPricing{}},
+		accessKey: testAccessKey(),
+		clients:   map[string]*openapi.Client{},
+	}
+	_ = a.GetKey(nil, node)
+	if err := a.DownloadPricingData(); err != nil {
+		assertNoSecrets(t, err.Error())
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(bssPage(1, 1, "i-1")))
+	}))
+	defer srv.Close()
+	_, _ = newTestQuerier().QueryInstanceBill(newTestBSSClient(t, srv), true, "https", "DAILY", "2023-01", "2023-01-01", 1)
+
+	if logs.Len() == 0 {
+		t.Fatal("expected log output to be captured")
+	}
+	assertNoSecrets(t, logs.String())
 }

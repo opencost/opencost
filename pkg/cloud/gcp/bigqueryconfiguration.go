@@ -44,6 +44,27 @@ func (bqc *BigQueryConfiguration) Validate() error {
 		return fmt.Errorf("BigQueryConfig: missing Table")
 	}
 
+	// Validate that names which end up in queries or client calls are well-formed
+	if err := validateIdentifier("ProjectID", bqc.ProjectID, bigQueryProjectIDRx); err != nil {
+		return fmt.Errorf("BigQueryConfig: %w", err)
+	}
+
+	if bqc.QueryProjectID != "" {
+		if err := validateIdentifier("QueryProjectID", bqc.QueryProjectID, bigQueryProjectIDRx); err != nil {
+			return fmt.Errorf("BigQueryConfig: %w", err)
+		}
+	}
+
+	if bqc.Location != "" {
+		if err := validateIdentifier("Location", bqc.Location, bigQueryLocationRx); err != nil {
+			return fmt.Errorf("BigQueryConfig: %w", err)
+		}
+	}
+
+	if _, err := bqc.QuotedBillingTable(); err != nil {
+		return fmt.Errorf("BigQueryConfig: %w", err)
+	}
+
 	return nil
 }
 
@@ -126,10 +147,31 @@ func (bqc *BigQueryConfiguration) GetBillingDataDataset() string {
 	return fmt.Sprintf("%s.%s", bqc.Dataset, bqc.Table)
 }
 
+// QuotedBillingTable returns the billing table reference as a backtick-quoted BigQuery identifier, for use in a
+// FROM clause. Dataset and table are checked against the BigQuery naming rules first, so neither can contain a
+// backtick or any other character that would end the quoted identifier.
+func (bqc *BigQueryConfiguration) QuotedBillingTable() (string, error) {
+	if err := validateIdentifier("Dataset", bqc.Dataset, bigQueryDatasetRx); err != nil {
+		return "", err
+	}
+	if err := validateIdentifier("Table", bqc.Table, bigQueryTableRx); err != nil {
+		return "", err
+	}
+	return "`" + bqc.GetBillingDataDataset() + "`", nil
+}
+
+// redact removes the service account key, if the Authorizer holds one, from the message of err.
+func (bqc *BigQueryConfiguration) redact(err error) error {
+	if key, ok := bqc.Authorizer.(*ServiceAccountKey); ok {
+		return cloud.RedactSecrets(err, key.secrets()...)
+	}
+	return err
+}
+
 func (bqc *BigQueryConfiguration) GetBigQueryClient(ctx context.Context) (*bigquery.Client, error) {
 	clientOpts, err := bqc.Authorizer.CreateGCPClientOptions()
 	if err != nil {
-		return nil, err
+		return nil, bqc.redact(err)
 	}
 
 	queryProjectID := bqc.QueryProjectID
@@ -139,7 +181,7 @@ func (bqc *BigQueryConfiguration) GetBigQueryClient(ctx context.Context) (*bigqu
 
 	client, err := bigquery.NewClient(ctx, queryProjectID, clientOpts...)
 	if err != nil {
-		return nil, err
+		return nil, bqc.redact(err)
 	}
 
 	client.Location = bqc.Location
@@ -152,7 +194,7 @@ func (bqc *BigQueryConfiguration) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 
 	fmap := f.(map[string]interface{})

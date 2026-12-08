@@ -2,12 +2,55 @@ package alibaba
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
-	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
+	"github.com/alibabacloud-go/tea/tea"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/pkg/cloud"
 )
+
+const (
+	fakeAccessKeyID     = "LTAI-FAKE-KEY-ID-0001"
+	fakeAccessKeySecret = "fake-SECRET-value-0002"
+)
+
+// assertNoSecrets fails if the text contains the fake access key secret.
+func assertNoSecrets(t *testing.T, text string) {
+	t.Helper()
+	if strings.Contains(text, fakeAccessKeySecret) {
+		t.Errorf("access key secret leaked in: %s", text)
+	}
+}
+
+func TestAccessKey_DoesNotPrintSecret(t *testing.T) {
+	ak := AccessKey{AccessKeyID: fakeAccessKeyID, AccessKeySecret: fakeAccessKeySecret}
+	for _, out := range []string{
+		fmt.Sprintf("%v", ak), fmt.Sprintf("%+v", ak), fmt.Sprintf("%#v", ak), fmt.Sprintf("%s", ak),
+		fmt.Sprintf("%v", &ak), fmt.Sprintf("%+v", &ak), fmt.Sprintf("%#v", &ak),
+		fmt.Sprintf("%v", BOAConfiguration{Account: "a", Region: "r", Authorizer: &ak}),
+		fmt.Sprintf("%+v", &BoaQuerier{BOAConfiguration: BOAConfiguration{Authorizer: &ak}}),
+	} {
+		assertNoSecrets(t, out)
+	}
+	if got := ak.String(); !strings.Contains(got, fakeAccessKeyID) || !strings.Contains(got, cloud.Redacted) {
+		t.Errorf("unexpected String() output %q", got)
+	}
+}
+
+func TestAccessKey_GetCredentials_ErrorsDoNotLeak(t *testing.T) {
+	_, err := (&AccessKey{AccessKeyID: fakeAccessKeyID}).GetCredentials()
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	assertNoSecrets(t, err.Error())
+	// a secret that was set but an id that is missing
+	_, err = (&AccessKey{AccessKeySecret: fakeAccessKeySecret}).GetCredentials()
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	assertNoSecrets(t, err.Error())
+}
 
 func TestSelectAuthorizerByType(t *testing.T) {
 	testCases := map[string]struct {
@@ -271,7 +314,7 @@ func TestAccessKey_GetCredentials(t *testing.T) {
 	testCases := map[string]struct {
 		accessKey     AccessKey
 		expectedError bool
-		checkCreds    func(*credentials.AccessKeyCredential) bool
+		checkCreds    func(id, secret string) bool
 	}{
 		"valid credentials": {
 			accessKey: AccessKey{
@@ -279,8 +322,8 @@ func TestAccessKey_GetCredentials(t *testing.T) {
 				AccessKeySecret: "test-secret",
 			},
 			expectedError: false,
-			checkCreds: func(creds *credentials.AccessKeyCredential) bool {
-				return creds.AccessKeyId == "test-id" && creds.AccessKeySecret == "test-secret"
+			checkCreds: func(id, secret string) bool {
+				return id == "test-id" && secret == "test-secret"
 			},
 		},
 		"invalid credentials - missing ID": {
@@ -316,12 +359,15 @@ func TestAccessKey_GetCredentials(t *testing.T) {
 					t.Errorf("expected credentials but got nil")
 				}
 
-				accessKeyCreds, ok := creds.(*credentials.AccessKeyCredential)
-				if !ok {
-					t.Errorf("expected *credentials.AccessKeyCredential but got %T", creds)
+				model, err := creds.GetCredential()
+				if err != nil {
+					t.Fatalf("unexpected error reading credential: %v", err)
+				}
+				if tea.StringValue(model.Type) != "access_key" {
+					t.Errorf("expected credential type access_key, got %q", tea.StringValue(model.Type))
 				}
 
-				if testCase.checkCreds != nil && !testCase.checkCreds(accessKeyCreds) {
+				if testCase.checkCreds != nil && !testCase.checkCreds(tea.StringValue(model.AccessKeyId), tea.StringValue(model.AccessKeySecret)) {
 					t.Errorf("credentials validation failed")
 				}
 			}

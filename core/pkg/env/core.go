@@ -2,6 +2,7 @@ package env
 
 import (
 	"path"
+	"time"
 )
 
 const DefaultConfigPath = "/var/configs"
@@ -15,6 +16,9 @@ const (
 
 	PProfEnabledEnvVar = "PPROF_ENABLED"
 
+	// AdminTokenEnvVar names the Bearer token that guards admin (state-changing) endpoints.
+	AdminTokenEnvVar = "ADMIN_TOKEN"
+
 	InstallNamespaceEnvVar = "INSTALL_NAMESPACE"
 
 	Resolution1dRetentionEnvVar  = "RESOLUTION_1D_RETENTION"  // int: number of days
@@ -25,6 +29,17 @@ const (
 	ExportKubeModelEnvVar           = "EXPORT_KUBEMODEL"
 	ForceKubeModelV1EnvVar          = "FORCE_KUBEMODEL_V1"
 	AssetIncludeLocalDiskCostEnvVar = "ASSET_INCLUDE_LOCAL_DISK_COST"
+
+	MaxQueryWindowEnvVar = "MAX_QUERY_WINDOW" // duration: longest window an API query may span
+	MaxQueryStepsEnvVar  = "MAX_QUERY_STEPS"  // int: most steps (window / step) an API query may produce
+)
+
+const (
+	// DefaultMaxQueryWindow is the longest window an API query may span unless MAX_QUERY_WINDOW says otherwise.
+	DefaultMaxQueryWindow = 366 * 24 * time.Hour
+	// DefaultMaxQuerySteps is the most steps an API query may produce unless MAX_QUERY_STEPS says otherwise.
+	// It admits one year of hourly steps (8784).
+	DefaultMaxQuerySteps = 9000
 )
 
 // GetAPIPort returns the environment variable value for APIPortEnvVar which
@@ -86,4 +101,25 @@ func IsKubeModelV1Forced() bool {
 // sig-storage-local-static-provisioner, should be included in asset costs.
 func IsAssetIncludeLocalDiskCost() bool {
 	return GetBool(AssetIncludeLocalDiskCostEnvVar, true)
+}
+
+// GetMaxQueryWindow returns the longest window an API query may span. A value that is unset,
+// unparsable or not positive falls back to DefaultMaxQueryWindow, so the limit cannot be
+// disabled by a typo.
+func GetMaxQueryWindow() time.Duration {
+	d := GetDuration(MaxQueryWindowEnvVar, DefaultMaxQueryWindow)
+	if d <= 0 {
+		return DefaultMaxQueryWindow
+	}
+	return d
+}
+
+// GetMaxQuerySteps returns the most steps (window / step) an API query may produce. A value that
+// is unset or not positive falls back to DefaultMaxQuerySteps.
+func GetMaxQuerySteps() int {
+	n := GetInt(MaxQueryStepsEnvVar, DefaultMaxQuerySteps)
+	if n <= 0 {
+		return DefaultMaxQuerySteps
+	}
+	return n
 }
