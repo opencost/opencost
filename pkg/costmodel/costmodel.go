@@ -1679,9 +1679,11 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 
 	// Begin with empty response
 	asr := opencost.NewAllocationSetRange()
-	queryWindow, err := resolveQueryWindowForAccumulate(window, accumulateBy)
+	// Bound the window that is really computed: accumulate options round it out to calendar
+	// boundaries. This also covers callers that do not go through the HTTP handlers.
+	queryWindow, err := validateAllocationQueryWindow(window, step, accumulateBy)
 	if err != nil {
-		return nil, fmt.Errorf("invalid accumulation configuration: %w", err)
+		return nil, fmt.Errorf("%w - %w", ErrBadRequest, err)
 	}
 
 	// Query for AllocationSets in increments of the given step duration,

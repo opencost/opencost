@@ -61,3 +61,52 @@ func TestValidateIdentifier(t *testing.T) {
 		t.Error("dataset with a hyphen must be rejected")
 	}
 }
+
+func TestValidateQualifiedDataset(t *testing.T) {
+	valid := []string{
+		"billing_export",
+		"billing-project.billing_export",
+		"example.com:billing-project.billing_export",
+		"my-project.Dataset1",
+	}
+	for _, v := range valid {
+		if err := validateQualifiedDataset(v); err != nil {
+			t.Errorf("expected %q to be valid: %s", v, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"billing-project.",                     // missing dataset
+		".billing_export",                      // missing project
+		"short.billing_export",                 // project too short
+		"Billing-Project.billing_export",       // project must be lower case
+		"billing-project.billing-export",       // hyphen is not valid in a dataset ID
+		"billing-project.a.b",                  // the prefix would be "billing-project.a", which is not a project
+		"billing-project.billing_export`",      // quote breakout in dataset
+		"billing-project`.billing_export",      // quote breakout in project
+		"billing-project.x; DROP y",            // statement in dataset
+		"billing-project .billing_export",      // whitespace in project
+		"billing-project.billing_export\n",     // newline
+		"bil\u0301ling-project.billing_export", // non-ASCII
+	}
+	for _, v := range invalid {
+		err := validateQualifiedDataset(v)
+		if err == nil {
+			t.Errorf("expected %q to be rejected", v)
+			continue
+		}
+		if v != "" && strings.Contains(err.Error(), v) {
+			t.Errorf("error must not echo the untrusted value: %s", err)
+		}
+	}
+
+	for name, payload := range injectionPayloads {
+		if err := validateQualifiedDataset("billing-project." + payload); err == nil {
+			t.Errorf("%s: dataset payload %q must be rejected", name, payload)
+		}
+		if err := validateQualifiedDataset(payload + ".billing_export"); err == nil {
+			t.Errorf("%s: project payload %q must be rejected", name, payload)
+		}
+	}
+}

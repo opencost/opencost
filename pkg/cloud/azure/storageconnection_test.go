@@ -228,3 +228,55 @@ func TestDownloadBlobToFilePermissions(t *testing.T) {
 		require.Equal(t, os.FileMode(0o700), info.Mode().Perm(), dir)
 	}
 }
+
+// Billing CSVs written by earlier versions are world-readable. The open flag only applies to new
+// files, so refreshing or keeping one must tighten its mode explicitly.
+func TestDownloadBlobToFileTightensExistingFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file modes")
+	}
+	client, err := azblob.NewClientWithNoCredential("https://acct.blob.core.windows.net/", &azblob.ClientOptions{
+		ClientOptions: azcore.ClientOptions{Transport: fakeTransport(blobDownloadTransport)},
+	})
+	require.NoError(t, err)
+
+	name := "export/2024/part_0.csv"
+	sc := &StorageConnection{StorageConfiguration: StorageConfiguration{Container: "billing"}}
+
+	writeLoose := func(t *testing.T) string {
+		path := filepath.Join(t.TempDir(), "part_0.csv")
+		require.NoError(t, os.WriteFile(path, []byte("old billing data"), 0o644))
+		require.NoError(t, os.Chmod(path, 0o644)) // not subject to the umask
+		return path
+	}
+
+	t.Run("stale file is replaced and ends up 0600", func(t *testing.T) {
+		path := writeLoose(t)
+		modified := time.Now().Add(time.Hour) // blob newer than the file
+		blob := container.BlobItem{Name: &name, Properties: &container.BlobProperties{LastModified: &modified}}
+
+		require.NoError(t, sc.DownloadBlobToFile(path, blob, client, context.Background()))
+
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, "hello", string(data))
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	})
+
+	t.Run("up-to-date file is kept but still tightened", func(t *testing.T) {
+		path := writeLoose(t)
+		modified := time.Now().Add(-time.Hour) // blob older than the file
+		blob := container.BlobItem{Name: &name, Properties: &container.BlobProperties{LastModified: &modified}}
+
+		require.NoError(t, sc.DownloadBlobToFile(path, blob, client, context.Background()))
+
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Equal(t, "old billing data", string(data), "an up-to-date file must not be re-downloaded")
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	})
+}

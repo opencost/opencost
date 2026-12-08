@@ -15,6 +15,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/env"
 )
@@ -146,6 +147,11 @@ func (sc *StorageConnection) DownloadBlobToFile(localFilePath string, blob conta
 		// file is the most recent version of the blob
 		if blobModTime.Before(fileInfo.ModTime()) {
 			log.Debugf("CloudCost: Azure: DownloadBlobToFile: file %s is more recent than correspondig blob %s", localFilePath, blobName)
+			// Files written by earlier versions may be world-readable; they are kept as the
+			// current copy, so tighten them here rather than leaving billing data exposed.
+			if err := os.Chmod(localFilePath, fileutil.PrivateFileMode); err != nil {
+				return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to restrict permissions of %s: %w", localFilePath, err)
+			}
 			return nil
 		}
 
@@ -156,7 +162,9 @@ func (sc *StorageConnection) DownloadBlobToFile(localFilePath string, blob conta
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to create directory %w", err)
 	}
-	fp, err := os.OpenFile(localFilePath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	// CreatePrivate also tightens the mode of a file that already exists (for example one
+	// written world-readable by an earlier version); the open flag alone only applies to new files.
+	fp, err := fileutil.CreatePrivate(localFilePath)
 	if err != nil {
 		return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to create file %w", err)
 	}

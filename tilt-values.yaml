@@ -103,8 +103,10 @@ opencost:
       scrapeInterval: 30s
       # -- Timeout after which the scrape is ended
       scrapeTimeout: 10s
-      # -- HonorLabels is disabled so scraped series cannot override target labels (OC-024)
-      honorLabels: false
+      # -- HonorLabels chooses the metric's labels on collisions with target labels. Must stay true:
+      # OpenCost series carry their own namespace, pod and container labels, and allocation queries
+      # group by them; with false they are replaced by the scrape target's labels.
+      honorLabels: true
       # -- RelabelConfigs to apply to samples before scraping. Prometheus Operator automatically adds relabelings for a few standard Kubernetes fields
       relabelings: []
       # -- MetricRelabelConfigs to apply to samples before ingestion

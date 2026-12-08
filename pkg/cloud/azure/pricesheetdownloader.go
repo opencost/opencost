@@ -130,7 +130,9 @@ func (d PriceSheetDownloader) download(ctx context.Context, downloadURL, tempNam
 	// The price sheet can be large, so the streaming client bounds connect/TLS/
 	// response-header time but not the body read, avoiding truncation of a slow
 	// download. Pass the caller's context so the download is cancelable.
-	resp, err := httputil.StreamingGet(ctx, downloadURL)
+	// Every redirect target must pass the same Azure Blob checks as the initial URL, otherwise
+	// an allowed endpoint could bounce the request to another host or to plain HTTP.
+	resp, err := httputil.StreamingGetWithRedirectCheck(ctx, downloadURL, checkBlobRedirect)
 	if err != nil {
 		return nil, fmt.Errorf("downloading: %w", sanitizeError(err, downloadURL))
 	}
@@ -151,6 +153,21 @@ func (d PriceSheetDownloader) download(ctx context.Context, downloadURL, tempNam
 
 	ok = true
 	return &removeOnClose{File: out}, nil
+}
+
+// maxBlobRedirects bounds the redirects followed for a price sheet download.
+const maxBlobRedirects = 5
+
+// checkBlobRedirect is an http.Client.CheckRedirect that only follows redirects to https
+// Azure Blob endpoints, so a download cannot be steered to an arbitrary host.
+func checkBlobRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > maxBlobRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxBlobRedirects)
+	}
+	if _, err := validateBlobServiceURL(req.URL.String()); err != nil {
+		return fmt.Errorf("refusing redirect: %w", err)
+	}
+	return nil
 }
 
 type removeOnClose struct {

@@ -148,10 +148,10 @@ func (bqc *BigQueryConfiguration) GetBillingDataDataset() string {
 }
 
 // QuotedBillingTable returns the billing table reference as a backtick-quoted BigQuery identifier, for use in a
-// FROM clause. Dataset and table are checked against the BigQuery naming rules first, so neither can contain a
-// backtick or any other character that would end the quoted identifier.
+// FROM clause. Dataset (optionally qualified by its project) and table are checked against the BigQuery naming
+// rules first, so none of them can contain a backtick or any other character that would end the quoted identifier.
 func (bqc *BigQueryConfiguration) QuotedBillingTable() (string, error) {
-	if err := validateIdentifier("Dataset", bqc.Dataset, bigQueryDatasetRx); err != nil {
+	if err := validateQualifiedDataset(bqc.Dataset); err != nil {
 		return "", err
 	}
 	if err := validateIdentifier("Table", bqc.Table, bigQueryTableRx); err != nil {

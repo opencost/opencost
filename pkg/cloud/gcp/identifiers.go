@@ -3,6 +3,7 @@ package gcp
 import (
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 // Allowlists for every config-derived name that is interpolated into a BigQuery query or passed to the BigQuery
@@ -26,4 +27,20 @@ func validateIdentifier(kind, value string, rx *regexp.Regexp) error {
 		return fmt.Errorf("invalid %s: must match %s", kind, rx.String())
 	}
 	return nil
+}
+
+// validateQualifiedDataset checks the Dataset field of a BigQuery configuration, which is either a plain
+// dataset ID or a dataset qualified by the project that owns it ("billing-project.billing_export"), as is
+// needed when the billing export lives in a different project than the one running the query. The project
+// prefix and the dataset ID are validated separately, against their own naming rules; the split is at the
+// last dot because domain-scoped project IDs ("example.com:project") contain dots themselves.
+func validateQualifiedDataset(value string) error {
+	project, dataset := "", value
+	if i := strings.LastIndex(value, "."); i >= 0 {
+		project, dataset = value[:i], value[i+1:]
+		if err := validateIdentifier("Dataset project", project, bigQueryProjectIDRx); err != nil {
+			return err
+		}
+	}
+	return validateIdentifier("Dataset", dataset, bigQueryDatasetRx)
 }

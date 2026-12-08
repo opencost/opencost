@@ -888,6 +888,27 @@ func TestBigQueryConfiguration_QuotedBillingTable(t *testing.T) {
 	}
 }
 
+// A billing export owned by another project is configured as "<project>.<dataset>" in Dataset; the
+// project prefix must be kept in the table reference and the config must still validate.
+func TestBigQueryConfiguration_QualifiedDataset(t *testing.T) {
+	bqc := BigQueryConfiguration{
+		ProjectID:  "usage-project",
+		Dataset:    "billing-project.billing_export",
+		Table:      "gcp_billing_export_v1_01AB",
+		Authorizer: &WorkloadIdentity{},
+	}
+	require.NoError(t, bqc.Validate())
+
+	got, err := bqc.QuotedBillingTable()
+	require.NoError(t, err)
+	assert.Equal(t, "`billing-project.billing_export.gcp_billing_export_v1_01AB`", got)
+
+	bqc.Dataset = "billing-project.billing_export`; DROP"
+	assert.Error(t, bqc.Validate())
+	_, err = bqc.QuotedBillingTable()
+	assert.Error(t, err)
+}
+
 func TestBigQueryConfiguration_Validate_Identifiers(t *testing.T) {
 	valid := func() BigQueryConfiguration {
 		return BigQueryConfiguration{

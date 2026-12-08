@@ -172,6 +172,53 @@ func TestPriceSheetDownloaderDownload(t *testing.T) {
 	})
 }
 
+// An allowed blob endpoint must not be able to bounce the download to another host.
+func TestPriceSheetDownloaderRefusesRedirectToNonBlobHost(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		io.WriteString(w, "sheet-data")
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/?sig=topsecret", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	_, err := PriceSheetDownloader{}.download(context.Background(), redirector.URL, "pricesheet")
+	require.ErrorContains(t, err, "refusing redirect")
+	require.NotContains(t, err.Error(), "topsecret")
+	require.Zero(t, targetHits, "the redirect target must never be contacted")
+	require.Empty(t, listDir(t, tmp), "a refused redirect must leave no temp file")
+}
+
+func TestCheckBlobRedirect(t *testing.T) {
+	mkReq := func(u string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, u, nil)
+		require.NoError(t, err)
+		return r
+	}
+
+	require.NoError(t, checkBlobRedirect(mkReq("https://acct.blob.core.windows.net/c/f.csv?sig=x"), nil))
+	require.NoError(t, checkBlobRedirect(mkReq("https://acct.blob.core.usgovcloudapi.net/c/f.csv"), []*http.Request{{}}))
+
+	for _, bad := range []string{
+		"http://acct.blob.core.windows.net/c/f.csv",
+		"https://evil.example.com/c/f.csv",
+		"https://acct.blob.core.windows.net.evil.com/c/f.csv",
+		"https://acct.blob.core.windows.net@evil.com/c/f.csv",
+		"https://acct.blob.core.windows.net:8443/c/f.csv",
+	} {
+		require.ErrorContains(t, checkBlobRedirect(mkReq(bad), nil), "refusing redirect", bad)
+	}
+
+	via := make([]*http.Request, maxBlobRedirects+1)
+	require.ErrorContains(t, checkBlobRedirect(mkReq("https://acct.blob.core.windows.net/"), via), "redirects")
+}
+
 func TestPriceSheetDownloaderRefusesNonBlobURL(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)

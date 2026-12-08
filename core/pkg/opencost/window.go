@@ -411,7 +411,9 @@ func (w Window) Duration() time.Duration {
 
 // ValidateQueryBounds returns an error if the window cannot be queried: it must be closed,
 // must not be negative, must not exceed MAX_QUERY_WINDOW and, when step is positive, must not
-// split into more than MAX_QUERY_STEPS steps. These limits bound the CPU and memory a single
+// split into more than MAX_QUERY_STEPS steps. Because computation covers whole steps, a step
+// larger than MAX_QUERY_WINDOW is rejected too, so the span actually computed, including the final
+// full step, stays below twice MAX_QUERY_WINDOW. These limits bound the CPU and memory a single
 // request can consume.
 func (w Window) ValidateQueryBounds(step time.Duration) error {
 	if w.IsOpen() {
@@ -422,7 +424,8 @@ func (w Window) ValidateQueryBounds(step time.Duration) error {
 	}
 
 	duration := w.Duration()
-	if maxWindow := env.GetMaxQueryWindow(); duration > maxWindow {
+	maxWindow := env.GetMaxQueryWindow()
+	if duration > maxWindow {
 		return fmt.Errorf("window of %s exceeds the maximum query window of %s (%s)", duration, maxWindow, env.MaxQueryWindowEnvVar)
 	}
 
@@ -435,6 +438,14 @@ func (w Window) ValidateQueryBounds(step time.Duration) error {
 		}
 		if steps > maxSteps {
 			return fmt.Errorf("window of %s with step %s needs %d steps, which exceeds the maximum of %d (%s)", duration, step, steps, maxSteps, env.MaxQueryStepsEnvVar)
+		}
+
+		// The computation covers whole steps, so the last step can run past the end of the
+		// window. A single step may therefore not exceed MAX_QUERY_WINDOW, which keeps the
+		// computed span below twice that limit: a window of 1h with a step of 24000h would
+		// otherwise compute 24000h of data. A zero-length window computes nothing.
+		if duration > 0 && step > maxWindow {
+			return fmt.Errorf("step %s exceeds the maximum query window of %s (%s)", step, maxWindow, env.MaxQueryWindowEnvVar)
 		}
 	}
 

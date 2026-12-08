@@ -189,6 +189,27 @@ func resolveQueryWindowForAccumulate(window opencost.Window, accumulateBy openco
 	}
 }
 
+// validateAllocationQueryWindow applies the query limits to the window the computation will
+// really cover. Accumulating by day, week, month or quarter rounds the requested window out to
+// calendar boundaries, so a 1h window with accumulate=month computes a whole month of daily sets
+// even though the requested window is tiny. It returns the expanded window to compute over.
+func validateAllocationQueryWindow(window opencost.Window, step time.Duration, accumulateBy opencost.AccumulateOption) (opencost.Window, error) {
+	if err := window.ValidateQueryBounds(step); err != nil {
+		return opencost.Window{}, fmt.Errorf("invalid 'window' or 'step' parameter: %w", err)
+	}
+
+	queryWindow, err := resolveQueryWindowForAccumulate(window, accumulateBy)
+	if err != nil {
+		return opencost.Window{}, fmt.Errorf("invalid accumulation configuration: %w", err)
+	}
+
+	if err := queryWindow.ValidateQueryBounds(step); err != nil {
+		return opencost.Window{}, fmt.Errorf("accumulate=%s expands the window to %s: %w", accumulateBy, queryWindow, err)
+	}
+
+	return queryWindow, nil
+}
+
 func trimAllocationSetRangeToRequestWindow(asr *opencost.AllocationSetRange, requestWindow opencost.Window) *opencost.AllocationSetRange {
 	if asr == nil {
 		return nil
@@ -246,13 +267,9 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid step parameter: %s", err)))
 		return
 	}
-	if err := window.ValidateQueryBounds(step); err != nil {
-		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid 'window' or 'step' parameter: %s", err)))
-		return
-	}
-	queryWindow, err := resolveQueryWindowForAccumulate(window, accumulateBy)
+	queryWindow, err := validateAllocationQueryWindow(window, step, accumulateBy)
 	if err != nil {
-		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid accumulation configuration: %s", err)))
+		proto.WriteError(w, proto.BadRequest(err.Error()))
 		return
 	}
 
@@ -382,8 +399,8 @@ func (a *Accesses) ComputeAllocationHandler(w http.ResponseWriter, r *http.Reque
 		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid step parameter: %s", err)))
 		return
 	}
-	if err := window.ValidateQueryBounds(step); err != nil {
-		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid 'window' or 'step' parameter: %s", err)))
+	if _, err := validateAllocationQueryWindow(window, step, accumulateBy); err != nil {
+		proto.WriteError(w, proto.BadRequest(err.Error()))
 		return
 	}
 

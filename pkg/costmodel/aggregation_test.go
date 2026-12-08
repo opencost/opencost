@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -559,10 +560,11 @@ func TestAllocationHandlers_QueryLimits_Return400(t *testing.T) {
 	}
 
 	queries := map[string]string{
-		"window over the maximum":   "window=31d",
-		"explicit window over max":  "window=2020-01-01T00:00:00Z,2024-01-01T00:00:00Z",
-		"too many steps":            "window=10d&step=1m",
-		"too many accumulate steps": "window=30d&accumulate=hour",
+		"window over the maximum":          "window=31d",
+		"explicit window over max":         "window=2020-01-01T00:00:00Z,2024-01-01T00:00:00Z",
+		"too many steps":                   "window=10d&step=1m",
+		"too many accumulate steps":        "window=30d&accumulate=hour",
+		"oversized step on a short window": "window=1h&step=24000h",
 	}
 	for path, handler := range handlers {
 		for name, query := range queries {
@@ -576,6 +578,81 @@ func TestAllocationHandlers_QueryLimits_Return400(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Accumulating by calendar unit rounds the requested window out, so a tiny window can still
+// compute a whole month of daily sets. The limits must apply to that expanded window.
+func TestAllocationHandlers_AccumulateExpansionHonorsQueryLimits_Return400(t *testing.T) {
+	t.Setenv(sysenv.MaxQueryStepsEnvVar, "1")
+
+	a := &Accesses{}
+	handlers := map[string]func(http.ResponseWriter, *http.Request, httprouter.Params){
+		"/allocation":         a.ComputeAllocationHandler,
+		"/allocation/summary": a.ComputeAllocationHandlerSummary,
+	}
+
+	for path, handler := range handlers {
+		for _, accumulate := range []string{"month", "quarter"} {
+			t.Run(path+"?accumulate="+accumulate, func(t *testing.T) {
+				r, _ := http.NewRequest(http.MethodGet, path+"?window=1h&accumulate="+accumulate, nil)
+				w := httptest.NewRecorder()
+				handler(w, r, httprouter.Params{})
+
+				if w.Code != http.StatusBadRequest {
+					t.Fatalf("expected status %d, got %d (body %q)", http.StatusBadRequest, w.Code, w.Body.String())
+				}
+				if !strings.Contains(w.Body.String(), "expands the window") {
+					t.Fatalf("expected expansion error in body, got: %q", w.Body.String())
+				}
+			})
+		}
+	}
+}
+
+func TestValidateAllocationQueryWindow(t *testing.T) {
+	t.Setenv(sysenv.MaxQueryWindowEnvVar, "40d")
+	t.Setenv(sysenv.MaxQueryStepsEnvVar, "35")
+
+	start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
+	window := opencost.NewClosedWindow(start, start.Add(time.Hour))
+
+	// One day steps over a month: 31 steps, within the limit of 35.
+	qw, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionMonth)
+	if err != nil {
+		t.Fatalf("month expansion within limits was rejected: %v", err)
+	}
+	if got := qw.Duration(); got != 31*24*time.Hour {
+		t.Errorf("expanded window = %s, want 31 days", got)
+	}
+
+	// No accumulation leaves the window alone.
+	qw, err = validateAllocationQueryWindow(window, time.Hour, opencost.AccumulateOptionNone)
+	if err != nil || !qw.Equal(window) {
+		t.Errorf("expected the window back unchanged, got %s, %v", qw, err)
+	}
+
+	// Quarter expansion needs ~90 daily steps.
+	if _, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionQuarter); err == nil {
+		t.Error("quarter expansion beyond the step limit was accepted")
+	}
+	// Open windows are rejected up front.
+	if _, err := validateAllocationQueryWindow(opencost.NewWindow(&start, nil), time.Hour, opencost.AccumulateOptionNone); err == nil {
+		t.Error("open window was accepted")
+	}
+}
+
+// QueryAllocation is also reached from MCP and autocomplete, so it must enforce the limits
+// itself, before touching any data (here the CostModel is empty).
+func TestQueryAllocation_RejectsExpandedWindowOverLimits(t *testing.T) {
+	t.Setenv(sysenv.MaxQueryStepsEnvVar, "1")
+
+	start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
+	window := opencost.NewClosedWindow(start, start.Add(time.Hour))
+
+	_, err := (&CostModel{}).QueryAllocation(window, 24*time.Hour, nil, false, false, false, false, false, opencost.AccumulateOptionMonth, false, "")
+	if !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("expected ErrBadRequest, got %v", err)
 	}
 }
 

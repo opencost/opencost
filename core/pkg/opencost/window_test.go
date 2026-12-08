@@ -1725,6 +1725,10 @@ func TestWindow_ValidateQueryBounds(t *testing.T) {
 		{"one step per day", closed(30 * day), day, false},
 		{"tiny step", closed(day), time.Nanosecond, true},
 		{"step larger than window", closed(day), 7 * day, false},
+		{"oversized step on a short window", closed(time.Hour), 1000 * day, true},
+		{"step just over max window", closed(day), 30*day + time.Second, true},
+		{"step exactly max window", closed(day), 30 * day, false},
+		{"oversized step on an empty window computes nothing", closed(0), 1000 * day, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
