@@ -36,33 +36,66 @@ func NewRouteResolver(mux *http.ServeMux, router *httprouter.Router) RouteResolv
 }
 
 // routerPattern returns the pattern of the httprouter route that serves method and path, or
-// UnmatchedRoute. httprouter reports only the parameter values of a match, so the pattern is
-// rebuilt by swapping each value in the path back for its ":name" (or "/*name" for a catch-all).
+// UnmatchedRoute. httprouter reports only the parameter values of a match, not the route template,
+// so the template is rebuilt segment by segment. A value that also appears as a static segment
+// ("/users/users/files" for "/users/:id/files") is told apart by probing: swapping a candidate
+// segment for a placeholder only keeps the same route matching when that segment is the parameter.
+// A catch-all value is the tail of the path, which is exact by construction.
 func routerPattern(router *httprouter.Router, method, path string) string {
 	handle, params, _ := router.Lookup(method, path)
 	if handle == nil {
 		return UnmatchedRoute
 	}
+	if len(params) == 0 {
+		return path
+	}
 
-	var b strings.Builder
-	pos := 0
-	for _, p := range params {
-		i := strings.Index(path[pos:], p.Value)
-		if i < 0 {
+	segs := strings.Split(path, "/") // segs[0] is "" for the leading slash
+	template := append([]string(nil), segs...)
+	probe := append([]string(nil), segs...)
+	next := 1
+	for n, p := range params {
+		if strings.Contains(p.Value, "/") {
+			// catch-all: the value is the rest of the path, including its leading slash
+			tail := strings.Count(p.Value, "/")
+			if tail > len(template)-1 {
+				return UnmatchedRoute
+			}
+			return strings.Join(template[:len(template)-tail], "/") + "/*" + p.Key
+		}
+
+		placeholder := fmt.Sprintf("\x00param%d", n)
+		found := false
+		for i := next; i < len(segs); i++ {
+			if segs[i] != p.Value {
+				continue
+			}
+			candidate := append([]string(nil), probe...)
+			candidate[i] = placeholder
+			h, ps, _ := router.Lookup(method, strings.Join(candidate, "/"))
+			if h == nil || !hasParam(ps, p.Key, placeholder) {
+				continue
+			}
+			template[i] = ":" + p.Key
+			probe = candidate
+			next = i + 1
+			found = true
+			break
+		}
+		if !found {
 			return UnmatchedRoute
 		}
-		if strings.HasPrefix(p.Value, "/") {
-			// catch-all values keep their leading slash, which belongs to the pattern
-			b.WriteString(path[pos : pos+i])
-			b.WriteString("/*" + p.Key)
-		} else {
-			b.WriteString(path[pos : pos+i])
-			b.WriteString(":" + p.Key)
-		}
-		pos += i + len(p.Value)
 	}
-	b.WriteString(path[pos:])
-	return b.String()
+	return strings.Join(template, "/")
+}
+
+func hasParam(params httprouter.Params, key, value string) bool {
+	for _, p := range params {
+		if p.Key == key && p.Value == value {
+			return true
+		}
+	}
+	return false
 }
 
 // ResponseMetricMiddleware dispatches metric events for handled requests and responses. The

@@ -266,10 +266,20 @@ func Test_NetworkInsight_SetWithNetworkInsightProperty_WrongTypeDoesNotPanic(t *
 	}
 
 	ni := &NetworkInsight{}
-	_ = ni.SetWithNetworkInsightProperty(NetworkInsightsCluster, "c1")
-	_ = ni.SetWithNetworkInsightProperty(NetworkInsightsNamespace, "ns1")
-	_ = ni.SetWithNetworkInsightProperty(NetworkInsightsPod, "p1")
+	for prop, value := range map[NetworkInsightProperty]string{
+		NetworkInsightsCluster:   "c1",
+		NetworkInsightsNamespace: "ns1",
+		NetworkInsightsPod:       "p1",
+	} {
+		if err := ni.SetWithNetworkInsightProperty(prop, value); err != nil {
+			t.Errorf("%s: setting a valid string value returned an error: %v", prop, err)
+		}
+	}
 	if ni.Cluster != "c1" || ni.Namespace != "ns1" || ni.Pod != "p1" {
 		t.Errorf("string values were not applied: %+v", ni)
+	}
+
+	if err := ni.SetWithNetworkInsightProperty("bogus", "x"); err == nil || !strings.Contains(err.Error(), "unsupported property") {
+		t.Errorf("expected an unsupported property error, got %v", err)
 	}
 }

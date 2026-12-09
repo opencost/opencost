@@ -212,11 +212,11 @@ Admin responses carry `Cache-Control: no-store` and `Pragma: no-cache`. A missin
 |----------|---------|-------------|
 | `CORS_ALLOWED_ORIGINS` | (unset) | Comma-separated exact origins (for example `https://ui.example.com`) allowed to call the API from a browser. Unset sends no CORS headers. Wildcard entries are ignored. Responses carry `Vary: Origin`. |
 | `MAX_QUERY_WINDOW` | `366d` | Longest window a query may span (allocation, assets, cloudCost, customCost, inferenceCost, kubemodel, autocomplete, MCP). Longer windows get HTTP 400. Accepts `h`, `d`, `w` units. |
-| `MAX_QUERY_STEPS` | `9000` | Most steps (window / step, or the accumulate interval) one allocation query may produce. Over the limit gets HTTP 400. |
-| `EMIT_DAEMONSET_ANNOTATIONS_METRIC` | `false` | Emit the `daemonset_annotations` metric on `/metrics`. |
-| `EMIT_DAEMONSET_ARGUMENTS_METRIC` | `false` | Emit the `daemonset_arguments` metric on `/metrics`. Container arguments can contain credentials, so enable it only if you need DaemonSet arguments in queries. |
+| `MAX_QUERY_STEPS` | `9000` | Most steps (window / step, or the accumulate interval) one allocation query may produce. Over the limit gets HTTP 400. A single step longer than `MAX_QUERY_WINDOW` is refused too, because the last step is computed in full. Rounding a window out to calendar boundaries for `accumulate` is not counted. |
+| `EMIT_DAEMONSET_ANNOTATIONS_METRIC` | `false` | Emit the `daemonset_annotations` metric on `/metrics` (and scrape it with the collector data source). It was emitted by default on the Prometheus path before. |
+| `EMIT_DAEMONSET_ARGUMENTS_METRIC` | `false` | Emit the `daemonset_arguments` metric on `/metrics`, and scrape it when the collector data source is used. Container arguments can contain credentials, so enable it only if you need DaemonSet arguments in queries. |
 
-The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (60s), `WriteTimeout` (15m), `IdleTimeout` (2m) and a 64 KiB header limit. Request bodies on `POST` handlers are capped at 1 MiB. Filter expressions are limited to 32 KiB and 32 levels of parenthesis nesting. HTTP metrics (`kubecost_http_*`) label the `handler` by registered route (unknown paths share `unmatched`), not by raw URL path. Errors returned by `/refreshPricing` and similar responses have credential-looking text (private keys, client secrets, account keys, SAS signatures, bearer tokens, AWS keys) replaced by `[REDACTED]`.
+The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (60s), `WriteTimeout` (15m), `IdleTimeout` (2m) and a 64 KiB header limit. Request bodies on `POST` handlers are capped at 1 MiB. Filter expressions are limited to 32 KiB and 32 levels of parenthesis nesting. HTTP metrics (`kubecost_http_*`) label the `handler` by registered route (unknown paths share `unmatched`), not by raw URL path. Errors returned by `/refreshPricing` and similar responses have credential-looking text (private keys, client secrets, account keys, SAS signatures, bearer tokens, AWS keys) replaced by `REDACTED`.
 
 ### Cloud Providers
 

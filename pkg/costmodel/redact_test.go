@@ -3,6 +3,8 @@ package costmodel
 import (
 	"strings"
 	"testing"
+
+	"github.com/opencost/opencost/pkg/cloud"
 )
 
 func TestRedactSecrets(t *testing.T) {
@@ -119,6 +121,56 @@ func TestRedactSecrets(t *testing.T) {
 			keep:   "x=1",
 		},
 		{
+			name:   "quoted value with a space is removed completely",
+			in:     `{"password":"first second"}`,
+			secret: "second",
+		},
+		{
+			name:   "quoted value with a semicolon and ampersand",
+			in:     `login failed: password="abc;def&ghi" host=db1`,
+			secret: "ghi",
+			keep:   "host=db1",
+		},
+		{
+			name:   "quoted value with an escaped quote",
+			in:     `{"client_secret":"abc\"def ghi","tenant":"t-1"}`,
+			secret: "ghi",
+			keep:   "t-1",
+		},
+		{
+			name:   "single quoted value",
+			in:     "secret='two words' next",
+			secret: "words",
+			keep:   "next",
+		},
+		{
+			name:   "json escaped into a string, value with a space",
+			in:     `unmarshal {\"password\": \"first second\", \"tenant\": \"t-1\"}`,
+			secret: "second",
+			keep:   "t-1",
+		},
+		{
+			name:   "prefixed secret names",
+			in:     "AZURE_CLIENT_SECRET=hunter2-value db.password=other-value",
+			secret: "hunter2-value",
+		},
+		{
+			name: "pagination token is not a credential",
+			in:   "listing failed: next_page_token=abc123 after 5 pages",
+			keep: "next_page_token=abc123 after 5 pages",
+		},
+		{
+			name: "counters that merely contain the word token",
+			in:   "rate limited: tokens: 5, max_tokens=100, token_count=7",
+			keep: "rate limited: tokens: 5, max_tokens=100, token_count=7",
+		},
+		{
+			name:   "a bare token key is still a credential",
+			in:     `request failed token=abc123 retry=1`,
+			secret: "abc123",
+			keep:   "retry=1",
+		},
+		{
 			name: "ordinary error is untouched",
 			in:   "error downloading pricing data: Get \"https://pricing.example.com/aws\": context deadline exceeded (assigned design signal)",
 			keep: "error downloading pricing data: Get \"https://pricing.example.com/aws\": context deadline exceeded (assigned design signal)",
@@ -137,8 +189,8 @@ func TestRedactSecrets(t *testing.T) {
 			if tt.keep != "" && !strings.Contains(got, tt.keep) {
 				t.Errorf("expected %q to survive redaction, got %q", tt.keep, got)
 			}
-			if tt.secret != "" && !strings.Contains(got, redacted) {
-				t.Errorf("expected a %s marker in %q", redacted, got)
+			if tt.secret != "" && !strings.Contains(got, cloud.Redacted) {
+				t.Errorf("expected a %s marker in %q", cloud.Redacted, got)
 			}
 			if again := RedactSecrets(got); again != got {
 				t.Errorf("redaction is not idempotent: %q -> %q", got, again)

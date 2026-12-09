@@ -2,6 +2,7 @@ package alibaba
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -365,17 +366,28 @@ func TestConvertAlibabaInfoToConfig(t *testing.T) {
 	}
 }
 
-func TestBOAConfiguration_UnmarshalJSON_ErrorsDoNotLeakSecrets(t *testing.T) {
-	// the json library echoes a snippet of the input in its syntax errors
-	malformed := []byte(fmt.Sprintf(`{"account":"a","region":"r","authorizer":{"type":"AlibabaAccessKey","accessKeyID":%q,"accessKeySecret":%q} "x"}`, fakeAccessKeyID, fakeAccessKeySecret))
+// The JSON decoder excerpts the input into its errors; for a cloud configuration that input holds the
+// access key secret.
+func TestBOAConfiguration_UnmarshalJSON_DoesNotLeakSecret(t *testing.T) {
+	const secret = "s3cr3t-access-key-VALUE"
+	malformed := []byte(`{"account":"a","region":"r","authorizer":{"authorizerType":"AlibabaAccessKey","accessKeyID":"id","accessKeySecret":"` + secret + `",}}`)
+
 	var cfg BOAConfiguration
 	err := cfg.UnmarshalJSON(malformed)
 	if err == nil {
-		t.Fatal("expected error for malformed JSON")
+		t.Fatal("malformed JSON must be rejected")
 	}
-	assertNoSecrets(t, err.Error())
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("error leaks the secret: %v", err)
+	}
+}
 
-	if err := cfg.UnmarshalJSON([]byte(`["not","an","object"]`)); err == nil {
-		t.Error("expected error for a JSON value that is not an object")
+func TestBOAConfiguration_UnmarshalJSON_NonObject(t *testing.T) {
+	for _, in := range []string{`"text"`, `42`, `[1,2]`, `null`} {
+		var cfg BOAConfiguration
+		// must return an error rather than panic on the type assertion
+		if err := cfg.UnmarshalJSON([]byte(in)); err == nil {
+			t.Errorf("%s: expected an error for a non-object configuration", in)
+		}
 	}
 }

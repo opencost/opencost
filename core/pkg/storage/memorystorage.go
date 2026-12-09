@@ -107,7 +107,7 @@ func (ms *MemoryStorage) ReadToLocalFile(path, destPath string) error {
 	ms.lock.Unlock()
 
 	dir := filepath.Dir(destPath)
-	if err := os.MkdirAll(dir, fileutil.PrivateDirMode); err != nil {
+	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 		return fmt.Errorf("MemoryStorage: ReadToLocalFile: creating destination directory: %w", err)
 	}
 	if err := fileutil.WriteFilePrivate(destPath, data); err != nil {

@@ -222,11 +222,6 @@ func TestDownloadBlobToFilePermissions(t *testing.T) {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	for _, dir := range []string{filepath.Dir(path), filepath.Dir(filepath.Dir(path))} {
-		info, err := os.Stat(dir)
-		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o700), info.Mode().Perm(), dir)
-	}
 }
 
 // Billing CSVs written by earlier versions are world-readable. The open flag only applies to new
@@ -280,3 +275,9 @@ func TestDownloadBlobToFileTightensExistingFile(t *testing.T) {
 		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	})
 }
+
+// fakeTransport is an azcore policy.Transporter that serves canned responses so the
+// blob client is tested without calling Azure.
+type fakeTransport func(req *http.Request) (*http.Response, error)
+
+func (f fakeTransport) Do(req *http.Request) (*http.Response, error) { return f(req) }

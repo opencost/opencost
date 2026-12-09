@@ -20,7 +20,7 @@ func NewLockedFileWriter(path string) (io.WriteCloser, error) {
 	}
 
 	// tighten the mode of a file that already existed with looser permissions
-	if err := f.Chmod(PrivateFileMode); err != nil {
+	if err := restrictMode(f); err != nil {
 		f.Close()
 		return nil, err
 	}

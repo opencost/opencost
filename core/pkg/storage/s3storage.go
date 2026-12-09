@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
-	"github.com/opencost/opencost/core/pkg/util/fileutil"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -372,7 +371,7 @@ func (s3 *S3Storage) ReadToLocalFile(path, destPath string) error {
 	}
 
 	dir := filepath.Dir(destPath)
-	if err := os.MkdirAll(dir, fileutil.PrivateDirMode); err != nil {
+	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 		return errors.Wrap(err, "creating destination directory")
 	}
 

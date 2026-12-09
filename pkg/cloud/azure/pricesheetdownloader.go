@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/profiles/2020-09-01/commerce/mgmt/commerce"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 
@@ -26,23 +27,11 @@ type PriceSheetDownloader struct {
 	ClientSecret     string
 	BillingAccount   string
 	OfferID          string
-	ConvertMeterInfo func(info MeterInfo) (map[string]*AzurePricing, error)
+	ConvertMeterInfo func(info commerce.MeterInfo) (map[string]*AzurePricing, error)
 
 	// getURL replaces getDownloadURL when set. It exists so tests can supply a
 	// download URL without calling the billing API.
 	getURL func(ctx context.Context) (string, error)
-}
-
-// MeterInfo is the part of an Azure rate card meter that pricing needs. Prices
-// are float64, which the track-2 armcommerce.MeterInfo (float32) cannot hold
-// without rounding.
-type MeterInfo struct {
-	MeterName        *string
-	MeterCategory    *string
-	MeterSubCategory *string
-	Unit             *string
-	MeterRegion      *string
-	MeterRates       map[string]*float64
 }
 
 func (d *PriceSheetDownloader) GetPricing(ctx context.Context) (map[string]*AzurePricing, error) {
@@ -283,13 +272,13 @@ func checkPricesheetHeader(header []string) error {
 	return nil
 }
 
-func makeMeterInfo(row []string) (MeterInfo, error) {
+func makeMeterInfo(row []string) (commerce.MeterInfo, error) {
 	price, err := strconv.ParseFloat(row[pricesheetUnitPrice], 64)
 	if err != nil {
-		return MeterInfo{}, fmt.Errorf("parsing unit price: %w", err)
+		return commerce.MeterInfo{}, fmt.Errorf("parsing unit price: %w", err)
 	}
 	newPrice, unit := normalisePrice(price, row[pricesheetUnit])
-	return MeterInfo{
+	return commerce.MeterInfo{
 		MeterName:        ptr(row[pricesheetMeterName]),
 		MeterCategory:    ptr(row[pricesheetMeterCategory]),
 		MeterSubCategory: ptr(row[pricesheetMeterSubCategory]),

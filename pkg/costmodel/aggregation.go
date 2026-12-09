@@ -189,10 +189,13 @@ func resolveQueryWindowForAccumulate(window opencost.Window, accumulateBy openco
 	}
 }
 
-// validateAllocationQueryWindow applies the query limits to the window the computation will
-// really cover. Accumulating by day, week, month or quarter rounds the requested window out to
-// calendar boundaries, so a 1h window with accumulate=month computes a whole month of daily sets
-// even though the requested window is tiny. It returns the expanded window to compute over.
+// validateAllocationQueryWindow applies the query limits to an allocation request and returns the
+// window the computation will cover. Accumulating by day, week, month or quarter rounds the
+// requested window out to calendar boundaries, which adds at most one accumulate period (up to
+// about a quarter) at each end. That rounding is deliberately not held to the limits: a one-year
+// monthly report that ends mid-month covers 13 calendar months, and refusing it for the rounding
+// alone would reject ordinary requests. The requested window and step are what the limits apply
+// to, and the rounding on top of them is bounded by the calendar, not by the caller.
 func validateAllocationQueryWindow(window opencost.Window, step time.Duration, accumulateBy opencost.AccumulateOption) (opencost.Window, error) {
 	if err := window.ValidateQueryBounds(step); err != nil {
 		return opencost.Window{}, fmt.Errorf("invalid 'window' or 'step' parameter: %w", err)
@@ -201,10 +204,6 @@ func validateAllocationQueryWindow(window opencost.Window, step time.Duration, a
 	queryWindow, err := resolveQueryWindowForAccumulate(window, accumulateBy)
 	if err != nil {
 		return opencost.Window{}, fmt.Errorf("invalid accumulation configuration: %w", err)
-	}
-
-	if err := queryWindow.ValidateQueryBounds(step); err != nil {
-		return opencost.Window{}, fmt.Errorf("accumulate=%s expands the window to %s: %w", accumulateBy, queryWindow, err)
 	}
 
 	return queryWindow, nil

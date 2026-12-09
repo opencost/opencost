@@ -19,10 +19,6 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
-// clusterStorageClientTimeout bounds each request to the cluster storage service so that an
-// unresponsive peer cannot block a caller forever.
-const clusterStorageClientTimeout = 5 * time.Minute
-
 var defaultClusterConfig = ClusterConfig{
 	Host: "localhost",
 	Port: 9006,
@@ -77,9 +73,12 @@ func NewClusterStorageWith(config ClusterConfig) (*ClusterStorage, error) {
 	}
 
 	cs := &ClusterStorage{
-		host:   config.Host,
-		port:   config.Port,
-		client: &http.Client{Transport: dt, Timeout: clusterStorageClientTimeout},
+		host: config.Host,
+		port: config.Port,
+		// No http.Client.Timeout: it covers reading the response body, which would cut off a large
+		// download over a slow link. An unresponsive peer is still bounded by the transport, which
+		// has a dial timeout and the configured response header timeout (2 minutes by default).
+		client: &http.Client{Transport: dt},
 	}
 
 	// Wait on cluster storage to respond before returning
@@ -309,7 +308,7 @@ func (c *ClusterStorage) ReadToLocalFile(path, destPath string) error {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(destPath), fileutil.PrivateDirMode); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destPath), os.ModePerm); err != nil {
 		return fmt.Errorf("ClusterStorage: ReadToLocalFile: creating destination directory: %w", err)
 	}
 

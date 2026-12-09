@@ -452,12 +452,13 @@ func Test_s3SelectTagColumns(t *testing.T) {
 		"resourceTags/aws:eks:cluster-name":    {},
 		`resourceTags/user:x" OR s."a`:         {},
 		"resourceTags/user:x'; --":             {},
-		"resourceTags/aws:tablé":               {},
+		"resourceTags/aws:tabl\u2019e":         {},
+		"resourceTags/user:\u00e9quipe":        {},
 	}
 	gotAll, gotUser, gotAWS := s3SelectTagColumns("key", all)
-	wantUser := map[string]bool{`s."resourceTags/user:team"`: true, `s."resourceTags/user:kubernetes.io/name"`: true}
+	wantUser := map[string]bool{`s."resourceTags/user:team"`: true, `s."resourceTags/user:kubernetes.io/name"`: true, "s.\"resourceTags/user:\u00e9quipe\"": true}
 	wantAWS := map[string]bool{`s."resourceTags/aws:eks:cluster-name"`: true}
-	if len(gotAll) != 3 || len(gotUser) != 2 || len(gotAWS) != 1 {
+	if len(gotAll) != 4 || len(gotUser) != 3 || len(gotAWS) != 1 {
 		t.Fatalf("unexpected columns: all=%v user=%v aws=%v", gotAll, gotUser, gotAWS)
 	}
 	for _, c := range gotUser {

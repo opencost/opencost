@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestClusterStorage_scheme tests the scheme() method returns correct values based on TLS configuration
@@ -281,5 +282,42 @@ func newClusterStorageFromURL(t *testing.T, rawURL string) *ClusterStorage {
 		client: &http.Client{},
 		host:   u.Hostname(),
 		port:   port,
+	}
+}
+
+// http.Client.Timeout includes reading the response body, so it would cut off a large download over a slow
+// link. The client must not set one; an unresponsive peer is bounded by the transport's dial and response
+// header timeouts instead.
+func TestNewClusterStorageWith_NoWholeRequestTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(Response[[]byte]{Code: 0})
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	injected := &http.Transport{ResponseHeaderTimeout: time.Minute}
+	config := defaultClusterConfig
+	config.Host = u.Hostname()
+	config.Port = port
+	config.HTTPConfig.Transport = injected
+	cs, err := NewClusterStorageWith(config)
+	if err != nil {
+		t.Fatalf("NewClusterStorageWith: %s", err)
+	}
+
+	if cs.client.Timeout != 0 {
+		t.Errorf("client Timeout = %s, want none (it would truncate slow large downloads)", cs.client.Timeout)
+	}
+	if cs.client.Transport != http.RoundTripper(injected) {
+		t.Errorf("the client must use the configured transport, got %T", cs.client.Transport)
 	}
 }

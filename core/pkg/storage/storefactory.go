@@ -6,7 +6,6 @@ import (
 
 	"github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/log"
-	"github.com/opencost/opencost/core/pkg/util/fileutil"
 )
 
 // GetDefaultStorage initializes the default shared storage which is required for kubecost. Panics
@@ -35,7 +34,7 @@ func GetConfiguredStorage() Storage {
 
 	// Fallback to a local storage bucket
 	dir := env.GetConfigPath()
-	err = os.MkdirAll(dir, fileutil.PrivateDirMode)
+	err = os.MkdirAll(dir, os.ModePerm)
 	if err != nil {
 		log.Warnf(
 			warningMessage,

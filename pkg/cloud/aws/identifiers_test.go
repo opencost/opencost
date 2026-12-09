@@ -38,7 +38,7 @@ func TestValidateIdentifier(t *testing.T) {
 		athenaOutputLocationRx: {
 			"bucket", "s3://bucket", "s3://bucket/", "s3://my-bucket/athena/results/", "bucket/prefix=1/x+y@z:a,b",
 		},
-		s3SelectTagColumnRx: {"resourceTags/user:team", "resourceTags/user:kubernetes.io/name", "resourceTags/aws:eks:cluster-name", "resourceTags/user:a b"},
+		s3SelectTagColumnRx: {"resourceTags/user:team", "resourceTags/user:kubernetes.io/name", "resourceTags/aws:eks:cluster-name", "resourceTags/user:a b", "resourceTags/user:\u00e9quipe"},
 	}
 	for rx, values := range valid {
 		for _, v := range values {
@@ -65,8 +65,8 @@ func TestValidateIdentifier(t *testing.T) {
 				t.Errorf("error must not echo the untrusted value: %s", err)
 			}
 		}
-		// S3 Select tag columns allow "/" and " " as part of AWS tag keys, but not quotes or the rest
-		if name == "block comment" || name == "space" || name == "line comment" {
+		// S3 Select tag columns allow "/", " " and Unicode letters as part of AWS tag keys, but not quotes or the rest
+		if name == "block comment" || name == "space" || name == "line comment" || name == "unicode letter" {
 			continue
 		}
 		if err := validateIdentifier("test", payload, s3SelectTagColumnRx); err == nil {
@@ -106,7 +106,14 @@ func TestQuoteS3SelectColumn(t *testing.T) {
 	if err != nil || got != `s."resourceTags/user:team"` {
 		t.Errorf("got %q, %v", got, err)
 	}
-	for _, bad := range []string{`resourceTags/user:x" OR s."a`, "resourceTags/user:x'", "resourceTags/user:x;", "", "resourceTags/user:\u00e9", "resourceTags/user:" + strings.Repeat("a", 300)} {
+	// AWS allows Unicode letters and digits in tag keys, which must keep working.
+	for _, good := range []string{"resourceTags/user:\u00e9quipe", "resourceTags/user:\u56e2\u961f", "resourceTags/user:\u041a\u043e\u043c\u0430\u043d\u0434\u0430", "resourceTags/user:team 2/\u00fcber"} {
+		got, err := quoteS3SelectColumn(good)
+		if err != nil || got != `s."`+good+`"` {
+			t.Errorf("column %q must be accepted, got %q, %v", good, got, err)
+		}
+	}
+	for _, bad := range []string{`resourceTags/user:x" OR s."a`, "resourceTags/user:x'", "resourceTags/user:x;", "", "resourceTags/user:x\u2019y", "resourceTags/user:x\u201dy", "resourceTags/user:x\\y", "resourceTags/user:x\ty", "resourceTags/user:" + strings.Repeat("a", 300)} {
 		if got, err := quoteS3SelectColumn(bad); err == nil {
 			t.Errorf("column %q must be rejected, got %q", bad, got)
 		}

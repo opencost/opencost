@@ -148,7 +148,7 @@ func (fs *FileStorage) ReadToLocalFile(path, destPath string) error {
 	}
 	defer in.Close()
 
-	if err := os.MkdirAll(filepath.Dir(destPath), fileutil.PrivateDirMode); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destPath), os.ModePerm); err != nil {
 		return fmt.Errorf("creating destination directory: %w", err)
 	}
 
@@ -170,15 +170,16 @@ func (fs *FileStorage) ReadToLocalFile(path, destPath string) error {
 // Write uses the relative path of the storage combined with the provided path
 // to write a new file or overwrite an existing file.
 //
-// The data is written to a temporary file and renamed over the destination, so readers never see a partial
-// file, and the result always has mode 0600 even if the file existed with looser permissions.
+// It takes advantage of flock() based locking to improve safety, so it coordinates with
+// WriteStream and Read. The file is created with mode 0600 and an existing file with looser
+// permissions is tightened to 0600.
 func (fs *FileStorage) Write(path string, data []byte) error {
 	f, err := fs.prepare(path)
 	if err != nil {
 		return errors.Wrap(err, "Failed to prepare path")
 	}
 
-	if err := fileutil.WriteFilePrivate(f, data); err != nil {
+	if _, err := fileutil.WriteLocked(f, data); err != nil {
 		return fmt.Errorf("writing %s: %w", f, err)
 	}
 
@@ -234,7 +235,7 @@ func (fs *FileStorage) prepare(path string) (string, error) {
 	f := gopath.Join(fs.baseDir, path)
 	dir := filepath.Dir(f)
 	if _, e := os.Stat(dir); e != nil && os.IsNotExist(e) {
-		err := os.MkdirAll(dir, fileutil.PrivateDirMode)
+		err := os.MkdirAll(dir, os.ModePerm)
 		if err != nil {
 			return "", err
 		}

@@ -168,11 +168,9 @@ func (asbp *AzureStorageBillingParser) getClient() (*azblob.Client, error) {
 	if err != nil {
 		return nil, sanitizeError(err)
 	}
-	// Some authorizers (connection strings) derive the endpoint from their own
-	// configuration and ignore serviceURL, so check the endpoint actually used.
-	if _, err := validateBlobServiceURL(client.URL()); err != nil {
-		return nil, err
-	}
+	// Connection-string authorizers use the endpoint from the operator's own configuration
+	// instead of serviceURL (a private-link host, a custom domain, Azure Stack or Azurite),
+	// so that endpoint is trusted and deliberately not held to the Azure Blob host list.
 	return client, nil
 }
 

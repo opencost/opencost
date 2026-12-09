@@ -13,14 +13,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
-	azcloud "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
-	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
-	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/commerce/armcommerce"
-	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v5"
-	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources"
-	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armsubscriptions"
+	"github.com/Azure/azure-sdk-for-go/services/compute/mgmt/2021-11-01/compute"
+	"github.com/Azure/azure-sdk-for-go/services/preview/commerce/mgmt/2015-06-01-preview/commerce"
+	"github.com/Azure/azure-sdk-for-go/services/resources/mgmt/2016-06-01/subscriptions"
+	"github.com/Azure/azure-sdk-for-go/services/resources/mgmt/2018-05-01/resources"
+	"github.com/Azure/go-autorest/autorest"
+	"github.com/Azure/go-autorest/autorest/azure"
+	"github.com/Azure/go-autorest/autorest/azure/auth"
 	coreenv "github.com/opencost/opencost/core/pkg/env"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
@@ -177,25 +176,19 @@ func (r regionParts) String() string {
 	return result
 }
 
-func getRegions(ctx context.Context, service string, subscriptionsClient *armsubscriptions.Client, providersClient *armresources.ProvidersClient, subscriptionID string) (map[string]string, error) {
+func getRegions(service string, subscriptionsClient subscriptions.Client, providersClient resources.ProvidersClient, subscriptionID string) (map[string]string, error) {
 
 	allLocations := make(map[string]string)
 	supLocations := make(map[string]string)
 
 	// retrieve all locations for the subscription id (some of them may not be supported by the required provider)
-	pager := subscriptionsClient.NewListLocationsPager(subscriptionID, nil)
-	for pager.More() {
-		page, err := pager.NextPage(ctx)
-		if err != nil {
-			return nil, err
-		}
+	if locations, err := subscriptionsClient.ListLocations(context.TODO(), subscriptionID); err == nil {
 		// fill up the map: DisplayName - > Name
-		for _, loc := range page.Value {
-			if loc == nil || loc.DisplayName == nil || loc.Name == nil {
-				continue
-			}
+		for _, loc := range *locations.Value {
 			allLocations[*loc.DisplayName] = *loc.Name
 		}
+	} else {
+		return nil, err
 	}
 
 	// identify supported locations for the namespace and resource type
@@ -206,32 +199,45 @@ func getRegions(ctx context.Context, service string, subscriptionsClient *armsub
 		resourceTypeForAks          = "managedClusters"
 	)
 
-	providerNamespace, resourceType := providerNamespaceForCompute, resourceTypeForCompute
-	if service == "aks" {
-		providerNamespace, resourceType = providerNamespaceForAks, resourceTypeForAks
-	}
+	switch service {
+	case "aks":
+		if providers, err := providersClient.Get(context.TODO(), providerNamespaceForAks, ""); err == nil {
+			for _, pr := range *providers.ResourceTypes {
+				if *pr.ResourceType == resourceTypeForAks {
+					for _, displName := range *pr.Locations {
+						if loc, ok := allLocations[displName]; ok {
+							supLocations[loc] = displName
+						} else {
+							log.Warnf("unsupported cloud region %q", displName)
+						}
+					}
+					break
+				}
+			}
+		} else {
+			return nil, err
+		}
+		return supLocations, nil
+	default:
+		if providers, err := providersClient.Get(context.TODO(), providerNamespaceForCompute, ""); err == nil {
+			for _, pr := range *providers.ResourceTypes {
+				if *pr.ResourceType == resourceTypeForCompute {
+					for _, displName := range *pr.Locations {
+						if loc, ok := allLocations[displName]; ok {
+							supLocations[loc] = displName
+						} else {
+							log.Warnf("unsupported cloud region %q", displName)
+						}
+					}
+					break
+				}
+			}
+		} else {
+			return nil, err
+		}
 
-	provider, err := providersClient.Get(ctx, providerNamespace, nil)
-	if err != nil {
-		return nil, err
+		return supLocations, nil
 	}
-	for _, pr := range provider.ResourceTypes {
-		if pr == nil || pr.ResourceType == nil || *pr.ResourceType != resourceType {
-			continue
-		}
-		for _, displName := range pr.Locations {
-			if displName == nil {
-				continue
-			}
-			if loc, ok := allLocations[*displName]; ok {
-				supLocations[loc] = *displName
-			} else {
-				log.Warnf("unsupported cloud region %q", *displName)
-			}
-		}
-		break
-	}
-	return supLocations, nil
 }
 
 // odataQuote escapes a value for use inside a single quoted OData string literal
@@ -909,42 +915,62 @@ func (az *Azure) DownloadPricingData() error {
 	config.AzureClientSecret = clientSecret
 	config.AzureTenantID = tenantID
 
-	azureCloud := determineCloudByRegion(az.ClusterRegion)
-	cred, err := newARMCredential(config.AzureClientID, config.AzureClientSecret, config.AzureTenantID, azureCloud)
-	if err != nil {
-		err = sanitizeError(err, config.AzureClientSecret)
-		az.rateCardPricingError = err
-		return err
-	}
-	armOpts := newARMClientOptions(azureCloud)
+	var authorizer autorest.Authorizer
 
-	sClient, err := armsubscriptions.NewClient(cred, armOpts)
-	if err != nil {
-		err = sanitizeError(err, config.AzureClientSecret)
-		az.rateCardPricingError = err
-		return err
+	azureEnv := determineCloudByRegion(az.ClusterRegion)
+
+	if config.AzureClientID != "" && config.AzureClientSecret != "" && config.AzureTenantID != "" {
+		credentialsConfig := NewClientCredentialsConfig(config.AzureClientID, config.AzureClientSecret, config.AzureTenantID, azureEnv)
+		a, err := credentialsConfig.Authorizer()
+		if err != nil {
+			err = sanitizeError(err, config.AzureClientSecret)
+			az.rateCardPricingError = err
+			return err
+		}
+		authorizer = a
 	}
-	rcClient, err := armcommerce.NewRateCardClient(config.AzureSubscriptionID, cred, armOpts)
-	if err != nil {
-		err = sanitizeError(err, config.AzureClientSecret)
-		az.rateCardPricingError = err
-		return err
+
+	if authorizer == nil {
+		a, err := auth.NewAuthorizerFromEnvironment()
+		authorizer = a
+		if err != nil {
+			a, err := auth.NewAuthorizerFromFile(azureEnv.ResourceManagerEndpoint)
+			if err != nil {
+				err = sanitizeError(err, config.AzureClientSecret)
+				az.rateCardPricingError = err
+				return err
+			}
+			authorizer = a
+		}
 	}
-	providersClient, err := armresources.NewProvidersClient(config.AzureSubscriptionID, cred, armOpts)
-	if err != nil {
-		err = sanitizeError(err, config.AzureClientSecret)
-		az.rateCardPricingError = err
-		return err
-	}
+
+	sClient := subscriptions.NewClientWithBaseURI(azureEnv.ResourceManagerEndpoint)
+	sClient.Authorizer = authorizer
+
+	rcClient := commerce.NewRateCardClientWithBaseURI(azureEnv.ResourceManagerEndpoint, config.AzureSubscriptionID)
+	rcClient.Authorizer = authorizer
+
+	providersClient := resources.NewProvidersClientWithBaseURI(azureEnv.ResourceManagerEndpoint, config.AzureSubscriptionID)
+	providersClient.Authorizer = authorizer
 
 	rateCardFilter := fmt.Sprintf("OfferDurableId eq '%s' and Currency eq '%s' and Locale eq '%s' and RegionInfo eq '%s'", odataQuote(config.AzureOfferDurableID), odataQuote(currency), odataQuote(locale), odataQuote(regionInfo))
-	log.Infof("Using azureRateCard query %s", rateCardFilter)
 
-	// the rate-card API can hang indefinitely in some cases
+	// create a preparer (the same way rcClient.Get() does) so that we can log the azureRateCard URL
+	log.Infof("Using azureRateCard query %s", rateCardFilter)
+	rcPreparer, err := rcClient.GetPreparer(context.TODO(), rateCardFilter)
+	if err != nil {
+		// this isn't an error that necessitates a return, as we only need the preparer for an informational log
+		log.Infof("Failed to get azureRateCard URL: %s", err)
+	} else {
+		log.Infof("Using azureRateCard URL %s", rcPreparer.URL.String())
+	}
+
+	// rate-card client is old, it can hang indefinitely in some cases
 	// this happens on the main thread, so it may block the whole app
+	// there is can be a better way to set timeout for the client
 	ctx, cancel := context.WithTimeout(context.TODO(), 300*time.Second)
 	defer cancel()
-	meters, err := getRateCardMeters(ctx, rcClient, rateCardFilter)
+	result, err := rcClient.Get(ctx, rateCardFilter)
 	if err != nil {
 		log.Warnf("Error in pricing download query from API")
 		err = sanitizeError(err, config.AzureClientSecret)
@@ -952,7 +978,7 @@ func (az *Azure) DownloadPricingData() error {
 		return err
 	}
 
-	regions, err := getRegions(ctx, "compute", sClient, providersClient, config.AzureSubscriptionID)
+	regions, err := getRegions("compute", sClient, providersClient, config.AzureSubscriptionID)
 	if err != nil {
 		log.Warnf("Error in pricing download regions from API")
 		err = sanitizeError(err, config.AzureClientSecret)
@@ -963,7 +989,7 @@ func (az *Azure) DownloadPricingData() error {
 	baseCPUPrice := config.CPU
 	allPrices := make(map[string]*AzurePricing)
 
-	for _, v := range meters {
+	for _, v := range *result.Meters {
 		pricings, err := convertMeterToPricings(v, regions, baseCPUPrice)
 		if err != nil {
 			log.Warnf("converting meter to pricings: %s", err.Error())
@@ -991,7 +1017,7 @@ func (az *Azure) DownloadPricingData() error {
 			ClientSecret:   config.AzureClientSecret,
 			BillingAccount: config.AzureBillingAccount,
 			OfferID:        config.AzureOfferDurableID,
-			ConvertMeterInfo: func(meterInfo MeterInfo) (map[string]*AzurePricing, error) {
+			ConvertMeterInfo: func(meterInfo commerce.MeterInfo) (map[string]*AzurePricing, error) {
 				return convertMeterToPricings(meterInfo, regions, baseCPUPrice)
 			},
 		}
@@ -1004,7 +1030,6 @@ func (az *Azure) DownloadPricingData() error {
 			az.DownloadPricingDataLock.Lock()
 			defer az.DownloadPricingDataLock.Unlock()
 			if err != nil {
-				err = sanitizeError(err, config.AzureClientSecret)
 				log.Errorf("Error downloading Azure price sheet: %s", err)
 				az.priceSheetPricingError = err
 				return
@@ -1023,10 +1048,7 @@ func (az *Azure) DownloadPricingData() error {
 	return nil
 }
 
-func convertMeterToPricings(info MeterInfo, regions map[string]string, baseCPUPrice string) (map[string]*AzurePricing, error) {
-	if info.MeterName == nil || info.MeterRegion == nil || info.MeterCategory == nil || info.MeterSubCategory == nil {
-		return nil, fmt.Errorf("meter is missing its name, region, category or sub-category")
-	}
+func convertMeterToPricings(info commerce.MeterInfo, regions map[string]string, baseCPUPrice string) (map[string]*AzurePricing, error) {
 	meterName := *info.MeterName
 	meterRegion := *info.MeterRegion
 	meterCategory := *info.MeterCategory
@@ -1281,79 +1303,26 @@ func removeManagedDiskTierEntries(prices map[string]*AzurePricing) {
 }
 
 // determineCloudByRegion uses region name to pick the correct Cloud Environment for the azure provider to use
-func determineCloudByRegion(region string) azcloud.Configuration {
+func determineCloudByRegion(region string) azure.Environment {
 	lcRegion := strings.ToLower(region)
 	if strings.Contains(lcRegion, "china") {
-		return azcloud.AzureChina
+		return azure.ChinaCloud
 	}
 	if strings.Contains(lcRegion, "gov") || strings.Contains(lcRegion, "dod") {
-		return azcloud.AzureGovernment
+		return azure.USGovernmentCloud
 	}
 	// Default to public cloud
-	return azcloud.AzurePublic
+	return azure.PublicCloud
 }
 
-// newARMClientOptions returns the options for the resource manager clients of
-// the given cloud.
-func newARMClientOptions(cfg azcloud.Configuration) *arm.ClientOptions {
-	return &arm.ClientOptions{ClientOptions: azcore.ClientOptions{Cloud: cfg}}
-}
-
-// newARMCredential returns the credential used for Azure Resource Manager calls.
-// A complete service principal (client ID, secret and tenant ID) is used with the
-// client secret flow against the authority of the given cloud. Otherwise the
-// default credential chain applies: environment variables, workload identity,
-// managed identity (the MSI case where only a subscription ID is configured), and
-// the developer tools.
-func newARMCredential(clientID, clientSecret, tenantID string, cfg azcloud.Configuration) (azcore.TokenCredential, error) {
-	clientOpts := azcore.ClientOptions{Cloud: cfg}
-	if clientID != "" && clientSecret != "" && tenantID != "" {
-		return azidentity.NewClientSecretCredential(tenantID, clientID, clientSecret, &azidentity.ClientSecretCredentialOptions{ClientOptions: clientOpts})
-	}
-	return azidentity.NewDefaultAzureCredential(&azidentity.DefaultAzureCredentialOptions{ClientOptions: clientOpts})
-}
-
-// getRateCardMeters downloads the rate card and returns its meters.
-func getRateCardMeters(ctx context.Context, client *armcommerce.RateCardClient, filter string) ([]MeterInfo, error) {
-	resp, err := client.Get(ctx, filter, nil)
-	if err != nil {
-		return nil, err
-	}
-	meters := make([]MeterInfo, 0, len(resp.Meters))
-	for _, m := range resp.Meters {
-		if m == nil {
-			continue
-		}
-		meters = append(meters, meterInfoFromARM(m))
-	}
-	return meters, nil
-}
-
-// meterInfoFromARM converts an armcommerce meter to MeterInfo. armcommerce
-// decodes rates as float32; each rate is converted through its shortest float32
-// decimal form so a rate such as 0.096 becomes the float64 0.096 and not
-// 0.09600000083446503.
-// shortcut: rates with more than ~7 significant digits are already rounded by the
-// SDK decode; upgrade if armcommerce moves to float64.
-func meterInfoFromARM(m *armcommerce.MeterInfo) MeterInfo {
-	rates := make(map[string]*float64, len(m.MeterRates))
-	for k, v := range m.MeterRates {
-		if v == nil {
-			continue
-		}
-		f, err := strconv.ParseFloat(strconv.FormatFloat(float64(*v), 'g', -1, 32), 64)
-		if err != nil {
-			f = float64(*v)
-		}
-		rates[k] = &f
-	}
-	return MeterInfo{
-		MeterName:        m.MeterName,
-		MeterCategory:    m.MeterCategory,
-		MeterSubCategory: m.MeterSubCategory,
-		Unit:             m.Unit,
-		MeterRegion:      m.MeterRegion,
-		MeterRates:       rates,
+// NewClientCredentialsConfig creates an AuthorizerConfig object configured to obtain an Authorizer through Client Credentials.
+func NewClientCredentialsConfig(clientID string, clientSecret string, tenantID string, env azure.Environment) auth.ClientCredentialsConfig {
+	return auth.ClientCredentialsConfig{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		TenantID:     tenantID,
+		Resource:     env.ResourceManagerEndpoint,
+		AADEndpoint:  env.ActiveDirectoryEndpoint,
 	}
 }
 
@@ -1713,7 +1682,7 @@ func (az *Azure) GetDisks() ([]byte, error) {
 	return json.Marshal(disks)
 }
 
-func (az *Azure) getDisks() ([]*armcompute.Disk, error) {
+func (az *Azure) getDisks() ([]*compute.Disk, error) {
 	config, err := az.GetConfig()
 	if err != nil {
 		return nil, err
@@ -1726,50 +1695,63 @@ func (az *Azure) getDisks() ([]*armcompute.Disk, error) {
 	config.AzureClientSecret = clientSecret
 	config.AzureTenantID = tenantID
 
-	azureCloud := determineCloudByRegion(az.ClusterRegion)
-	cred, err := newARMCredential(config.AzureClientID, config.AzureClientSecret, config.AzureTenantID, azureCloud)
-	if err != nil {
-		err = sanitizeError(err, config.AzureClientSecret)
-		az.rateCardPricingError = err
-		return nil, err
-	}
-	client, err := armcompute.NewDisksClient(config.AzureSubscriptionID, cred, newARMClientOptions(azureCloud))
-	if err != nil {
-		return nil, sanitizeError(err, config.AzureClientSecret)
-	}
+	var authorizer autorest.Authorizer
 
-	disks, err := listDisks(context.TODO(), client)
-	if err != nil {
-		return nil, sanitizeError(err, config.AzureClientSecret)
-	}
-	return disks, nil
-}
+	azureEnv := determineCloudByRegion(az.ClusterRegion)
 
-// listDisks returns every disk of the client's subscription.
-func listDisks(ctx context.Context, client *armcompute.DisksClient) ([]*armcompute.Disk, error) {
-	var disks []*armcompute.Disk
-	pager := client.NewListPager(nil)
-	for pager.More() {
-		page, err := pager.NextPage(ctx)
+	if config.AzureClientID != "" && config.AzureClientSecret != "" && config.AzureTenantID != "" {
+		credentialsConfig := NewClientCredentialsConfig(config.AzureClientID, config.AzureClientSecret, config.AzureTenantID, azureEnv)
+		a, err := credentialsConfig.Authorizer()
 		if err != nil {
-			return nil, fmt.Errorf("error getting disks: %v", err)
+			err = sanitizeError(err, config.AzureClientSecret)
+			az.rateCardPricingError = err
+			return nil, err
 		}
-		for _, d := range page.Value {
-			if d != nil {
-				disks = append(disks, d)
+		authorizer = a
+	}
+
+	if authorizer == nil {
+		a, err := auth.NewAuthorizerFromEnvironment()
+		authorizer = a
+		if err != nil {
+			a, err := auth.NewAuthorizerFromFile(azureEnv.ResourceManagerEndpoint)
+			if err != nil {
+				err = sanitizeError(err, config.AzureClientSecret)
+				az.rateCardPricingError = err
+				return nil, err
 			}
+			authorizer = a
 		}
 	}
+	client := compute.NewDisksClient(config.AzureSubscriptionID)
+	client.Authorizer = authorizer
+
+	ctx := context.TODO()
+
+	var disks []*compute.Disk
+
+	diskPage, err := client.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("error getting disks: %v", sanitizeError(err, config.AzureClientSecret))
+	}
+
+	for diskPage.NotDone() {
+		for _, d := range diskPage.Values() {
+			d := d
+			disks = append(disks, &d)
+		}
+		err := diskPage.NextWithContext(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("error getting next page: %v", sanitizeError(err, config.AzureClientSecret))
+		}
+	}
+
 	return disks, nil
 }
 
-func (az *Azure) isDiskOrphaned(disk *armcompute.Disk) bool {
+func (az *Azure) isDiskOrphaned(disk *compute.Disk) bool {
 	//TODO: needs better algorithm
-	if disk == nil || disk.Properties == nil || disk.Properties.DiskState == nil {
-		return false
-	}
-	state := *disk.Properties.DiskState
-	return state == armcompute.DiskStateUnattached || state == armcompute.DiskStateReserved
+	return disk.DiskState == "Unattached" || disk.DiskState == "Reserved"
 }
 
 func (az *Azure) GetOrphanedResources() ([]models.OrphanedResource, error) {
@@ -1798,8 +1780,8 @@ func (az *Azure) GetOrphanedResources() ([]models.OrphanedResource, error) {
 			}
 
 			var diskSize int64
-			if d.Properties != nil && d.Properties.DiskSizeGB != nil {
-				diskSize = int64(*d.Properties.DiskSizeGB)
+			if d.DiskSizeGB != nil {
+				diskSize = int64(*d.DiskSizeGB)
 			}
 
 			desc := map[string]string{}
@@ -1826,7 +1808,7 @@ func (az *Azure) GetOrphanedResources() ([]models.OrphanedResource, error) {
 	return orphanedResources, nil
 }
 
-func (az *Azure) findCostForDisk(d *armcompute.Disk) (float64, error) {
+func (az *Azure) findCostForDisk(d *compute.Disk) (float64, error) {
 	az.DownloadPricingDataLock.RLock()
 	defer az.DownloadPricingDataLock.RUnlock()
 
@@ -1834,28 +1816,27 @@ func (az *Azure) findCostForDisk(d *armcompute.Disk) (float64, error) {
 		return 0.0, fmt.Errorf("disk is empty")
 	}
 
-	if d.SKU == nil || d.SKU.Name == nil {
+	if d.Sku == nil {
 		return 0.0, fmt.Errorf("disk sku is nil")
 	}
-	skuName := string(*d.SKU.Name)
 
 	loc := ""
 	if d.Location != nil {
 		loc = *d.Location
 	}
 
-	if d.Properties == nil {
+	if d.DiskProperties == nil {
 		return 0.0, fmt.Errorf("disk properties are nil")
 	}
-	if d.Properties.DiskSizeGB == nil {
+	if d.DiskSizeGB == nil {
 		return 0.0, fmt.Errorf("disk size is nil")
 	}
-	sizeGiB := float64(*d.Properties.DiskSizeGB)
+	sizeGiB := float64(*d.DiskSizeGB)
 
-	if sku, ok := resolveDiskSKU(skuName); ok {
+	if sku, ok := resolveDiskSKU(string(d.Sku.Name)); ok {
 		tier, ok := selectDiskTier(sku.StorageClass, sizeGiB)
 		if !ok {
-			return 0.0, fmt.Errorf("failed to select disk tier for sku %s size %g", skuName, sizeGiB)
+			return 0.0, fmt.Errorf("failed to select disk tier for sku %s size %g", d.Sku.Name, sizeGiB)
 		}
 		hasPrice := func(tierName string) bool {
 			_, ok := az.managedDiskTierHourly[diskTierKey(loc, sku.StorageClass, sku.Redundancy, tierName)]
@@ -1893,7 +1874,7 @@ func (az *Azure) findCostForDisk(d *armcompute.Disk) (float64, error) {
 	}
 
 	// Unknown / custom SKU names: preserve legacy class-key lookup.
-	storageClass := skuName
+	storageClass := string(d.Sku.Name)
 	key := loc + "," + storageClass
 	if p, ok := az.Pricing[key]; !ok || p == nil {
 		return 0.0, fmt.Errorf("failed to find pricing for key: %s", key)

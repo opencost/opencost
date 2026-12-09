@@ -77,6 +77,12 @@ jobs:
           pr=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" \
             --jq '[.[] | select(.state == "open" and .head.sha == env.HEAD_SHA and .base.ref == "develop")][0].number // empty')
           if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+            # The commit-to-PR lookup can come back empty for a commit that lives on a fork. Fall back to
+            # the open PRs that target develop and pick the one whose head is exactly this commit.
+            pr=$(gh api --paginate "repos/$REPO/pulls?state=open&base=develop&per_page=100" \
+              --jq '.[] | select(.head.sha == env.HEAD_SHA) | .number' | head -n 1 || true)
+          fi
+          if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
             skip "no open pull request targeting develop has head $HEAD_SHA"
           fi
 

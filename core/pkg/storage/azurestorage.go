@@ -299,7 +299,7 @@ func (b *AzureStorage) ReadToLocalFile(path, destPath string) error {
 	})
 	defer retryReader.Close()
 
-	if err := os.MkdirAll(filepath.Dir(destPath), fileutil.PrivateDirMode); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destPath), os.ModePerm); err != nil {
 		return errors.Wrap(err, "creating destination directory")
 	}
 

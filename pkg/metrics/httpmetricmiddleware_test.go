@@ -42,6 +42,12 @@ func TestRouteResolver(t *testing.T) {
 		{"GET", "/users/abc-123/files", "/users/:id/files"},
 		{"GET", "/static/css/app.css", "/static/*filepath"},
 		{"GET", "/static/a", "/static/*filepath"},
+		// parameter values that repeat static text of the route must not change the label
+		{"GET", "/users/u/files", "/users/:id/files"},
+		{"GET", "/users/users/files", "/users/:id/files"},
+		{"GET", "/users/files/files", "/users/:id/files"},
+		{"GET", "/static/static", "/static/*filepath"},
+		{"GET", "/static/static/static/x", "/static/*filepath"},
 		{"GET", "/does/not/exist", UnmatchedRoute},
 		{"GET", "/allocation/../../etc/passwd", UnmatchedRoute},
 		{"GET", "/random-" + "8f3a9c1d", UnmatchedRoute},
@@ -158,5 +164,31 @@ func TestResponseMetricMiddleware_NilResolver(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for metric event")
+	}
+}
+
+// The label is the route template whatever the parameter values are, including values that equal a static
+// segment or each other.
+func TestRouterPattern_ParameterValuesRepeatingStaticText(t *testing.T) {
+	router := httprouter.New()
+	router.GET("/pods/:ns/:name/logs", noop)
+	router.GET("/a/:x/b/:y", noop)
+	router.GET("/files/:id/*rest", noop)
+
+	tests := []struct{ path, want string }{
+		{"/pods/logs/logs/logs", "/pods/:ns/:name/logs"},
+		{"/pods/pods/pods/logs", "/pods/:ns/:name/logs"},
+		{"/pods/x/x/logs", "/pods/:ns/:name/logs"},
+		{"/a/b/b/a", "/a/:x/b/:y"},
+		{"/a/a/b/a", "/a/:x/b/:y"},
+		{"/a/b/b/b", "/a/:x/b/:y"},
+		{"/files/files/files", "/files/:id/*rest"},
+		{"/files/id/files/files", "/files/:id/*rest"},
+		{"/files/x/a/b/c", "/files/:id/*rest"},
+	}
+	for _, tt := range tests {
+		if got := routerPattern(router, "GET", tt.path); got != tt.want {
+			t.Errorf("routerPattern(%q) = %q, want %q", tt.path, got, tt.want)
+		}
 	}
 }

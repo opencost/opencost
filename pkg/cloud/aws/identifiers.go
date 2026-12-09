@@ -22,9 +22,11 @@ var (
 	s3BucketNameRx = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{2,254}$`)
 	// Athena output location: optional s3:// scheme, bucket name and optional key prefix.
 	athenaOutputLocationRx = regexp.MustCompile(`^(s3://)?[A-Za-z0-9][A-Za-z0-9._-]{2,254}(/[A-Za-z0-9._=@+:,/-]{0,1000})?$`)
-	// S3 Select column headers for CUR tag columns (resourceTags/user:<key>). Tag keys are limited by AWS to
-	// letters, numbers, spaces and + - = . _ : / @, and must not be able to close the quoted identifier.
-	s3SelectTagColumnRx = regexp.MustCompile(`^[A-Za-z0-9 _.:/=+@-]{1,300}$`)
+	// S3 Select column headers for CUR tag columns (resourceTags/user:<key>). AWS allows Unicode letters and
+	// numbers in tag keys (for example "équipe"), plus spaces and + - = . _ : / @. Quotes, backticks,
+	// semicolons, backslashes and control characters are not letters or numbers, so none of them can close
+	// the quoted identifier.
+	s3SelectTagColumnRx = regexp.MustCompile(`^[\p{L}\p{N} _.:/=+@-]{1,300}$`)
 )
 
 func validateIdentifier(kind, value string, rx *regexp.Regexp) error {

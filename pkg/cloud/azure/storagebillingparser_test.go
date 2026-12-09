@@ -584,18 +584,24 @@ func TestAzureStorageBillingParser_getClientChecksHost(t *testing.T) {
 		}
 	})
 
-	t.Run("connection string endpoint is checked", func(t *testing.T) {
+	// The endpoint in a connection string is the operator's own configuration, so it is used as
+	// given: private-link hosts, custom domains, Azure Stack and Azurite must keep working.
+	t.Run("connection string endpoint is trusted", func(t *testing.T) {
 		cs := func(endpoint string) StorageAuthorizer {
 			return &StorageConnectionStringCredential{
 				StorageConnectionString: "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=" + key + ";BlobEndpoint=" + endpoint,
 			}
 		}
-		_, err := parser("myaccount", "", cs("https://myaccount.blob.core.windows.net/")).getClient()
-		require.NoError(t, err)
-		_, err = parser("myaccount", "", cs("https://evil.example.com/")).getClient()
-		require.ErrorContains(t, err, "not an Azure Blob endpoint")
-		_, err = parser("myaccount", "", cs("http://myaccount.blob.core.windows.net/")).getClient()
-		require.ErrorContains(t, err, "https")
+		for _, endpoint := range []string{
+			"https://myaccount.blob.core.windows.net/",
+			"https://myaccount.privatelink.blob.core.windows.net/",
+			"https://billing.example.com/",
+			"http://127.0.0.1:10000/myaccount",
+		} {
+			client, err := parser("myaccount", "", cs(endpoint)).getClient()
+			require.NoError(t, err, endpoint)
+			require.Contains(t, client.URL(), strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(endpoint, "https://"), "http://"), "/"))
+		}
 	})
 
 	t.Run("authorizer errors do not leak the key", func(t *testing.T) {

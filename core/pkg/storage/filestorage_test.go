@@ -1,10 +1,12 @@
 package storage
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestFileStorageListDirectoriesSymlink(t *testing.T) {
@@ -78,7 +80,6 @@ func TestFileStorage_WritePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePerm(t, filepath.Join(base, "sub", "dir", "cloud.json"), 0600)
-	requirePerm(t, filepath.Join(base, "sub", "dir"), 0700)
 	got, err := store.Read("sub/dir/cloud.json")
 	if err != nil || string(got) != "secret" {
 		t.Fatalf("read back %q, %v", got, err)
@@ -131,7 +132,6 @@ func TestFileStorage_ReadToLocalFilePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePerm(t, dest, 0600)
-	requirePerm(t, filepath.Dir(dest), 0700)
 
 	if err := os.Chmod(dest, 0644); err != nil {
 		t.Fatal(err)
@@ -140,4 +140,66 @@ func TestFileStorage_ReadToLocalFilePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePerm(t, dest, 0600)
+}
+
+// Write and WriteStream both take the file's flock, so a Write issued while a stream is open must wait for the
+// stream to finish instead of replacing the file underneath it (which would leave the stream writing to a
+// deleted inode and lose its data).
+func TestFileStorage_WriteWaitsForOpenWriteStream(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("flock is not implemented on windows")
+	}
+	store := NewFileStorage(t.TempDir())
+
+	stream, err := store.WriteStream("data.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write([]byte("streamed")); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- store.Write("data.bin", []byte("written")) }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("Write returned (%v) while the stream still held the lock", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Write did not complete after the stream was closed")
+	}
+
+	got, err := store.Read("data.bin")
+	if err != nil || string(got) != "written" {
+		t.Errorf("content %q, %v; want the Write that ran after the stream closed", got, err)
+	}
+}
+
+// Write must not leave temporary files in the listing.
+func TestFileStorage_WriteLeavesOnlyTheTarget(t *testing.T) {
+	base := t.TempDir()
+	store := NewFileStorage(base)
+	for i := 0; i < 5; i++ {
+		if err := store.Write("a.json", []byte(fmt.Sprintf("v%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := store.List("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Name != "a.json" {
+		t.Errorf("unexpected listing: %+v", files)
+	}
 }

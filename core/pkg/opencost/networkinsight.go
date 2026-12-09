@@ -434,6 +434,7 @@ func (ni *NetworkInsight) SetWithNetworkInsightProperty(property NetworkInsightP
 		case NetworkInsightsPod:
 			ni.Pod = str
 		}
+		return nil
 	}
 	return fmt.Errorf("unsupported property: %s", string(property))
 }

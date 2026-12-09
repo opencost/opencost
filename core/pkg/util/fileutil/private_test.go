@@ -1,10 +1,12 @@
 package fileutil
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -119,5 +121,108 @@ func TestCreatePrivate(t *testing.T) {
 
 	if _, err := CreatePrivate(filepath.Join(t.TempDir(), "missing", "out.bin")); err == nil {
 		t.Error("expected error for a missing directory")
+	}
+}
+
+// A file that is mounted on its own (a Kubernetes subPath mount) cannot be replaced by rename; the write must
+// fall back to writing in place rather than failing.
+func TestWriteFilePrivate_RenameFallback(t *testing.T) {
+	for name, renameErr := range map[string]error{"EBUSY": syscall.EBUSY, "EXDEV": syscall.EXDEV} {
+		t.Run(name, func(t *testing.T) {
+			orig := renameFile
+			renameFile = func(string, string) error { return &os.LinkError{Op: "rename", Err: renameErr} }
+			defer func() { renameFile = orig }()
+
+			dir := t.TempDir()
+			path := filepath.Join(dir, "key.json")
+			if err := os.WriteFile(path, []byte("old content that is longer"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := WriteFilePrivate(path, []byte("new")); err != nil {
+				t.Fatalf("expected the in-place fallback to succeed: %s", err)
+			}
+			got, _ := os.ReadFile(path)
+			if string(got) != "new" {
+				t.Errorf("content %q, want new (file must be truncated)", got)
+			}
+			requireMode(t, path, 0600)
+
+			entries, _ := os.ReadDir(dir)
+			if len(entries) != 1 {
+				t.Errorf("expected only the target file, found %d entries", len(entries))
+			}
+		})
+	}
+}
+
+func TestWriteFilePrivate_RenameFallbackCreatesMissingFile(t *testing.T) {
+	orig := renameFile
+	renameFile = func(string, string) error { return syscall.EBUSY }
+	defer func() { renameFile = orig }()
+
+	path := filepath.Join(t.TempDir(), "new.json")
+	if err := WriteFilePrivate(path, []byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	requireMode(t, path, 0600)
+}
+
+// Other rename failures are still reported.
+func TestWriteFilePrivate_OtherRenameErrorsAreReturned(t *testing.T) {
+	orig := renameFile
+	renameFile = func(string, string) error { return syscall.EACCES }
+	defer func() { renameFile = orig }()
+
+	dir := t.TempDir()
+	if err := WriteFilePrivate(filepath.Join(dir, "k.json"), []byte("x")); err == nil {
+		t.Fatal("expected the rename error")
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		t.Errorf("temporary file %s was left behind", e.Name())
+	}
+}
+
+// A file owned by another user, writable through group permissions, cannot be chmod'ed. The write must still
+// succeed, with a warning, as it did before permissions were tightened.
+func TestCreatePrivate_ChmodPermissionDeniedIsTolerated(t *testing.T) {
+	orig := chmodFile
+	chmodFile = func(*os.File, os.FileMode) error { return fs.ErrPermission }
+	defer func() { chmodFile = orig }()
+
+	path := filepath.Join(t.TempDir(), "shared.bin")
+	f, err := CreatePrivate(path)
+	if err != nil {
+		t.Fatalf("a permission error from chmod must not fail the open: %s", err)
+	}
+	if _, err := f.WriteString("data"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if got, _ := os.ReadFile(path); string(got) != "data" {
+		t.Errorf("content %q", got)
+	}
+
+	w, err := NewLockedFileWriter(filepath.Join(t.TempDir(), "locked.bin"))
+	if err != nil {
+		t.Fatalf("NewLockedFileWriter must tolerate a chmod permission error: %s", err)
+	}
+	w.Close()
+}
+
+func TestCreatePrivate_OtherChmodErrorsFail(t *testing.T) {
+	orig := chmodFile
+	chmodFile = func(*os.File, os.FileMode) error { return syscall.EIO }
+	defer func() { chmodFile = orig }()
+
+	if _, err := CreatePrivate(filepath.Join(t.TempDir(), "x.bin")); err == nil {
+		t.Error("expected a non-permission chmod error to be returned")
+	}
+	if _, err := NewLockedFileWriter(filepath.Join(t.TempDir(), "y.bin")); err == nil {
+		t.Error("expected a non-permission chmod error to be returned")
 	}
 }

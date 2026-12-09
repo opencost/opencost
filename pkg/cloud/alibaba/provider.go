@@ -11,9 +11,10 @@ import (
 	"strings"
 	"sync"
 
-	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
-	util "github.com/alibabacloud-go/tea-utils/v2/service"
-	"github.com/alibabacloud-go/tea/tea"
+	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
+	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
+	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/signers"
+	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/requests"
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/log"
@@ -59,125 +60,6 @@ const (
 	ALIBABA_DISK_TOPOLOGY_REGION_LABEL         = "topology.diskplugin.csi.alibabacloud.com/region"
 	ALIBABA_DISK_TOPOLOGY_ZONE_LABEL           = "topology.diskplugin.csi.alibabacloud.com/zone"
 )
-
-const (
-	// Explicit timeouts (in milliseconds) for every call made with the Alibaba V2 SDK. They match the defaults of the
-	// archived V1 SDK (5s connect, 10s read) so that behavior does not change; retries stay disabled as they were in V1.
-	alibabaConnectTimeoutMs = 5000
-	alibabaReadTimeoutMs    = 10000
-)
-
-// ecsEndpoint and ecsProtocol locate the ECS API. They are variables only so that tests can point the
-// clients at a local test server; production code never changes them.
-var (
-	ecsEndpoint = ALIBABA_ECS_DOMAIN
-	ecsProtocol = "HTTPS"
-)
-
-// AccessKeyCredential is the access key id/secret pair used to sign Alibaba API calls. The secret is never printed
-// by String/GoString so formatting the value in a log line or an error does not leak it.
-type AccessKeyCredential struct {
-	AccessKeyId     string
-	AccessKeySecret string
-}
-
-func (c AccessKeyCredential) String() string {
-	return fmt.Sprintf("AccessKeyCredential{AccessKeyId: %s, AccessKeySecret: %s}", c.AccessKeyId, cloud.Redacted)
-}
-
-func (c AccessKeyCredential) GoString() string {
-	return c.String()
-}
-
-// redactSecrets returns err with every occurrence of the given secret values replaced by cloud.Redacted. SDK and JSON
-// errors can echo request or input content, so every error derived from them goes through here before it is logged or returned.
-func redactSecrets(err error, secrets ...string) error {
-	if err == nil {
-		return nil
-	}
-	msg := err.Error()
-	redacted := msg
-	for _, secret := range secrets {
-		if secret != "" {
-			redacted = strings.ReplaceAll(redacted, secret, cloud.Redacted)
-		}
-	}
-	if redacted == msg {
-		return err
-	}
-	return errors.New(redacted)
-}
-
-// newECSClient creates the V2 SDK client used for ECS calls of a region. Like the V1 client it talks to the
-// global ECS domain over HTTPS and carries the region only in the request parameters.
-func newECSClient(regionID string, aak *AccessKeyCredential) (*openapi.Client, error) {
-	if aak == nil {
-		return nil, fmt.Errorf("nil access key passed to create the alibaba cloud sdk client")
-	}
-	client, err := openapi.NewClient(&openapi.Config{
-		AccessKeyId:     tea.String(aak.AccessKeyId),
-		AccessKeySecret: tea.String(aak.AccessKeySecret),
-		RegionId:        tea.String(regionID),
-		Endpoint:        tea.String(ecsEndpoint),
-		Protocol:        tea.String(ecsProtocol),
-		ConnectTimeout:  tea.Int(alibabaConnectTimeoutMs),
-		ReadTimeout:     tea.Int(alibabaReadTimeoutMs),
-	})
-	if err != nil {
-		return nil, redactSecrets(err, aak.AccessKeyId, aak.AccessKeySecret)
-	}
-	return client, nil
-}
-
-// clientSecrets returns the credential values held by the client so that they can be scrubbed from errors.
-func clientSecrets(client *openapi.Client) []string {
-	if client == nil || client.Credential == nil {
-		return nil
-	}
-	model, err := client.Credential.GetCredential()
-	if err != nil || model == nil {
-		return nil
-	}
-	return []string{tea.StringValue(model.AccessKeyId), tea.StringValue(model.AccessKeySecret), tea.StringValue(model.SecurityToken)}
-}
-
-// ecsRequest is an ECS RPC API call: the action to invoke and its query parameters.
-type ecsRequest struct {
-	Action string
-	Query  map[string]*string
-}
-
-// processECSRequest signs and sends the ECS request with the client and returns the HTTP status and raw response body.
-func processECSRequest(client *openapi.Client, req *ecsRequest) (statusCode int, body []byte, err error) {
-	params := &openapi.Params{
-		Action:      tea.String(req.Action),
-		Version:     tea.String(ALIBABA_ECS_VERSION),
-		Protocol:    tea.String("HTTPS"),
-		Pathname:    tea.String("/"),
-		Method:      tea.String("GET"),
-		AuthType:    tea.String("AK"),
-		Style:       tea.String("RPC"),
-		ReqBodyType: tea.String("formData"),
-		BodyType:    tea.String("string"),
-	}
-	runtime := &util.RuntimeOptions{
-		ConnectTimeout: tea.Int(alibabaConnectTimeoutMs),
-		ReadTimeout:    tea.Int(alibabaReadTimeoutMs),
-		Autoretry:      tea.Bool(false),
-	}
-	result, err := client.CallApi(params, &openapi.OpenApiRequest{Query: req.Query}, runtime)
-	if err != nil {
-		return 0, nil, redactSecrets(err, clientSecrets(client)...)
-	}
-	// The SDK round-trips the result through JSON, so the status code is a json.Number and the body a string.
-	if code, ok := result["statusCode"]; ok {
-		statusCode, _ = strconv.Atoi(fmt.Sprint(code))
-	}
-	if str, ok := result["body"].(string); ok {
-		body = []byte(str)
-	}
-	return statusCode, body, nil
-}
 
 var (
 	// sizeRegEx parses a PV capacity string into a numeric part and an optional binary SI suffix (Ki, Mi, Gi, Ti).
@@ -246,6 +128,13 @@ type AlibabaAccessKey struct {
 	AccessKeyID     string `json:"alibaba_access_key_id"`
 	SecretAccessKey string `json:"alibaba_secret_access_key"`
 }
+
+// String and GoString keep the secret out of logs and error messages that format the key with %v or %#v.
+func (ak AlibabaAccessKey) String() string {
+	return fmt.Sprintf("AlibabaAccessKey{AccessKeyID: %s, SecretAccessKey: %s}", ak.AccessKeyID, cloud.Redacted)
+}
+
+func (ak AlibabaAccessKey) GoString() string { return ak.String() }
 
 // Slim Version of k8s disk assigned to a node or PV.
 type SlimK8sDisk struct {
@@ -434,14 +323,14 @@ type Alibaba struct {
 
 	// The following fields are unexported because of avoiding any leak of secrets of these keys.
 	// Alibaba Access key used specifically in signer interface used to sign API calls
-	accessKey *AccessKeyCredential
-	// Map of regionID to openapi client to call API for that region
-	clients map[string]*openapi.Client
+	accessKey *credentials.AccessKeyCredential
+	// Map of regionID to sdk.client to call API for that region
+	clients map[string]*sdk.Client
 }
 
 // GetAlibabaAccessKey return the Access Key used to interact with the Alibaba cloud, if not set it
 // set it first by looking at env variables else load it from secret files.
-func (alibaba *Alibaba) GetAlibabaAccessKey() (*AccessKeyCredential, error) {
+func (alibaba *Alibaba) GetAlibabaAccessKey() (*credentials.AccessKeyCredential, error) {
 	if alibaba.accessKeyisLoaded() {
 		return alibaba.accessKey, nil
 	}
@@ -475,7 +364,7 @@ func (alibaba *Alibaba) GetAlibabaAccessKey() (*AccessKeyCredential, error) {
 	// At this point either user is using the alibaba key and secret from secret passed in helm config if not he will use the secret that is passed in custom pricing
 	// There's no check at this time for if the custom pricing key and secret is valid and that's on the user else there will be errors recorded.
 	// Key and secret passed in config will supersede key and secret passed while installing Closed source helm chart.
-	alibaba.accessKey = &AccessKeyCredential{AccessKeyId: config.AlibabaServiceKeyName, AccessKeySecret: config.AlibabaServiceKeySecret}
+	alibaba.accessKey = &credentials.AccessKeyCredential{AccessKeyId: config.AlibabaServiceKeyName, AccessKeySecret: config.AlibabaServiceKeySecret}
 
 	return alibaba.accessKey, nil
 }
@@ -504,7 +393,7 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 	alibaba.DownloadPricingDataLock.Lock()
 	defer alibaba.DownloadPricingDataLock.Unlock()
 
-	var aak *AccessKeyCredential
+	var aak *credentials.AccessKeyCredential
 	var err error
 
 	if !alibaba.accessKeyisLoaded() {
@@ -524,27 +413,29 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 	// Get all the nodes from Alibaba cluster.
 	nodeList := alibaba.Clientset.GetAllNodes()
 
-	var client *openapi.Client
+	var client *sdk.Client
+	var signer *signers.AccessKeySigner
 	var ok bool
 	var lookupKey string
-	alibaba.clients = make(map[string]*openapi.Client)
+	alibaba.clients = make(map[string]*sdk.Client)
 	alibaba.Pricing = make(map[string]*AlibabaPricing)
 	for _, node := range nodeList {
 		pricingObj := &AlibabaPricing{}
 		slimK8sNode := generateSlimK8sNodeFromV1Node(node)
 
 		if client, ok = alibaba.clients[slimK8sNode.RegionID]; !ok {
-			client, err = newECSClient(slimK8sNode.RegionID, aak)
+			client, err = sdk.NewClientWithAccessKey(slimK8sNode.RegionID, aak.AccessKeyId, aak.AccessKeySecret)
 			if err != nil {
 				return fmt.Errorf("unable to initiate alibaba cloud sdk client for region %s : %w", slimK8sNode.RegionID, err)
 			}
 			alibaba.clients[slimK8sNode.RegionID] = client
 		}
+		signer = signers.NewAccessKeySigner(aak)
 
 		// Adjust the system Disk information of a Node by retrieving the details of associated disk. If unable to retrieve set it to empty
 		// system disk to pass through and use defaults with Alibaba pricing API.
 		instanceID := getInstanceIDFromProviderID(slimK8sNode.ProviderID)
-		slimK8sNode.SystemDisk = getSystemDiskInfoOfANode(instanceID, slimK8sNode.RegionID, client)
+		slimK8sNode.SystemDisk = getSystemDiskInfoOfANode(instanceID, slimK8sNode.RegionID, client, signer)
 
 		lookupKey, err = determineKeyForPricing(slimK8sNode)
 		if err != nil {
@@ -556,7 +447,7 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 			continue
 		}
 
-		pricingObj, err = processDescribePriceAndCreateAlibabaPricing(client, slimK8sNode, c)
+		pricingObj, err = processDescribePriceAndCreateAlibabaPricing(client, slimK8sNode, signer, c)
 
 		if err != nil {
 			return fmt.Errorf("failed to create pricing information for node with type %s with error: %w", slimK8sNode.InstanceType, err)
@@ -595,13 +486,14 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 			continue
 		}
 		if client, ok = alibaba.clients[slimK8sDisk.RegionID]; !ok {
-			client, err = newECSClient(slimK8sDisk.RegionID, aak)
+			client, err = sdk.NewClientWithAccessKey(slimK8sDisk.RegionID, aak.AccessKeyId, aak.AccessKeySecret)
 			if err != nil {
 				return fmt.Errorf("unable to initiate alibaba cloud sdk client for region %s : %w", slimK8sDisk.RegionID, err)
 			}
 			alibaba.clients[slimK8sDisk.RegionID] = client
 		}
-		pricingObj, err = processDescribePriceAndCreateAlibabaPricing(client, slimK8sDisk, c)
+		signer = signers.NewAccessKeySigner(aak)
+		pricingObj, err = processDescribePriceAndCreateAlibabaPricing(client, slimK8sDisk, signer, c)
 		if err != nil {
 			return fmt.Errorf("failed to create pricing information for pv with category %s with error: %w", slimK8sDisk.DiskCategory, err)
 		}
@@ -758,16 +650,6 @@ func (alibaba *Alibaba) GetConfig() (*models.CustomPricing, error) {
 	return c, nil
 }
 
-// parseAlibabaAccessKey unmarshals the service key file content. The json error echoes a snippet of its (secret)
-// input, so it is deliberately not wrapped into the returned error.
-func parseAlibabaAccessKey(content []byte) (*AlibabaAccessKey, error) {
-	var ak *AlibabaAccessKey
-	if err := json.Unmarshal(content, &ak); err != nil || ak == nil {
-		return nil, fmt.Errorf("failed to unmarshall access key id and access key secret: invalid content")
-	}
-	return ak, nil
-}
-
 // Load once and cache the result (even on failure). This is an install time secret, so
 // we don't expect the secret to change. If it does, however, we can force reload using
 // the input parameter.
@@ -788,7 +670,7 @@ func (alibaba *Alibaba) loadAlibabaAuthSecretAndSetEnv(force bool) error {
 
 	ak, err := parseAlibabaAccessKey(result)
 	if err != nil {
-		return fmt.Errorf("failed to parse service account file: %s with err: %w", models.AuthSecretPath, err)
+		return err
 	}
 
 	err = coreenv.Set(env.AlibabaAccessKeyIDEnvVar, ak.AccessKeyID)
@@ -800,11 +682,24 @@ func (alibaba *Alibaba) loadAlibabaAuthSecretAndSetEnv(force bool) error {
 		return fmt.Errorf("failed to set environment variable: %s with err: %w", env.AlibabaAccessKeySecretEnvVar, err)
 	}
 
-	alibaba.accessKey = &AccessKeyCredential{
+	alibaba.accessKey = &credentials.AccessKeyCredential{
 		AccessKeyId:     ak.AccessKeyID,
 		AccessKeySecret: ak.SecretAccessKey,
 	}
 	return nil
+}
+
+// parseAlibabaAccessKey decodes the service key file. The decoder's error carries an excerpt of the
+// input, which here is the access key secret, so it is removed before the error is returned.
+func parseAlibabaAccessKey(data []byte) (*AlibabaAccessKey, error) {
+	var ak *AlibabaAccessKey
+	if err := json.Unmarshal(data, &ak); err != nil {
+		return nil, fmt.Errorf("failed to unmarshall access key id and access key secret with err: %w", cloud.RedactJSONError(err))
+	}
+	if ak == nil {
+		return nil, fmt.Errorf("failed to unmarshall access key id and access key secret: the key file is empty")
+	}
+	return ak, nil
 }
 
 // Regions returns a current supported list of Alibaba regions
@@ -1002,10 +897,11 @@ func (alibabaNodeKey *AlibabaNodeKey) GPUCount() int {
 func (alibaba *Alibaba) GetKey(mapValue map[string]string, node *clustercache.Node) models.Key {
 	slimK8sNode := generateSlimK8sNodeFromV1Node(node)
 
-	var aak *AccessKeyCredential
+	var aak *credentials.AccessKeyCredential
 	var err error
 	var ok bool
-	var client *openapi.Client
+	var client *sdk.Client
+	var signer *signers.AccessKeySigner
 
 	optimizedKeyword := ""
 	if slimK8sNode.IsIoOptimized {
@@ -1026,22 +922,24 @@ func (alibaba *Alibaba) GetKey(mapValue map[string]string, node *clustercache.No
 		aak = alibaba.accessKey
 	}
 
+	signer = signers.NewAccessKeySigner(aak)
+
 	if aak == nil {
 		log.Warnf("unable to retrieve the Alibaba API keys for node with providerID %s hence skipping SystemDisk Retrieval", slimK8sNode.ProviderID)
 		return NewAlibabaNodeKey(slimK8sNode, optimizedKeyword, diskCategory, diskSizeInGiB, diskPerformanceLevel)
 	}
 
 	if client, ok = alibaba.clients[slimK8sNode.RegionID]; !ok {
-		client, err = newECSClient(slimK8sNode.RegionID, aak)
+		client, err = sdk.NewClientWithAccessKey(slimK8sNode.RegionID, aak.AccessKeyId, aak.AccessKeySecret)
 		if err != nil {
-			log.Warnf("unable to set the client  for node with providerID %s to retrieve the key skipping SystemDisk Retrieval with err: %v", slimK8sNode.ProviderID, redactSecrets(err, aak.AccessKeyId, aak.AccessKeySecret))
+			log.Warnf("unable to set the client  for node with providerID %s to retrieve the key skipping SystemDisk Retrieval with err: %v", slimK8sNode.ProviderID, err)
 			return NewAlibabaNodeKey(slimK8sNode, optimizedKeyword, diskCategory, diskSizeInGiB, diskPerformanceLevel)
 		}
 		alibaba.clients[slimK8sNode.RegionID] = client
 	}
 
 	instanceID := getInstanceIDFromProviderID(slimK8sNode.ProviderID)
-	slimK8sNode.SystemDisk = getSystemDiskInfoOfANode(instanceID, slimK8sNode.RegionID, client)
+	slimK8sNode.SystemDisk = getSystemDiskInfoOfANode(instanceID, slimK8sNode.RegionID, client, signer)
 
 	if slimK8sNode.SystemDisk != nil {
 		diskCategory = slimK8sNode.SystemDisk.DiskCategory
@@ -1102,46 +1000,53 @@ func (alibabaPVKey *AlibabaPVKey) GetStorageClass() string {
 // When supporting different new type of instances like Compute Optimized, Memory Optimized etc make sure you add the instance type
 // in unit test and check if it works or not to create the ack request and processDescribePriceAndCreateAlibabaPricing function
 // else more parameters need to be pulled from kubernetes node response or gather information from elsewhere and function modified.
-func createDescribePriceACSRequest(i interface{}) (*ecsRequest, error) {
-	request := &ecsRequest{Action: ALIBABA_DESCRIBE_PRICE_API_ACTION, Query: map[string]*string{}}
-	setQuery := func(key, value string) { request.Query[key] = tea.String(value) }
+func createDescribePriceACSRequest(i interface{}) (*requests.CommonRequest, error) {
+	request := requests.NewCommonRequest()
+	request.Method = requests.GET
+	request.Product = ALIBABA_ECS_PRODUCT_CODE
+	request.Domain = ALIBABA_ECS_DOMAIN
+	request.Version = ALIBABA_ECS_VERSION
+	request.Scheme = requests.HTTPS
+	request.ApiName = ALIBABA_DESCRIBE_PRICE_API_ACTION
 	switch i.(type) {
 	case *SlimK8sNode:
 		node := i.(*SlimK8sNode)
-		setQuery("RegionId", node.RegionID)
-		setQuery("ResourceType", ALIBABA_INSTANCE_RESOURCE_TYPE)
-		setQuery("InstanceType", node.InstanceType)
-		setQuery("PriceUnit", node.PriceUnit)
+		request.QueryParams["RegionId"] = node.RegionID
+		request.QueryParams["ResourceType"] = ALIBABA_INSTANCE_RESOURCE_TYPE
+		request.QueryParams["InstanceType"] = node.InstanceType
+		request.QueryParams["PriceUnit"] = node.PriceUnit
 		if node.SystemDisk != nil {
 			// Only if the required information is present it should be overridden else default it via the API
 			if node.SystemDisk.DiskCategory != "" {
-				setQuery("SystemDisk.Category", node.SystemDisk.DiskCategory)
+				request.QueryParams["SystemDisk.Category"] = node.SystemDisk.DiskCategory
 			}
 			if node.SystemDisk.SizeInGiB != "" {
-				setQuery("SystemDisk.Size", node.SystemDisk.SizeInGiB)
+				request.QueryParams["SystemDisk.Size"] = node.SystemDisk.SizeInGiB
 			}
 			if node.SystemDisk.PerformanceLevel != "" {
-				setQuery("SystemDisk.PerformanceLevel", node.SystemDisk.PerformanceLevel)
+				request.QueryParams["SystemDisk.PerformanceLevel"] = node.SystemDisk.PerformanceLevel
 			}
 		} else {
 			// When the system disk information is not available, and the instance family is g6e or r6e,
 			// or the instance generation is 6 or above, the default disk category in DescribePrice should be cloud_essd.
 			if slices.Contains(alibabaDefaultToCloudEssd, node.InstanceTypeFamily) || getInstanceFamilyGenerationFromType(node.InstanceType) > 6 {
-				setQuery("SystemDisk.Category", ALIBABA_DISK_CLOUD_ESSD_CATEGORY)
+				request.QueryParams["SystemDisk.Category"] = ALIBABA_DISK_CLOUD_ESSD_CATEGORY
 			}
 		}
+		request.TransToAcsRequest()
 		return request, nil
 	case *SlimK8sDisk:
 		disk := i.(*SlimK8sDisk)
-		setQuery("RegionId", disk.RegionID)
-		setQuery("PriceUnit", disk.PriceUnit)
-		setQuery("ResourceType", ALIBABA_DISK_RESOURCE_TYPE)
-		setQuery(fmt.Sprintf("%s.%d.Size", ALIBABA_DATA_DISK_PREFIX, 1), disk.SizeInGiB)
-		setQuery(fmt.Sprintf("%s.%d.Category", ALIBABA_DATA_DISK_PREFIX, 1), disk.DiskCategory)
+		request.QueryParams["RegionId"] = disk.RegionID
+		request.QueryParams["PriceUnit"] = disk.PriceUnit
+		request.QueryParams["ResourceType"] = ALIBABA_DISK_RESOURCE_TYPE
+		request.QueryParams[fmt.Sprintf("%s.%d.Size", ALIBABA_DATA_DISK_PREFIX, 1)] = disk.SizeInGiB
+		request.QueryParams[fmt.Sprintf("%s.%d.Category", ALIBABA_DATA_DISK_PREFIX, 1)] = disk.DiskCategory
 		// Performance level defaults to PL1 if not present in volume attribute.
 		if disk.PerformanceLevel != "" {
-			setQuery(fmt.Sprintf("%s.%d.PerformanceLevel", ALIBABA_DATA_DISK_PREFIX, 1), disk.PerformanceLevel)
+			request.QueryParams[fmt.Sprintf("%s.%d.PerformanceLevel", ALIBABA_DATA_DISK_PREFIX, 1)] = disk.PerformanceLevel
 		}
+		request.TransToAcsRequest()
 		return request, nil
 	default:
 		return nil, fmt.Errorf("unsupported ECS type (%T) for DescribePrice at this time", i)
@@ -1149,15 +1054,18 @@ func createDescribePriceACSRequest(i interface{}) (*ecsRequest, error) {
 }
 
 // createDescribeDisksCSRequest creates the HTTP GET Request to map the system disk to the InstanceID
-func createDescribeDisksACSRequest(instanceID, regionID, diskType string) (*ecsRequest, error) {
-	request := &ecsRequest{
-		Action: ALIBABA_DESCRIBE_DISK_API_ACTION,
-		Query: map[string]*string{
-			"RegionId":   tea.String(regionID),
-			"InstanceId": tea.String(instanceID),
-			"DiskType":   tea.String(diskType),
-		},
-	}
+func createDescribeDisksACSRequest(instanceID, regionID, diskType string) (*requests.CommonRequest, error) {
+	request := requests.NewCommonRequest()
+	request.Method = requests.GET
+	request.Product = ALIBABA_ECS_PRODUCT_CODE
+	request.Domain = ALIBABA_ECS_DOMAIN
+	request.Version = ALIBABA_ECS_VERSION
+	request.Scheme = requests.HTTPS
+	request.ApiName = ALIBABA_DESCRIBE_DISK_API_ACTION
+	request.QueryParams["RegionId"] = regionID
+	request.QueryParams["InstanceId"] = instanceID
+	request.QueryParams["DiskType"] = diskType
+	request.TransToAcsRequest()
 	return request, nil
 }
 
@@ -1211,7 +1119,7 @@ type DescribePriceResponse struct {
 }
 
 // processDescribePriceAndCreateAlibabaPricing processes the DescribePrice API and generates the pricing information for alibaba node resource and alibaba pv resource that's backed by cloud disk.
-func processDescribePriceAndCreateAlibabaPricing(client *openapi.Client, i interface{}, custom *models.CustomPricing) (pricing *AlibabaPricing, err error) {
+func processDescribePriceAndCreateAlibabaPricing(client *sdk.Client, i interface{}, signer *signers.AccessKeySigner, custom *models.CustomPricing) (pricing *AlibabaPricing, err error) {
 	pricing = &AlibabaPricing{}
 	var response DescribePriceResponse
 
@@ -1229,14 +1137,14 @@ func processDescribePriceAndCreateAlibabaPricing(client *openapi.Client, i inter
 		if err != nil {
 			return nil, err
 		}
-		statusCode, respBody, err := processECSRequest(client, req)
+		resp, err := client.ProcessCommonRequestWithSigner(req, signer)
 		pricing.NodeAttributes = NewAlibabaNodeAttributes(node)
-		if err != nil || statusCode != 200 {
+		if err != nil || resp.GetHttpStatus() != 200 {
 			// Try again but default the disk to something else
 			return nil, fmt.Errorf("unable to fetch information for node with InstanceType: %v", node.InstanceType)
 		} else {
 			// This is where population of Pricing happens
-			err = json.Unmarshal(respBody, &response)
+			err = json.Unmarshal(resp.GetHttpContentBytes(), &response)
 			if err != nil {
 				return nil, fmt.Errorf("unable to unmarshall json response to custom struct with err: %w", err)
 			}
@@ -1256,12 +1164,12 @@ func processDescribePriceAndCreateAlibabaPricing(client *openapi.Client, i inter
 		if err != nil {
 			return nil, err
 		}
-		statusCode, respBody, err := processECSRequest(client, req)
-		if err != nil || statusCode != 200 {
+		resp, err := client.ProcessCommonRequestWithSigner(req, signer)
+		if err != nil || resp.GetHttpStatus() != 200 {
 			return nil, fmt.Errorf("unable to fetch information for disk with DiskType: %v with err: %w", disk.DiskCategory, err)
 		} else {
 			// This is where population of Pricing happens
-			err = json.Unmarshal(respBody, &response)
+			err = json.Unmarshal(resp.GetHttpContentBytes(), &response)
 			if err != nil {
 				return nil, fmt.Errorf("unable to unmarshall json response to custom struct with err: %w", err)
 			}
@@ -1346,7 +1254,7 @@ type DescribeDiskResponse struct {
 // getSystemDiskInfoOfANode gets the relevant System disk information associated with the Node given by the instanceID
 // in form of a SlimK8sDisk with only relevant information that can adjust the node pricing. If any error occurs return
 // an empty disk to not impact any default set at the price retrieval of the node.
-func getSystemDiskInfoOfANode(instanceID, regionID string, client *openapi.Client) (systemDisk *SlimK8sDisk) {
+func getSystemDiskInfoOfANode(instanceID, regionID string, client *sdk.Client, signer *signers.AccessKeySigner) (systemDisk *SlimK8sDisk) {
 	systemDisk = &SlimK8sDisk{}
 	var response DescribeDiskResponse
 	// if instanceID is empty string return an empty k8s
@@ -1365,13 +1273,13 @@ func getSystemDiskInfoOfANode(instanceID, regionID string, client *openapi.Clien
 		return
 	}
 
-	statusCode, respBody, err := processECSRequest(client, req)
-	if err != nil || statusCode != 200 {
-		log.Warnf("Unable to process Describe Disk request with err: %v and errcode: %d for the node with InstanceID: %s, hence defaulting it to an empty system disk to pass through to defaults", err, statusCode, instanceID)
+	resp, err := client.ProcessCommonRequestWithSigner(req, signer)
+	if err != nil || resp.GetHttpStatus() != 200 {
+		log.Warnf("Unable to process Describe Disk request with err: %v and errcode: %d for the node with InstanceID: %s, hence defaulting it to an empty system disk to pass through to defaults", err, resp.GetHttpStatus(), instanceID)
 		return
 	} else {
 		// This is where population of Pricing happens
-		err = json.Unmarshal(respBody, &response)
+		err = json.Unmarshal(resp.GetHttpContentBytes(), &response)
 		if err != nil {
 			log.Warnf("Unable to unmarshall Describe Disk response with err: %v for the node with InstanceID: %s, hence defaulting it to an empty system disk to pass through to defaults", err, instanceID)
 			return

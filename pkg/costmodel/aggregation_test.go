@@ -581,76 +581,89 @@ func TestAllocationHandlers_QueryLimits_Return400(t *testing.T) {
 	}
 }
 
-// Accumulating by calendar unit rounds the requested window out, so a tiny window can still
-// compute a whole month of daily sets. The limits must apply to that expanded window.
-func TestAllocationHandlers_AccumulateExpansionHonorsQueryLimits_Return400(t *testing.T) {
-	t.Setenv(sysenv.MaxQueryStepsEnvVar, "1")
-
-	a := &Accesses{}
-	handlers := map[string]func(http.ResponseWriter, *http.Request, httprouter.Params){
-		"/allocation":         a.ComputeAllocationHandler,
-		"/allocation/summary": a.ComputeAllocationHandlerSummary,
-	}
-
-	for path, handler := range handlers {
-		for _, accumulate := range []string{"month", "quarter"} {
-			t.Run(path+"?accumulate="+accumulate, func(t *testing.T) {
-				r, _ := http.NewRequest(http.MethodGet, path+"?window=1h&accumulate="+accumulate, nil)
-				w := httptest.NewRecorder()
-				handler(w, r, httprouter.Params{})
-
-				if w.Code != http.StatusBadRequest {
-					t.Fatalf("expected status %d, got %d (body %q)", http.StatusBadRequest, w.Code, w.Body.String())
-				}
-				if !strings.Contains(w.Body.String(), "expands the window") {
-					t.Fatalf("expected expansion error in body, got: %q", w.Body.String())
-				}
-			})
-		}
-	}
-}
-
+// Accumulating by calendar unit rounds the requested window out to calendar boundaries. The limits apply
+// to what was requested, so ordinary requests are not refused for the rounding.
 func TestValidateAllocationQueryWindow(t *testing.T) {
-	t.Setenv(sysenv.MaxQueryWindowEnvVar, "40d")
-	t.Setenv(sysenv.MaxQueryStepsEnvVar, "35")
+	t.Setenv(sysenv.MaxQueryWindowEnvVar, "")
+	t.Setenv(sysenv.MaxQueryStepsEnvVar, "")
 
-	start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
-	window := opencost.NewClosedWindow(start, start.Add(time.Hour))
+	t.Run("a year of monthly accumulation ending mid-month is accepted", func(t *testing.T) {
+		end := time.Date(2024, 6, 20, 0, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(end.Add(-365*24*time.Hour), end)
 
-	// One day steps over a month: 31 steps, within the limit of 35.
-	qw, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionMonth)
-	if err != nil {
-		t.Fatalf("month expansion within limits was rejected: %v", err)
-	}
-	if got := qw.Duration(); got != 31*24*time.Hour {
-		t.Errorf("expanded window = %s, want 31 days", got)
-	}
+		qw, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionMonth)
+		if err != nil {
+			t.Fatalf("one-year monthly query was rejected: %v", err)
+		}
+		// 2023-06-21 .. 2024-06-20 rounds out to whole months: 2023-06-01 .. 2024-07-01.
+		if want := time.Date(2023, 6, 1, 0, 0, 0, 0, time.UTC); !qw.Start().Equal(want) {
+			t.Errorf("expanded start = %s, want %s", qw.Start(), want)
+		}
+		if want := time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC); !qw.End().Equal(want) {
+			t.Errorf("expanded end = %s, want %s", qw.End(), want)
+		}
+		if qw.Duration() <= sysenv.GetMaxQueryWindow() {
+			t.Errorf("test setup: the expanded window (%s) should exceed the maximum (%s)", qw.Duration(), sysenv.GetMaxQueryWindow())
+		}
+	})
 
-	// No accumulation leaves the window alone.
-	qw, err = validateAllocationQueryWindow(window, time.Hour, opencost.AccumulateOptionNone)
-	if err != nil || !qw.Equal(window) {
-		t.Errorf("expected the window back unchanged, got %s, %v", qw, err)
-	}
+	t.Run("a year of quarterly accumulation is accepted", func(t *testing.T) {
+		end := time.Date(2024, 6, 20, 0, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(end.Add(-365*24*time.Hour), end)
+		if _, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionQuarter); err != nil {
+			t.Fatalf("one-year quarterly query was rejected: %v", err)
+		}
+	})
 
-	// Quarter expansion needs ~90 daily steps.
-	if _, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionQuarter); err == nil {
-		t.Error("quarter expansion beyond the step limit was accepted")
-	}
-	// Open windows are rejected up front.
-	if _, err := validateAllocationQueryWindow(opencost.NewWindow(&start, nil), time.Hour, opencost.AccumulateOptionNone); err == nil {
-		t.Error("open window was accepted")
-	}
+	t.Run("no accumulation leaves the window alone", func(t *testing.T) {
+		start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(start, start.Add(time.Hour))
+		qw, err := validateAllocationQueryWindow(window, time.Hour, opencost.AccumulateOptionNone)
+		if err != nil || !qw.Equal(window) {
+			t.Errorf("expected the window back unchanged, got %s, %v", qw, err)
+		}
+	})
+
+	t.Run("the requested window is still limited", func(t *testing.T) {
+		start := time.Date(2022, 1, 1, 0, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(start, start.Add(400*24*time.Hour))
+		if _, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionMonth); err == nil {
+			t.Error("a 400 day window was accepted")
+		}
+	})
+
+	t.Run("the requested step count is still limited", func(t *testing.T) {
+		t.Setenv(sysenv.MaxQueryStepsEnvVar, "10")
+		start := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(start, start.Add(30*24*time.Hour))
+		if _, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionMonth); err == nil {
+			t.Error("30 daily steps were accepted with a limit of 10")
+		}
+	})
+
+	t.Run("an oversized step is limited", func(t *testing.T) {
+		start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(start, start.Add(time.Hour))
+		if _, err := validateAllocationQueryWindow(window, 24000*time.Hour, opencost.AccumulateOptionNone); err == nil {
+			t.Error("a 24000h step on a 1h window was accepted")
+		}
+	})
+
+	t.Run("an open window is rejected", func(t *testing.T) {
+		start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
+		if _, err := validateAllocationQueryWindow(opencost.NewWindow(&start, nil), time.Hour, opencost.AccumulateOptionNone); err == nil {
+			t.Error("open window was accepted")
+		}
+	})
 }
 
-// QueryAllocation is also reached from MCP and autocomplete, so it must enforce the limits
-// itself, before touching any data (here the CostModel is empty).
-func TestQueryAllocation_RejectsExpandedWindowOverLimits(t *testing.T) {
-	t.Setenv(sysenv.MaxQueryStepsEnvVar, "1")
-
+// QueryAllocation is also reached from MCP and autocomplete, so it enforces the limits itself, before
+// touching any data (here the CostModel is empty).
+func TestQueryAllocation_RejectsOversizedStep(t *testing.T) {
 	start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
 	window := opencost.NewClosedWindow(start, start.Add(time.Hour))
 
-	_, err := (&CostModel{}).QueryAllocation(window, 24*time.Hour, nil, false, false, false, false, false, opencost.AccumulateOptionMonth, false, "")
+	_, err := (&CostModel{}).QueryAllocation(window, 24000*time.Hour, nil, false, false, false, false, false, opencost.AccumulateOptionNone, false, "")
 	if !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("expected ErrBadRequest, got %v", err)
 	}
