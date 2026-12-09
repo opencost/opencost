@@ -1,6 +1,7 @@
 package scrape
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -74,6 +75,22 @@ func TestTargetProviders_ScrapePodIP(t *testing.T) {
 				return NewNetworkTargetProvider(port, cc)
 			},
 		},
+	}
+
+	// Always runs, even without IPv6: a bracketed ::1 URL parses, so Load fails
+	// while dialing, never at URL parse as the unbracketed URL did.
+	for _, prov := range providers {
+		t.Run(prov.name+"/ipv6-url", func(t *testing.T) {
+			cc := &clustercache.MockClusterCache{
+				Pods: []*clustercache.Pod{runningPod("::1", prov.labels)},
+			}
+
+			_, err := prov.new(cc, 1).GetTargets()[0].Load()
+			var opErr *net.OpError
+			if !errors.As(err, &opErr) {
+				t.Fatalf("Load() on ::1 must fail while dialing, got: %v", err)
+			}
+		})
 	}
 
 	for _, fam := range families {
