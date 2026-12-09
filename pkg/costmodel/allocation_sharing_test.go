@@ -482,6 +482,21 @@ func TestParseAllocationSharingFromQuery(t *testing.T) {
 		}
 	})
 
+	t.Run("shared cost breakdown values", func(t *testing.T) {
+		for value, want := range map[string]bool{"true": true, "1": true, "false": false, "0": false, "": false} {
+			q := url.Values{}
+			q.Set("includeSharedCostBreakdown", value)
+			opts, err := ParseAllocationSharingFromQuery(httputil.NewQueryParams(q), defaults)
+			if err != nil {
+				t.Errorf("%q: unexpected error: %v", value, err)
+				continue
+			}
+			if opts.IncludeBreakdown != want {
+				t.Errorf("%q: IncludeBreakdown = %v, want %v", value, opts.IncludeBreakdown, want)
+			}
+		}
+	})
+
 	t.Run("defaults are not mutated", func(t *testing.T) {
 		q := url.Values{}
 		q.Set("shareNamespaces", "monitoring")
@@ -494,11 +509,12 @@ func TestParseAllocationSharingFromQuery(t *testing.T) {
 	})
 
 	for name, q := range map[string]url.Values{
-		"bad split":  {"shareSplit": {"random"}},
-		"bad cost":   {"shareCost": {"-5"}},
-		"NaN cost":   {"shareCost": {"NaN"}},
-		"Inf cost":   {"shareCost": {"Inf"}},
-		"bad labels": {"shareLabels": {"platform"}},
+		"bad split":     {"shareSplit": {"random"}},
+		"bad cost":      {"shareCost": {"-5"}},
+		"NaN cost":      {"shareCost": {"NaN"}},
+		"Inf cost":      {"shareCost": {"Inf"}},
+		"bad breakdown": {"includeSharedCostBreakdown": {"tru"}},
+		"bad labels":    {"shareLabels": {"platform"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseAllocationSharingFromQuery(httputil.NewQueryParams(q), defaults)

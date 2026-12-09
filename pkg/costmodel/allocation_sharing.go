@@ -264,7 +264,18 @@ func ParseAllocationSharingFromQuery(qp mapper.PrimitiveMapReader, defaults *All
 		opts.Split = split
 	}
 	if qp.Has(includeSharedCostBreakdownParam) {
-		opts.IncludeBreakdown = qp.GetBool(includeSharedCostBreakdownParam, false)
+		// Parse explicitly: GetBool would silently turn a typo such as "tru"
+		// into false. An empty value turns the breakdown off, like the other
+		// sharing parameters.
+		value := strings.TrimSpace(qp.Get(includeSharedCostBreakdownParam, ""))
+		breakdown := false
+		if value != "" {
+			var err error
+			if breakdown, err = strconv.ParseBool(value); err != nil {
+				return nil, fmt.Errorf("%w - invalid '%s' parameter: %w", ErrBadRequest, includeSharedCostBreakdownParam, err)
+			}
+		}
+		opts.IncludeBreakdown = breakdown
 	}
 
 	return opts, nil
