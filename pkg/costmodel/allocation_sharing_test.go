@@ -63,6 +63,11 @@ func sharingTestRange(t *testing.T) *opencost.AllocationSetRange {
 
 func aggregateForTest(t *testing.T, sharing *AllocationSharingOptions, filter string) map[string]*opencost.Allocation {
 	t.Helper()
+	return aggregateByForTest(t, []string{"namespace"}, sharing, filter)
+}
+
+func aggregateByForTest(t *testing.T, aggregate []string, sharing *AllocationSharingOptions, filter string) map[string]*opencost.Allocation {
+	t.Helper()
 
 	var filterNode ast.FilterNode
 	var filterMatcher opencost.AllocationMatcher
@@ -79,7 +84,7 @@ func aggregateForTest(t *testing.T, sharing *AllocationSharingOptions, filter st
 	}
 
 	opts := &opencost.AllocationAggregationOptions{ShareIdle: opencost.ShareNone}
-	asr, err := filterAndAggregateAllocations(sharingTestRange(t), []string{"namespace"}, opts, filterNode, filterMatcher, sharing)
+	asr, err := filterAndAggregateAllocations(sharingTestRange(t), aggregate, opts, filterNode, filterMatcher, sharing)
 	if err != nil {
 		t.Fatalf("filterAndAggregateAllocations: %v", err)
 	}
@@ -214,6 +219,50 @@ func TestFilterAndAggregate_FilterKeepsSharedCost(t *testing.T) {
 	assertCost(t, allocs, "team-b", 6+1.5, 1.5)
 }
 
+func TestFilterAndAggregate_FilterKeepsSharedCost_Even(t *testing.T) {
+	sharing := &AllocationSharingOptions{
+		Namespaces: []string{"monitoring"},
+		Split:      opencost.ShareEven,
+	}
+
+	// Unfiltered, monitoring (6.0) is split evenly over team-a, team-b and
+	// tools: 2.0 each. Filtering to team-b must keep that 2.0; it must not
+	// grow because the filtered groups were counted as one.
+	allocs := aggregateForTest(t, sharing, `namespace:"team-b"`)
+
+	if len(allocs) != 1 {
+		t.Fatalf("expected only team-b, got %v", allocationNames(allocs))
+	}
+	assertCost(t, allocs, "team-b", 6+2, 2)
+}
+
+func TestFilterAndAggregate_SharingWithoutAggregation(t *testing.T) {
+	sharing := &AllocationSharingOptions{
+		Namespaces: []string{"monitoring"},
+		Split:      opencost.ShareWeighted,
+	}
+
+	// No aggregation (as the MCP server passes when "aggregate" is empty)
+	// must not merge the recipients into one allocation: it falls back to the
+	// default container-level aggregation.
+	allocs := aggregateByForTest(t, nil, sharing, "")
+
+	want := []string{
+		"cluster1/node1/team-a/a1/main",
+		"cluster1/node1/team-a/a2/main",
+		"cluster1/node1/team-b/b1/main",
+		"cluster1/node1/tools/argocd/main",
+	}
+	if got := allocationNames(allocs); !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	// monitoring (6.0) split equally over four equal containers.
+	for _, name := range want {
+		assertCost(t, allocs, name, 6+1.5, 1.5)
+	}
+}
+
 func TestFilterAndAggregate_FilterWithoutSharing(t *testing.T) {
 	allocs := aggregateForTest(t, nil, `namespace:"team-b"`)
 
@@ -324,7 +373,7 @@ func TestParseSharedOverhead(t *testing.T) {
 	if got, err := parseSharedOverhead(""); err != nil || got != 0 {
 		t.Errorf("empty: got %v, %v; want 0, nil", got, err)
 	}
-	for _, bad := range []string{"abc", "-1"} {
+	for _, bad := range []string{"abc", "-1", "NaN", "nan", "Inf", "+Inf", "-Inf", "infinity"} {
 		if _, err := parseSharedOverhead(bad); err == nil {
 			t.Errorf("expected an error for %q", bad)
 		}
@@ -447,6 +496,8 @@ func TestParseAllocationSharingFromQuery(t *testing.T) {
 	for name, q := range map[string]url.Values{
 		"bad split":  {"shareSplit": {"random"}},
 		"bad cost":   {"shareCost": {"-5"}},
+		"NaN cost":   {"shareCost": {"NaN"}},
+		"Inf cost":   {"shareCost": {"Inf"}},
 		"bad labels": {"shareLabels": {"platform"}},
 	} {
 		t.Run(name, func(t *testing.T) {

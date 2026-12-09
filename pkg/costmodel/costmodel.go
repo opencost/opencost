@@ -2209,6 +2209,17 @@ func filterAndAggregateAllocations(asr *opencost.AllocationSetRange, aggregate [
 	if sharing.IsEnabled() {
 		sharing.applyTo(opts)
 		opts.Filter = filterNode
+
+		// A nil aggregation means "do not aggregate", which AggregateBy only
+		// honours when it has nothing else to do. With sharing it would merge
+		// every recipient into a single unnamed allocation, so fall back to
+		// the API's default container-level aggregation instead.
+		if aggregate == nil {
+			var err error
+			if aggregate, err = ParseAggregationProperties(nil); err != nil {
+				return nil, fmt.Errorf("failed to parse default allocation aggregation: %w", err)
+			}
+		}
 	} else if filterMatcher != nil {
 		filteredASR := opencost.NewAllocationSetRange()
 		for _, as := range asr.Allocations {

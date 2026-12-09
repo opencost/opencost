@@ -2,6 +2,7 @@ package costmodel
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -187,6 +188,11 @@ func parseSharedOverhead(value string) (float64, error) {
 	cost, err := strconv.ParseFloat(value, 64)
 	if err != nil {
 		return 0, fmt.Errorf("invalid shared cost %q: %w", value, err)
+	}
+	// ParseFloat accepts "NaN" and "Inf", which would silently disable the
+	// overhead or turn every cost into a non-finite value.
+	if math.IsNaN(cost) || math.IsInf(cost, 0) {
+		return 0, fmt.Errorf("invalid shared cost %q: must be a finite number", value)
 	}
 	if cost < 0 {
 		return 0, fmt.Errorf("invalid shared cost %q: must not be negative", value)
