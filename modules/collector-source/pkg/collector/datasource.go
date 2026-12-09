@@ -101,6 +101,7 @@ func NewCollectorDataSource(
 		config.ClusterUID,
 		config.ScrapeInterval,
 		config.NetworkPort,
+		scrape.DCGMConfig{Port: config.DCGMPort, LabelSelector: config.DCGMLabelSelector},
 		updater,
 		clusterInfoProvider,
 		clusterCache,

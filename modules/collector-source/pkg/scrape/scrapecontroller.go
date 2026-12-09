@@ -78,6 +78,7 @@ func NewScrapeController(
 	clusterUID string,
 	scrapeInterval string,
 	networkPort int,
+	dcgmConfig DCGMConfig,
 	updater metric.Updater,
 	clusterInfoProvider clusters.ClusterInfoProvider,
 	clusterCache clustercache.ClusterCache,
@@ -103,7 +104,7 @@ func NewScrapeController(
 	networkScraper := withFilter(newNetworkScraper(networkPort, clusterCache), filter)
 	scrapers = append(scrapers, networkScraper)
 
-	dcgmScraper := withFilter(newDCGMScrapper(clusterCache), filter)
+	dcgmScraper := withFilter(newDCGMScrapper(clusterCache, dcgmConfig), filter)
 	scrapers = append(scrapers, dcgmScraper)
 
 	si, err := util.NewInterval(scrapeInterval)
