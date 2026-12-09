@@ -199,6 +199,9 @@ const OVHProvider = "OVH"
 // STACKITProvider describes the provider STACKIT
 const STACKITProvider = "STACKIT"
 
+// MagaluProvider describes Magalu Cloud
+const MagaluProvider = "Magalu"
+
 // IBMProvider describes the provider IBM Cloud
 const IBMProvider = "IBM"
 
@@ -228,6 +231,8 @@ func ParseProvider(str string) string {
 		return OVHProvider
 	case "stackit", "ske":
 		return STACKITProvider
+	case "magalu", "mgc", "magalucloud":
+		return MagaluProvider
 	default:
 		return NilProvider
 	}

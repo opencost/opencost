@@ -16,6 +16,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/azure"
 	"github.com/opencost/opencost/pkg/cloud/digitalocean"
 	"github.com/opencost/opencost/pkg/cloud/gcp"
+	"github.com/opencost/opencost/pkg/cloud/magalu"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloud/oracle"
 	"github.com/opencost/opencost/pkg/cloud/otc"
@@ -85,6 +86,9 @@ func NewProvider(cache clustercache.ClusterCache, apiKey string, config *config.
 
 	if len(nodes) == 0 {
 		log.Infof("Could not locate any nodes for cluster.")
+		if opencost.ParseProvider(env.GetCloudProvider()) == opencost.MagaluProvider {
+			return &magalu.Magalu{Clientset: cache, Config: NewProviderConfig(config, "magalu.json")}, nil
+		}
 		return &CustomProvider{
 			Clientset: cache,
 			Config:    NewProviderConfig(config, "default.json"),
@@ -96,6 +100,9 @@ func NewProvider(cache clustercache.ClusterCache, apiKey string, config *config.
 	// If provider is DEFAULT, check for explicitly set cloud provider from environment variable
 	envProvider := env.GetCloudProvider()
 	if cp.provider == "DEFAULT" && envProvider != "" {
+		if opencost.ParseProvider(envProvider) == opencost.MagaluProvider {
+			envProvider = opencost.MagaluProvider
+		}
 		log.Infof("Using cloud provider from environment variable: %s", envProvider)
 		cp.provider = envProvider
 		switch envProvider {
@@ -117,6 +124,8 @@ func NewProvider(cache clustercache.ClusterCache, apiKey string, config *config.
 			cp.configFileName = "ovh.json"
 		case opencost.STACKITProvider:
 			cp.configFileName = "stackit.json"
+		case opencost.MagaluProvider:
+			cp.configFileName = "magalu.json"
 		case opencost.CSVProvider:
 			cp.configFileName = "default.json"
 		}
@@ -226,6 +235,13 @@ func NewProvider(cache clustercache.ClusterCache, apiKey string, config *config.
 			ClusterRegion:    cp.region,
 			ClusterAccountID: cp.accountID,
 			Config:           NewProviderConfig(config, cp.configFileName),
+		}, nil
+	case opencost.MagaluProvider:
+		log.Info("Using Magalu Cloud Provider")
+		return &magalu.Magalu{
+			Clientset:     cache,
+			Config:        NewProviderConfig(config, cp.configFileName),
+			ClusterRegion: cp.region,
 		}, nil
 	case opencost.DigitalOceanProvider:
 		log.Info("Detected DigitalOcean, using DOKS")
