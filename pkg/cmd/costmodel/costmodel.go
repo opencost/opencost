@@ -280,6 +280,10 @@ func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 				IncludeAggregatedMetadata:             args.IncludeAggregatedMetadata,
 				ShareLB:                               args.ShareLB,
 				Filter:                                args.Filter,
+				ShareNamespaces:                       args.ShareNamespaces,
+				ShareLabels:                           args.ShareLabels,
+				ShareCost:                             args.ShareCost,
+				ShareSplit:                            args.ShareSplit,
 			},
 		}
 
@@ -458,6 +462,12 @@ type AllocationArgs struct {
 	IncludeAggregatedMetadata             bool   `json:"include_aggregated_metadata,omitempty"`
 	ShareLB                               bool   `json:"share_lb,omitempty"`
 	Filter                                string `json:"filter,omitempty"`
+
+	// Shared cost distribution; empty values keep the server defaults
+	ShareNamespaces string  `json:"share_namespaces,omitempty" jsonschema:"comma-separated namespaces whose costs are distributed over the results, e.g. kube-system,monitoring"`
+	ShareLabels     string  `json:"share_labels,omitempty" jsonschema:"comma-separated key:value labels whose costs are distributed over the results, e.g. team:platform"`
+	ShareCost       float64 `json:"share_cost,omitempty" jsonschema:"fixed monthly overhead cost distributed over the results"`
+	ShareSplit      string  `json:"share_split,omitempty" jsonschema:"how shared costs are distributed: weighted (proportional to cost, default) or even"`
 }
 
 type AssetArgs struct {
