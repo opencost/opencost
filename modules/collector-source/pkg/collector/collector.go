@@ -75,6 +75,17 @@ func NewOpenCostMetricStore() metric.MetricStore {
 	memStore.Register(NewDCGMUptimeMetricCollector())
 	memStore.Register(NewDCGMContainerUsageAvgMetricCollector())
 	memStore.Register(NewDCGMContainerUsageMaxMetricCollector())
+	// New DCGM Efficiency Metrics
+	memStore.Register(NewDCGMTensorCoreUtilizationMetricCollector())
+	memStore.Register(NewDCGMSMUtilizationMetricCollector())
+	memStore.Register(NewDCGMSMOccupancyMetricCollector())
+	memStore.Register(NewDCGMMemoryBandwidthUtilizationMetricCollector())
+	memStore.Register(NewDCGMGPUUtilizationMetricCollector())
+	memStore.Register(NewDCGMMemoryUtilizationMetricCollector())
+	memStore.Register(NewDCGMPowerUsageMetricCollector())
+	memStore.Register(NewDCGMFrameBufferUsedMetricCollector())
+	memStore.Register(NewDCGMFrameBufferFreeMetricCollector())
+	memStore.Register(NewDCGMGPUTemperatureMetricCollector())
 	memStore.Register(NewNodeCPUPricePerHourMetricCollector())
 	memStore.Register(NewNodeRAMPricePerGiBHourMetricCollector())
 	memStore.Register(NewNodeGPUPricePerHourMetricCollector())
@@ -1596,6 +1607,168 @@ func NewDCGMContainerUsageMaxMetricCollector() *metric.MetricCollector {
 			source.ContainerLabel,
 		},
 		aggregator.MaxOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+// New DCGM Efficiency Metric Collectors
+
+func NewDCGMTensorCoreUtilizationMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMTensorCoreUtilizationID,
+		metric.DCGMFIPROFTENSORUTILRATIO,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+func NewDCGMSMUtilizationMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMSMUtilizationID,
+		metric.DCGMFIPROFSMUTILRATIO,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+func NewDCGMSMOccupancyMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMSMOccupancyID,
+		metric.DCGMFIPROFSMOCCUPANCYRATIO,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+func NewDCGMMemoryBandwidthUtilizationMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMMemoryBandwidthUtilizationID,
+		metric.DCGMFIPROFDRAMILRATIO,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+func NewDCGMGPUUtilizationMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMGPUUtilizationID,
+		metric.DCGMFIDEVGPUUTILRATIO,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+func NewDCGMMemoryUtilizationMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMMemoryUtilizationID,
+		metric.DCGMFIDEVMEMORYUTILRATIO,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+func NewDCGMPowerUsageMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMPowerUsageID,
+		metric.DCGMFIDEVBOARDPOWERWATTS,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+func NewDCGMFrameBufferUsedMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMFrameBufferUsedID,
+		metric.DCGMFIDEVFBUSED,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+func NewDCGMFrameBufferFreeMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMFrameBufferFreeID,
+		metric.DCGMFIDEVFBFREE,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
+		func(labels map[string]string) bool {
+			return labels[source.ContainerLabel] != ""
+		},
+	)
+}
+
+func NewDCGMGPUTemperatureMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.DCGMGPUTemperatureID,
+		metric.DCGMFIDEVGPUTEMPCELSIUS,
+		[]string{
+			source.UUIDLabel,
+			source.PodUIDLabel,
+			source.ContainerLabel,
+		},
+		aggregator.AverageOverTime,
 		func(labels map[string]string) bool {
 			return labels[source.ContainerLabel] != ""
 		},
