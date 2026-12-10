@@ -182,6 +182,11 @@ func parseCatalog(data []byte) (map[string]*OVHFlavorPricing, map[string]float64
 	volumePricing := make(map[string]float64)
 
 	for _, addon := range catalog.Addons {
+		// Local Zone variants (e.g. b3-16.consumption.LZ.AF) map to the same flavor or
+		// volume type as the standard entry but can be priced differently.
+		if strings.Contains(addon.PlanCode, ".consumption.LZ") {
+			continue
+		}
 		if instanceAddons[addon.PlanCode] {
 			parseInstanceAddon(addon, pricing)
 		} else if volumeAddons[addon.PlanCode] {
