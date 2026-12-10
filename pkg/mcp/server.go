@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,7 @@ import (
 	cloudcostfilter "github.com/opencost/opencost/core/pkg/filter/cloudcost"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
+	"github.com/opencost/opencost/core/pkg/util/httputil"
 	models "github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloudcost"
 	"github.com/opencost/opencost/pkg/costmodel"
@@ -84,6 +87,13 @@ type AllocationQuery struct {
 	IncludeAggregatedMetadata             bool          `json:"includeAggregatedMetadata,omitempty"`
 	ShareLB                               bool          `json:"sharelb,omitempty"`
 	Filter                                string        `json:"filter,omitempty"` // Filter expression for allocations (e.g., "cluster:production", "namespace:kube-system")
+
+	// Shared cost distribution. Empty values keep the server defaults
+	// (SHARED_NAMESPACES, SHARED_LABELS, SHARED_OVERHEAD, SHARE_SPLIT).
+	ShareNamespaces string  `json:"shareNamespaces,omitempty"` // Comma-separated namespaces whose costs are distributed over the results
+	ShareLabels     string  `json:"shareLabels,omitempty"`     // Comma-separated "key:value" labels whose costs are distributed over the results
+	ShareCost       float64 `json:"shareCost,omitempty"`       // Fixed monthly overhead distributed over the results
+	ShareSplit      string  `json:"shareSplit,omitempty"`      // "weighted" (default) or "even"
 }
 
 // AssetQuery contains the parameters for an asset query.
@@ -523,6 +533,11 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 	var accumulateBy opencost.AccumulateOption
 	var filterString string
 
+	sharing, err := costmodel.DefaultAllocationSharingOptions()
+	if err != nil {
+		return nil, fmt.Errorf("invalid shared cost configuration: %w", err)
+	}
+
 	// 3. Parse allocation parameters if provided
 	if query.AllocationParams != nil {
 		// Set step duration (default to window duration if not specified)
@@ -557,6 +572,11 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 			}
 		}
 
+		// Override the shared cost defaults with the values given in the query
+		if err := applyAllocationSharingParams(sharing, query.AllocationParams); err != nil {
+			return nil, err
+		}
+
 		// Set accumulation option
 		if query.AllocationParams.Accumulate {
 			accumulateBy = opencost.AccumulateOptionAll
@@ -575,7 +595,7 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 	}
 
 	// 4. Call the existing QueryAllocation function with all parameters
-	asr, err := s.costModel.QueryAllocation(
+	asr, err := s.costModel.QueryAllocationWithSharing(
 		window,
 		step,
 		aggregateBy,
@@ -587,6 +607,7 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 		accumulateBy,
 		shareIdle,
 		filterString,
+		sharing,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query allocations: %w", err)
@@ -1403,4 +1424,37 @@ func computeEfficiencyMetric(alloc *opencost.Allocation, bufferMultiplier float6
 		Start:                      alloc.Start,
 		End:                        alloc.End,
 	}
+}
+
+// applyAllocationSharingParams overrides the shared cost defaults with the
+// sharing parameters of an MCP allocation query. Empty values keep the
+// defaults. It reuses the allocation API's parsing so both behave the same.
+func applyAllocationSharingParams(sharing *costmodel.AllocationSharingOptions, params *AllocationQuery) error {
+	if sharing == nil || params == nil {
+		return nil
+	}
+
+	values := url.Values{}
+	if params.ShareNamespaces != "" {
+		values.Set("shareNamespaces", params.ShareNamespaces)
+	}
+	if params.ShareLabels != "" {
+		values.Set("shareLabels", params.ShareLabels)
+	}
+	if params.ShareCost != 0 {
+		values.Set("shareCost", strconv.FormatFloat(params.ShareCost, 'f', -1, 64))
+	}
+	if params.ShareSplit != "" {
+		values.Set("shareSplit", params.ShareSplit)
+	}
+	if len(values) == 0 {
+		return nil
+	}
+
+	merged, err := costmodel.ParseAllocationSharingFromQuery(httputil.NewQueryParams(values), sharing)
+	if err != nil {
+		return fmt.Errorf("invalid shared cost parameters: %w", err)
+	}
+	*sharing = *merged
+	return nil
 }

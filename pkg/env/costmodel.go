@@ -70,6 +70,13 @@ const (
 	PricingConfigmapName = "PRICING_CONFIGMAP_NAME"
 	MetricsConfigmapName = "METRICS_CONFIGMAP_NAME"
 
+	// Default shared cost distribution for the allocation API. Each value can
+	// be overridden per request with the matching query parameter.
+	SharedNamespacesEnvVar = "SHARED_NAMESPACES"
+	SharedLabelsEnvVar     = "SHARED_LABELS"
+	SharedOverheadEnvVar   = "SHARED_OVERHEAD"
+	ShareSplitEnvVar       = "SHARE_SPLIT"
+
 	ClusterInfoFileEnabledEnvVar = "CLUSTER_INFO_FILE_ENABLED"
 
 	IngestPodUIDEnvVar = "INGEST_POD_UID"
@@ -450,4 +457,28 @@ func GetInferenceSharedInfraLabelValue() string {
 // Default is 2 minutes to match the core metrics emitter query window.
 func GetInferenceCollectionInterval() time.Duration {
 	return env.GetDuration(InferenceCollectionIntervalEnvVar, 2*time.Minute)
+}
+
+// GetSharedNamespaces returns the comma-separated list of namespaces whose
+// costs are distributed over the other allocations by default.
+func GetSharedNamespaces() string {
+	return env.Get(SharedNamespacesEnvVar, "")
+}
+
+// GetSharedLabels returns the comma-separated list of "key:value" label
+// selectors whose costs are distributed over the other allocations by default.
+func GetSharedLabels() string {
+	return env.Get(SharedLabelsEnvVar, "")
+}
+
+// GetSharedOverhead returns the fixed monthly cost that is distributed over
+// the allocations by default.
+func GetSharedOverhead() string {
+	return env.Get(SharedOverheadEnvVar, "")
+}
+
+// GetShareSplit returns how shared costs are distributed by default:
+// "weighted" (proportional to cost) or "even".
+func GetShareSplit() string {
+	return env.Get(ShareSplitEnvVar, "weighted")
 }

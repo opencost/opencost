@@ -14,6 +14,7 @@ import (
 	km "github.com/opencost/opencost/core/pkg/compute/kubemodel"
 	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/filter/allocation"
+	"github.com/opencost/opencost/core/pkg/filter/ast"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/model/kubemodel"
 	"github.com/opencost/opencost/core/pkg/opencost"
@@ -1647,6 +1648,15 @@ func measureTime(start time.Time, threshold time.Duration, name string) {
 }
 
 func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string) (*opencost.AllocationSetRange, error) {
+	return cm.QueryAllocationWithSharing(window, step, aggregate, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, filterString, nil)
+}
+
+// QueryAllocationWithSharing is QueryAllocation with shared cost distribution:
+// allocations that match the sharing options (shared namespaces or labels)
+// and an optional fixed overhead are distributed over the aggregated results
+// instead of being reported on their own. A nil or empty sharing behaves
+// exactly like QueryAllocation.
+func (cm *CostModel) QueryAllocationWithSharing(window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string, sharing *AllocationSharingOptions) (*opencost.AllocationSetRange, error) {
 	// Validate window is legal
 	if window.IsOpen() || window.IsNegative() {
 		return nil, fmt.Errorf("illegal window: %s", window)
@@ -1664,9 +1674,11 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 	// Parse and compile the allocation filter up front so that malformed
 	// client input is rejected before any allocation or asset data is queried.
 	var apiInputCompile opencost.AllocationMatcher
+	var filterNode ast.FilterNode
 	if filterString != "" {
 		parser := allocation.NewAllocationFilterParser()
-		filterNode, err := parser.Parse(filterString)
+		var err error
+		filterNode, err = parser.Parse(filterString)
 		if err != nil {
 			return nil, fmt.Errorf("%w - invalid filter: %w", ErrBadRequest, err)
 		}
@@ -1736,24 +1748,7 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 		stepEnd = stepStart.Add(step)
 	}
 
-	// Apply allocation filter BEFORE aggregation if provided
-	if apiInputCompile != nil {
-		filteredASR := opencost.NewAllocationSetRange()
-		for _, as := range asr.Allocations {
-			filteredAS := opencost.NewAllocationSet(as.Start(), as.End())
-			for _, alloc := range as.Allocations {
-				if apiInputCompile.Matches(alloc) {
-					filteredAS.Set(alloc)
-				}
-			}
-			if filteredAS.Length() > 0 {
-				filteredASR.Append(filteredAS)
-			}
-		}
-		asr = filteredASR
-	}
-
-	// Set aggregation options and aggregate
+	// Set aggregation options, then filter and aggregate
 	var shareIdleOpt string
 	if shareIdle {
 		shareIdleOpt = opencost.ShareWeighted
@@ -1768,8 +1763,7 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 		ShareIdle:                             shareIdleOpt,
 	}
 
-	// Aggregate
-	err = asr.AggregateBy(aggregate, opts)
+	asr, err = filterAndAggregateAllocations(asr, aggregate, opts, filterNode, apiInputCompile, sharing)
 	if err != nil {
 		return nil, fmt.Errorf("error aggregating for %s: %w", window, err)
 	}
@@ -2198,4 +2192,52 @@ func computeIdleAllocations(allocSet *opencost.AllocationSet, assetSet *opencost
 
 func (cm *CostModel) GetDataSource() source.OpenCostDataSource {
 	return cm.DataSource
+}
+
+// filterAndAggregateAllocations applies the API filter and aggregates the
+// allocations with the given options.
+//
+// Without shared costs the filter is applied BEFORE aggregation so that it can
+// match on all allocation properties (like cluster, node, etc.) before they are
+// lost or merged during aggregation.
+//
+// With shared costs the filter is handed to AggregateBy instead, which matches
+// the same unaggregated allocations but computes the sharing coefficients over
+// all of them. Filtering first would drop the shared allocations and, with
+// them, the shared cost that the filtered results should receive.
+func filterAndAggregateAllocations(asr *opencost.AllocationSetRange, aggregate []string, opts *opencost.AllocationAggregationOptions, filterNode ast.FilterNode, filterMatcher opencost.AllocationMatcher, sharing *AllocationSharingOptions) (*opencost.AllocationSetRange, error) {
+	if sharing.IsEnabled() {
+		sharing.applyTo(opts)
+		opts.Filter = filterNode
+
+		// A nil aggregation means "do not aggregate", which AggregateBy only
+		// honours when it has nothing else to do. With sharing it would merge
+		// every recipient into a single unnamed allocation, so fall back to
+		// the API's default container-level aggregation instead.
+		if aggregate == nil {
+			var err error
+			if aggregate, err = ParseAggregationProperties(nil); err != nil {
+				return nil, fmt.Errorf("failed to parse default allocation aggregation: %w", err)
+			}
+		}
+	} else if filterMatcher != nil {
+		filteredASR := opencost.NewAllocationSetRange()
+		for _, as := range asr.Allocations {
+			filteredAS := opencost.NewAllocationSet(as.Start(), as.End())
+			for _, alloc := range as.Allocations {
+				if filterMatcher.Matches(alloc) {
+					filteredAS.Set(alloc)
+				}
+			}
+			if filteredAS.Length() > 0 {
+				filteredASR.Append(filteredAS)
+			}
+		}
+		asr = filteredASR
+	}
+
+	if err := asr.AggregateBy(aggregate, opts); err != nil {
+		return nil, err
+	}
+	return asr, nil
 }

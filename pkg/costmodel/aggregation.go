@@ -396,11 +396,25 @@ func (a *Accesses) ComputeAllocationHandler(w http.ResponseWriter, r *http.Reque
 	// Get allocation filter if provided
 	allocationFilter := qp.Get("filter", "")
 
+	// Shared costs: defaults from the environment (SHARED_NAMESPACES, ...),
+	// overridden by shareNamespaces, shareLabels, shareCost, shareSplit and
+	// includeSharedCostBreakdown when present in the query.
+	sharingDefaults, err := DefaultAllocationSharingOptions()
+	if err != nil {
+		proto.WriteError(w, proto.InternalServerError(fmt.Sprintf("invalid shared cost configuration: %s", err)))
+		return
+	}
+	sharing, err := ParseAllocationSharingFromQuery(qp, sharingDefaults)
+	if err != nil {
+		proto.WriteError(w, proto.BadRequest(err.Error()))
+		return
+	}
+
 	// Query allocations with filtering, aggregation, and accumulation.
 	// Filtering is done BEFORE aggregation inside QueryAllocation to ensure
 	// filters can match on all allocation properties (like cluster, node, etc.)
 	// before they are potentially lost or merged during aggregation.
-	asr, err := a.Model.QueryAllocation(window, step, aggregateBy, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, allocationFilter)
+	asr, err := a.Model.QueryAllocationWithSharing(window, step, aggregateBy, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, allocationFilter, sharing)
 	if err != nil {
 		if errors.Is(err, ErrBadRequest) {
 			proto.WriteError(w, proto.BadRequest(err.Error()))
