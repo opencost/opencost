@@ -1697,3 +1697,23 @@ func TestWindow_getWeeklyWindows_partialWeekAfterSundayMidnight(t *testing.T) {
 		}
 	}
 }
+
+func TestParseWindowUTCRejectsInvalidRFC3339Windows(t *testing.T) {
+	cases := []string{
+		"2020-13-01T00:00:00Z,2020-04-03T00:00:00Z",
+		"2024-02-30T00:00:00Z,2024-03-01T00:00:00Z",
+		"2020-04-01T24:00:00Z,2020-04-03T00:00:00Z",
+		"junk2020-04-01T00:00:00Z,2020-04-03T00:00:00Z",
+		"2020-04-01T00:00:00Z,2020-04-03T00:00:00Zjunk",
+		"2020-04-01T00:00:00Z,2020-04-03T00:00:00Z,2020-04-05T00:00:00Z",
+	}
+
+	for _, window := range cases {
+		t.Run(window, func(t *testing.T) {
+			parsed, err := ParseWindowUTC(window)
+			if err == nil {
+				t.Fatalf("expected an error for window %q, got %s", window, parsed)
+			}
+		})
+	}
+}
