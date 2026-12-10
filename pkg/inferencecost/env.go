@@ -10,6 +10,7 @@ import (
 func isInferenceCostEnabled() bool         { return env.IsInferenceCostEnabled() }
 func getPrometheusURL() string             { return coreenv.Get("PROMETHEUS_SERVER_ENDPOINT", "") }
 func getModelLabel() string                { return env.GetInferenceModelLabel() }
+func getModelSource() string               { return env.GetInferenceModelSource() }
 func getSharedInfraLabel() string          { return env.GetInferenceSharedInfraLabel() }
 func getSharedInfraLabelValue() string     { return env.GetInferenceSharedInfraLabelValue() }
 func getCollectionInterval() time.Duration { return env.GetInferenceCollectionInterval() }

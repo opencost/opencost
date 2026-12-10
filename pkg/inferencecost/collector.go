@@ -3,6 +3,7 @@ package inferencecost
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -131,14 +132,18 @@ type allocationResult struct {
 // This approach was chosen rather than doing a single call and deducting idle and optionally shared, so that
 // core logic is not duplicated.  A performance penalty is paid though.
 func (c *Collector) queryAllocationCosts(ctx context.Context, start, end time.Time) (map[string]*allocationResult, error) {
+	// Pod → model identity from the configured model source. Nil when the source
+	// is the pod label, in which case grouping is by label alone.
+	podModels := c.queryPodModels(start, end)
+
 	// Query 1: Allocation costs with idle sharing (reconciles to bill)
-	allocationCosts, err := c.queryAllocationCostsWithIdle(ctx, start, end)
+	allocationCosts, err := c.queryAllocationCostsWithIdle(ctx, start, end, podModels)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query allocation costs with idle: %w", err)
 	}
 
 	// Query 2: Usage costs without idle sharing (active compute only)
-	usageCosts, err := c.queryAllocationCostsWithoutIdle(ctx, start, end)
+	usageCosts, err := c.queryAllocationCostsWithoutIdle(ctx, start, end, podModels)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query usage costs without idle: %w", err)
 	}
@@ -179,7 +184,7 @@ func (c *Collector) queryAllocationCosts(ctx context.Context, start, end time.Ti
 }
 
 // queryAllocationCostsWithIdle queries allocations with idle sharing enabled.
-func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end time.Time) (map[string]*allocationResult, error) {
+func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end time.Time, podModels map[string]string) (map[string]*allocationResult, error) {
 	as, err := c.allocationQuerier.ComputeAllocation(start, end)
 	if err != nil {
 		return nil, err
@@ -200,6 +205,8 @@ func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end
 		SharedLabels: map[string][]string{c.config.SharedInfraLabel: {c.config.SharedInfraLabelValue}},
 	}
 
+	applyPodModels(as, podModels, c.config.ModelLabel)
+
 	aggregateBy := []string{"label:" + c.config.ModelLabel}
 	if err := as.AggregateBy(aggregateBy, opts); err != nil {
 		return nil, fmt.Errorf("AggregateBy label:%s: %w", c.config.ModelLabel, err)
@@ -210,7 +217,7 @@ func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end
 
 // queryAllocationCostsWithoutIdle queries allocations without idle or shared
 // infrastructure cost sharing. Usage costs reflect active compute only.
-func (c *Collector) queryAllocationCostsWithoutIdle(ctx context.Context, start, end time.Time) (map[string]*allocationResult, error) {
+func (c *Collector) queryAllocationCostsWithoutIdle(ctx context.Context, start, end time.Time, podModels map[string]string) (map[string]*allocationResult, error) {
 	as, err := c.allocationQuerier.ComputeAllocation(start, end)
 	if err != nil {
 		return nil, err
@@ -231,6 +238,8 @@ func (c *Collector) queryAllocationCostsWithoutIdle(ctx context.Context, start, 
 		Share:        shareFilter,
 		SharedLabels: map[string][]string{c.config.SharedInfraLabel: {c.config.SharedInfraLabelValue}},
 	}
+
+	applyPodModels(as, podModels, c.config.ModelLabel)
 
 	aggregateBy := []string{"label:" + c.config.ModelLabel}
 	if err := as.AggregateBy(aggregateBy, opts); err != nil {
@@ -393,6 +402,74 @@ func canonicalModelName(modelName string) string {
 	return modelName
 }
 
+// shortNameTarget is the allocation key that metric keys sharing one short
+// model name and namespace are re-keyed to.
+type shortNameTarget struct {
+	allocKey string
+	// shortForm is true when allocKey is itself in short-name form.
+	shortForm bool
+}
+
+// shortNameIndex maps normalizedShortName:namespace to the allocation key a
+// metric key with that short name may be re-keyed to. An allocation key that is
+// already in short-name form always wins. Otherwise the short name has a target
+// only when exactly one allocation key reduces to it: with two or more (for
+// example "vendor-a/shared" and "vendor-b/shared" in one namespace) the short
+// name is ambiguous and is left out of the index.
+func shortNameIndex(allocCosts map[string]*allocationResult) map[string]shortNameTarget {
+	index := make(map[string]shortNameTarget, len(allocCosts))
+	ambiguous := make(map[string]struct{})
+	for allocKey := range allocCosts {
+		modelName, namespace := parseKey(allocKey)
+		shortName := canonicalModelName(modelName)
+		shortKey := modelNamespaceKey(shortName, namespace)
+
+		if modelName == shortName {
+			index[shortKey] = shortNameTarget{allocKey: allocKey, shortForm: true}
+			continue
+		}
+		if existing, found := index[shortKey]; found {
+			if !existing.shortForm {
+				ambiguous[shortKey] = struct{}{}
+			}
+			continue
+		}
+		index[shortKey] = shortNameTarget{allocKey: allocKey}
+	}
+	for shortKey := range ambiguous {
+		if !index[shortKey].shortForm {
+			delete(index, shortKey)
+		}
+	}
+	return index
+}
+
+// reconcileTargetKey returns the allocation key that metric key k must be
+// re-keyed to, and false when k is to be kept as is.
+//
+// A key that equals an allocation key is kept when keepExact is set. Without
+// it there is one exception, the behaviour of the pod label source: when an
+// allocation key in short-name form exists for the same short name and
+// namespace, the fully-qualified key folds into it. A pod label cannot hold a
+// fully-qualified name, so there the two forms are taken to be one model.
+//
+// keepExact is set for model sources that can name "shared" and
+// "vendor-a/shared" as two models in one namespace. Folding one into the other
+// would merge their tokens and drop the cost of the folded allocation key.
+func reconcileTargetKey(k string, allocCosts map[string]*allocationResult, index map[string]shortNameTarget, keepExact bool) (string, bool) {
+	modelName, namespace := parseKey(k)
+	shortKey := modelNamespaceKey(canonicalModelName(modelName), namespace)
+
+	target, found := index[shortKey]
+	if !found || target.allocKey == k {
+		return "", false
+	}
+	if _, exact := allocCosts[k]; exact && (keepExact || !target.shortForm) {
+		return "", false
+	}
+	return target.allocKey, true
+}
+
 // reconcileTokenKeys re-keys entries only when there is a confirmed mismatch
 // between the metric key and the allocation-backed model key for the same
 // namespace.
@@ -404,83 +481,81 @@ func canonicalModelName(modelName string) string {
 //     different vendor/org prefix:
 //     "MiniMaxAI/MiniMax-M2.7:llm-d-pic" -> "MiniMax-M2.7:llm-d-pic"
 //
-// Exact matches are preserved. Keys with no matching allocation-backed target
-// are also preserved unchanged. A warning is logged for every remapped key so
+// Exact matches are preserved. Keys with no matching allocation-backed target,
+// or whose short name matches more than one allocation key, are also preserved
+// unchanged (see shortNameIndex). A warning is logged for every remapped key so
 // the mismatch is auditable.
 //
 // Returns both the reconciled map and a set of keys that were remapped (to be
 // excluded later).
 func reconcileTokenKeys(tokens map[string]float64, allocCosts map[string]*allocationResult) (map[string]float64, map[string]struct{}) {
-	// Build index: normalizedShortName:namespace -> allocKey, preferring
-	// allocation keys that are already in short-name form.
-	shortIndex := make(map[string]string, len(allocCosts))
-	for allocKey := range allocCosts {
-		modelName, namespace := parseKey(allocKey)
-		shortName := canonicalModelName(modelName)
-		shortKey := modelNamespaceKey(shortName, namespace)
+	return reconcileTokenKeysWith(tokens, allocCosts, false)
+}
 
-		if existing, found := shortIndex[shortKey]; found {
-			existingModelName, _ := parseKey(existing)
-			if existingModelName == shortName {
-				continue
-			}
-		}
-		shortIndex[shortKey] = allocKey
-	}
+// reconcileTokenKeysWith is reconcileTokenKeys with the choice of whether a
+// metric key that equals an allocation key is always kept (see
+// reconcileTargetKey).
+func reconcileTokenKeysWith(tokens map[string]float64, allocCosts map[string]*allocationResult, keepExact bool) (map[string]float64, map[string]struct{}) {
+	index := shortNameIndex(allocCosts)
 
 	out := make(map[string]float64, len(tokens))
 	remappedKeys := make(map[string]struct{})
 
 	for k, v := range tokens {
-		modelName, namespace := parseKey(k)
-		shortName := canonicalModelName(modelName)
-		shortKey := modelNamespaceKey(shortName, namespace)
-
-		if allocKey, found := shortIndex[shortKey]; found {
-			if k != allocKey {
-				log.Warnf("InferenceCost: remapping metric key %q → %q (model-name mismatch with allocation label)", k, allocKey)
-				out[allocKey] += v
-				remappedKeys[k] = struct{}{}
-				continue
-			}
+		if allocKey, remap := reconcileTargetKey(k, allocCosts, index, keepExact); remap {
+			log.Warnf("InferenceCost: remapping metric key %q → %q (model-name mismatch with allocation label)", k, allocKey)
+			out[allocKey] += v
+			remappedKeys[k] = struct{}{}
+			continue
 		}
 
-		out[k] = v
+		// Added, not assigned: a remapped key may already have been folded
+		// into this one.
+		out[k] += v
 	}
 	return out, remappedKeys
 }
 
 // reconcileCacheConfigKeys re-keys a cacheConfig map the same way reconcileTokenKeys
 // does for float64 maps — handling fully-qualified vs short model name mismatches.
+// A config reported under the allocation key itself takes precedence over one
+// re-keyed to it.
 func reconcileCacheConfigKeys(configs map[string]*cacheConfig, allocCosts map[string]*allocationResult) (map[string]*cacheConfig, map[string]struct{}) {
-	shortIndex := make(map[string]string, len(allocCosts))
-	for allocKey := range allocCosts {
-		modelName, namespace := parseKey(allocKey)
-		shortName := canonicalModelName(modelName)
-		shortKey := modelNamespaceKey(shortName, namespace)
-		if _, exists := shortIndex[shortKey]; !exists {
-			shortIndex[shortKey] = allocKey
-		}
-	}
+	return reconcileCacheConfigKeysWith(configs, allocCosts, false)
+}
+
+// reconcileCacheConfigKeysWith is reconcileCacheConfigKeys with the choice of
+// whether a metric key that equals an allocation key is always kept (see
+// reconcileTargetKey).
+func reconcileCacheConfigKeysWith(configs map[string]*cacheConfig, allocCosts map[string]*allocationResult, keepExact bool) (map[string]*cacheConfig, map[string]struct{}) {
+	index := shortNameIndex(allocCosts)
 
 	out := make(map[string]*cacheConfig, len(configs))
 	remappedKeys := make(map[string]struct{})
 
-	for k, v := range configs {
-		modelName, namespace := parseKey(k)
-		shortName := canonicalModelName(modelName)
-		shortKey := modelNamespaceKey(shortName, namespace)
+	// Sorted so that the outcome does not depend on map order when several
+	// keys are re-keyed to the same allocation key.
+	keys := make([]string, 0, len(configs))
+	for k := range configs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 
-		if allocKey, found := shortIndex[shortKey]; found {
-			if k != allocKey {
-				log.Warnf("InferenceCost: remapping cache config key %q → %q (model-name mismatch with allocation label)", k, allocKey)
-				out[allocKey] = v
-				remappedKeys[k] = struct{}{}
-				continue
-			}
+	for _, k := range keys {
+		if _, remap := reconcileTargetKey(k, allocCosts, index, keepExact); !remap {
+			out[k] = configs[k]
 		}
-
-		out[k] = v
+	}
+	for _, k := range keys {
+		allocKey, remap := reconcileTargetKey(k, allocCosts, index, keepExact)
+		if !remap {
+			continue
+		}
+		log.Warnf("InferenceCost: remapping cache config key %q → %q (model-name mismatch with allocation label)", k, allocKey)
+		remappedKeys[k] = struct{}{}
+		if _, exists := out[allocKey]; !exists {
+			out[allocKey] = configs[k]
+		}
 	}
 	return out, remappedKeys
 }
@@ -500,31 +575,37 @@ func (c *Collector) combineMetrics(
 	// pod label uses only the short name ("model"). Re-keying fires only when a
 	// mismatch is detected; keys that already match are left unchanged.
 	// Track which keys were remapped so we can exclude them from final results.
+	//
+	// With the k8s-aibom model source a short and a fully-qualified name can be
+	// two models in one namespace, so a key that equals an allocation key is
+	// never re-keyed there.
+	keepExact := c.config.ModelSource == ModelSourceK8sAIBOM
+
 	var remappedKeys map[string]struct{}
-	promptTokens, remappedKeys = reconcileTokenKeys(promptTokens, allocCosts)
+	promptTokens, remappedKeys = reconcileTokenKeysWith(promptTokens, allocCosts, keepExact)
 
 	var remapped map[string]struct{}
-	generationTokens, remapped = reconcileTokenKeys(generationTokens, allocCosts)
+	generationTokens, remapped = reconcileTokenKeysWith(generationTokens, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
 
-	inputProcessingTime, remapped = reconcileTokenKeys(inputProcessingTime, allocCosts)
+	inputProcessingTime, remapped = reconcileTokenKeysWith(inputProcessingTime, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
 
-	outputProcessingTime, remapped = reconcileTokenKeys(outputProcessingTime, allocCosts)
+	outputProcessingTime, remapped = reconcileTokenKeysWith(outputProcessingTime, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
 
-	cachedTokens, remapped = reconcileTokenKeys(cachedTokens, allocCosts)
+	cachedTokens, remapped = reconcileTokenKeysWith(cachedTokens, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
 
-	cacheConfigs, remapped = reconcileCacheConfigKeys(cacheConfigs, allocCosts)
+	cacheConfigs, remapped = reconcileCacheConfigKeysWith(cacheConfigs, allocCosts, keepExact)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
@@ -617,8 +698,10 @@ func modelNamespaceKey(modelName, namespace string) string {
 	return modelName + ":" + namespace
 }
 
+// parseKey splits a key built by modelNamespaceKey. The split is at the last
+// colon: a namespace cannot contain one, a model name can ("org/model:fp8").
 func parseKey(key string) (modelName, namespace string) {
-	idx := strings.IndexByte(key, ':')
+	idx := strings.LastIndexByte(key, ':')
 	if idx < 0 {
 		return key, "unknown"
 	}

@@ -1070,6 +1070,12 @@ func (m *MockMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *Future[Infe
 	})
 }
 
+func (m *MockMetricsQuerier) QueryInferencePodModels(start, end time.Time) *Future[InferencePodModelResult] {
+	return getFutureFromOverride(m.overrides, QueryInferencePodModels, func() *Future[InferencePodModelResult] {
+		return m.noop.QueryInferencePodModels(start, end)
+	})
+}
+
 // Data Coverage Query
 func (m *MockMetricsQuerier) QueryDataCoverage(limitDays int) (time.Time, time.Time, error) {
 	if v, ok := m.overrides[QueryDataCoverage]; ok {

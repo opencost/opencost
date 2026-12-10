@@ -104,6 +104,7 @@ const (
 	// Inference Cost
 	InferenceCostEnabledEnvVar           = "INFERENCE_COST_ENABLED"
 	InferenceModelLabelEnvVar            = "INFERENCE_MODEL_LABEL"
+	InferenceModelSourceEnvVar           = "INFERENCE_MODEL_SOURCE"
 	InferenceSharedInfraLabelEnvVar      = "INFERENCE_SHARED_INFRA_LABEL"
 	InferenceSharedInfraLabelValueEnvVar = "INFERENCE_SHARED_INFRA_LABEL_VALUE"
 	InferenceCollectionIntervalEnvVar    = "INFERENCE_COLLECTION_INTERVAL"
@@ -434,6 +435,13 @@ func IsInferenceCostEnabled() bool {
 // GetInferenceModelLabel returns the Kubernetes pod label used to identify model name.
 func GetInferenceModelLabel() string {
 	return env.Get(InferenceModelLabelEnvVar, "llm-d.ai/model")
+}
+
+// GetInferenceModelSource returns where the inference cost collector takes a
+// pod's model identity from: "label" (the INFERENCE_MODEL_LABEL pod label) or
+// "k8s-aibom" (the aibom_pod_info series, falling back to the label).
+func GetInferenceModelSource() string {
+	return env.Get(InferenceModelSourceEnvVar, "label")
 }
 
 // GetInferenceSharedInfraLabel returns the label key identifying shared inference infra pods.
