@@ -45,6 +45,11 @@ test-collector-source:
     {{commonenv}} cd ./modules/collector-source && go test ./... -coverprofile=coverage.out
     {{commonenv}} cd ./modules/collector-source && go vet ./...
 
+# run public pricing module unit tests
+test-pricing-public:
+    {{commonenv}} cd ./modules/pricing/public && go test ./... -coverprofile=coverage.out
+    {{commonenv}} cd ./modules/pricing/public && go vet ./...
+
 # run the opencost unit tests 
 test-opencost: 
     {{commonenv}} go test ./... -coverprofile=coverage.out
@@ -52,7 +57,7 @@ test-opencost:
     {{commonenv}} go vet ./...
 
 # Run unit tests, merge coverage reports, remove old reports 
-test: test-core test-prometheus-source test-collector-source test-opencost
+test: test-core test-prometheus-source test-collector-source test-pricing-public test-opencost
     find . -name "coverage.out" -print0 | xargs -0 cat > coverage.new
     find . -name "coverage.out" -delete
     mv coverage.new coverage.out
