@@ -524,6 +524,15 @@ func (ccs *ClusterCacheScraper) scrapePods(
 				}
 			}
 
+			// Other vendors' accelerators: each resource name is a distinct
+			// device, so sum them, using each name's limit when its request
+			// is not set. NVIDIA, found above, takes precedence.
+			if gpuRequest == nil {
+				if count, ok := coreutil.AcceleratorRequest(container.Resources.Requests, container.Resources.Limits); ok {
+					gpuRequest = &count
+				}
+			}
+
 			// handle the GPU allocation metric here IFF there exists a request/limit for GPUs
 			// we only load the node gpu data map if we run into a container with gpu requests/limits
 			if gpuRequest != nil {
@@ -1386,6 +1395,8 @@ func toResourceUnitValue(resourceName v1.ResourceName, quantity resource.Quantit
 	return
 }
 
+// isGpuResourceName checks for the NVIDIA GPU and AWS vGPU resource names.
+// Other vendors' accelerators are counted by coreutil.AcceleratorRequest.
 func isGpuResourceName(name v1.ResourceName) bool {
 	return name == "nvidia.com/gpu" || name == "k8s.amazonaws.com/vgpu"
 }
@@ -1488,6 +1499,16 @@ func gpuInfoFor(
 				VGPU: resultVGPU,
 			}, nil
 		}
+	}
+
+	// Case 4: accelerators from other vendors (AMD, Intel, Google Cloud TPU),
+	// summed across resource names. Cases 1 to 3 return early, so on a node
+	// that also has NVIDIA GPUs (or GFD labels) other vendors are ignored.
+	if count, ok := coreutil.AcceleratorCapacity(n.Status.Capacity); ok {
+		return &NodeGpuInfo{
+			GPU:  count,
+			VGPU: count,
+		}, nil
 	}
 
 	// No GPU found

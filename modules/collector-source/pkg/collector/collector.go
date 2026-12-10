@@ -2,6 +2,7 @@ package collector
 
 import (
 	"github.com/opencost/opencost/core/pkg/source"
+	coreutil "github.com/opencost/opencost/core/pkg/util"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
 )
@@ -1390,6 +1391,14 @@ func NewCPUUsageMaxMetricCollector() *metric.MetricCollector {
 //			}[1h]
 //		)
 //	) by (container, pod, namespace, node, cluster_id)
+//
+// It also accepts the accelerator resources in coreutil.AcceleratorResourceNames
+// (AMD, Intel, Google Cloud TPU). Samples for different resources of one
+// container at the same timestamp are summed by the aggregator, so a container
+// requesting 1 "gpu.intel.com/i915" and 2 "gpu.intel.com/xe" is recorded as
+// requesting 3 GPUs. Unlike the Kubernetes API paths, which give NVIDIA
+// precedence, NVIDIA and other vendors' requests are summed here (see
+// coreutil.AcceleratorResourceNames).
 
 func NewGPUsRequestedMetricCollector() *metric.MetricCollector {
 	return metric.NewMetricCollector(
@@ -1403,7 +1412,9 @@ func NewGPUsRequestedMetricCollector() *metric.MetricCollector {
 		},
 		aggregator.AverageOverTime,
 		func(labels map[string]string) bool {
-			return (labels[source.ResourceLabel] == "nvidia_com_gpu" || labels[source.ResourceLabel] == "nvidia.com/gpu") && labels[source.ContainerLabel] != "POD" && labels[source.ContainerLabel] != "" && labels[source.NodeLabel] != ""
+			resource := labels[source.ResourceLabel]
+			isGPU := resource == "nvidia_com_gpu" || resource == "nvidia.com/gpu" || coreutil.IsAcceleratorResourceName(resource)
+			return isGPU && labels[source.ContainerLabel] != "POD" && labels[source.ContainerLabel] != "" && labels[source.NodeLabel] != ""
 		},
 	)
 }

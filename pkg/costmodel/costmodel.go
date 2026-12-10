@@ -393,6 +393,8 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 					gpuReqCount = g.AsApproximateFloat64()
 				} else if g, ok := container.Resources.Limits["k8s.amazonaws.com/vgpu"]; ok {
 					gpuReqCount = g.AsApproximateFloat64()
+				} else {
+					gpuReqCount, _ = util.AcceleratorRequest(container.Resources.Requests, container.Resources.Limits)
 				}
 				GPUReqV := []*util.Vector{
 					{
@@ -1053,6 +1055,12 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 		// The k8s API will often report more accurate results for GPU count
 		// than cloud provider public pricing APIs. If found, override the
 		// original value.
+		//
+		// This includes other vendors' accelerators (AMD, Intel, Google Cloud
+		// TPU; see getGPUCount). When the provider publishes no GPU price for
+		// such a node, setting newCnode.GPU sends it to the "GPU without cost"
+		// branch below, which splits the node price across CPU, RAM and GPU
+		// using the default price ratios, instead of across CPU and RAM only.
 		gpuOverride, vgpuOverride, err := getGPUCount(cm.Cache, n)
 		if err != nil {
 			log.Warnf("Unable to get GPUCount for node %s: %s", n.Name, err.Error())
@@ -1597,6 +1605,13 @@ func getGPUCount(cache clustercache.ClusterCache, n *clustercache.Node) (float64
 			resultVGPU := float64(vgpu.Value())
 			return resultGPU, resultVGPU, nil
 		}
+	}
+
+	// Case 4: accelerators from other vendors (AMD, Intel, Google Cloud TPU),
+	// summed across resource names. Cases 1 to 3 return early, so on a node
+	// that also has NVIDIA GPUs (or GFD labels) other vendors are ignored.
+	if count, ok := util.AcceleratorCapacity(n.Status.Capacity); ok {
+		return count, count, nil
 	}
 
 	// No GPU found

@@ -212,6 +212,27 @@ func TestNodePriceFromCSVWithGPU(t *testing.T) {
 
 	}
 
+	// AMD GPUs: the GPU class comes from the label, the count from the
+	// amd.com/gpu capacity.
+	n3 := &clustercache.Node{}
+	n3.SpecProviderID = providerIDWant
+	n3.Name = nameWant
+	n3.Labels = map[string]string{"foo": labelFooWant, "nvidia.com/gpu_type": "Quadro_RTX_4000"}
+	n3.Status.Capacity = v1.ResourceList{"amd.com/gpu": *resource.NewScaledQuantity(2, 0)}
+	resN3, _, err := c.NodePricing(c.GetKey(n3.Labels, n3))
+	if err != nil {
+		t.Errorf("Error in NodePricing: %s", err.Error())
+	} else {
+		if resN3.GPU != wantGPU {
+			t.Errorf("AMD node: wanted gpu count '%s' got gpu count '%s'", wantGPU, resN3.GPU)
+		}
+		wantPriceFloat, _ := strconv.ParseFloat(wantPrice, 64)
+		gotPriceFloat, _ := strconv.ParseFloat(resN3.Cost, 64)
+		if gotPriceFloat != wantPriceFloat {
+			t.Errorf("AMD node: wanted price '%f' got price '%f'", wantPriceFloat, gotPriceFloat)
+		}
+	}
+
 	k2 := c.GetKey(n2.Labels, n2)
 	resN2, _, err := c.NodePricing(k2)
 	if err != nil {
