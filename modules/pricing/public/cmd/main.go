@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -30,13 +31,13 @@ func main() {
 var rootCmd = &cobra.Command{
 	Use:   "fetch-pricing",
 	Short: "Fetch cloud provider pricing data",
-	Long:  `Fetch pricing data from a cloud provider and output as JSONL files.`,
+	Long:  `Fetch pricing data from a cloud provider and output as gzipped JSONL files.`,
 	RunE:  run,
 }
 
 func init() {
 	rootCmd.Flags().StringVarP(&currency, "currency", "c", "USD", "Currency code (e.g. USD, CNY). Default: USD")
-	rootCmd.Flags().BoolVar(&compare, "compare", false, "Compare freshly fetched pricing against the existing JSONL files; exits 2 if they differ")
+	rootCmd.Flags().BoolVar(&compare, "compare", false, "Compare freshly fetched pricing against the existing gzipped JSONL files; exits 2 if they differ")
 	rootCmd.Flags().StringVarP(&outputDir, "output", "o", "..", "Base output directory")
 }
 
@@ -63,24 +64,24 @@ func run(cmd *cobra.Command, args []string) error {
 	return writePricingJSONL(dir, pricingSet)
 }
 
-// writePricingJSONL writes each pricing kind to its own JSONL file under dir.
+// writePricingJSONL writes each pricing kind to its own gzipped JSONL file under dir.
 func writePricingJSONL(dir string, ps *pricing.PricingSet) error {
-	if err := writeJSONL(dir+"/clusters.jsonl", ps.ClusterPricing); err != nil {
+	if err := writeJSONL(dir+"/clusters.jsonl.gz", ps.ClusterPricing); err != nil {
 		return err
 	}
-	if err := writeJSONL(dir+"/nodes.jsonl", ps.NodePricing); err != nil {
+	if err := writeJSONL(dir+"/nodes.jsonl.gz", ps.NodePricing); err != nil {
 		return err
 	}
-	if err := writeJSONL(dir+"/persistentvolumes.jsonl", ps.PersistentVolumePricing); err != nil {
+	if err := writeJSONL(dir+"/persistentvolumes.jsonl.gz", ps.PersistentVolumePricing); err != nil {
 		return err
 	}
-	if err := writeJSONL(dir+"/services.jsonl", ps.ServicePricing); err != nil {
+	if err := writeJSONL(dir+"/services.jsonl.gz", ps.ServicePricing); err != nil {
 		return err
 	}
 	return nil
 }
 
-// writeJSONL marshals each item in items as a single line and writes them to path.
+// writeJSONL marshals each item in items as a single line and writes them, gzipped, to path.
 func writeJSONL[T any](path string, items []T) error {
 	f, err := os.Create(path)
 	if err != nil {
@@ -88,7 +89,8 @@ func writeJSONL[T any](path string, items []T) error {
 	}
 	defer f.Close()
 
-	w := bufio.NewWriter(f)
+	gz, _ := gzip.NewWriterLevel(f, gzip.BestCompression) // the error is only for an invalid level
+	w := bufio.NewWriter(gz)
 	enc := json.NewEncoder(w) // Encode appends a trailing newline after each value.
 	for _, item := range items {
 		if err := enc.Encode(item); err != nil {
@@ -97,6 +99,12 @@ func writeJSONL[T any](path string, items []T) error {
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("flushing %s: %w", path, err)
+	}
+	if err := gz.Close(); err != nil {
+		return fmt.Errorf("compressing %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("closing %s: %w", path, err)
 	}
 	log.Infof("Wrote %d records to %s", len(items), path)
 	return nil
@@ -131,29 +139,29 @@ func comparePricing(curr unit.Currency, newSet *pricing.PricingSet) error {
 	return nil
 }
 
-// readPricingJSONL reads all pricing JSONL files from dir.
+// readPricingJSONL reads all gzipped pricing JSONL files from dir.
 func readPricingJSONL(dir string) (*pricing.PricingSet, error) {
 	ps := &pricing.PricingSet{}
 
-	clusters, err := readJSONL[*pricing.ClusterPricing](dir + "/clusters.jsonl")
+	clusters, err := readJSONL[*pricing.ClusterPricing](dir + "/clusters.jsonl.gz")
 	if err != nil {
 		return nil, err
 	}
 	ps.ClusterPricing = clusters
 
-	nodes, err := readJSONL[*pricing.NodePricing](dir + "/nodes.jsonl")
+	nodes, err := readJSONL[*pricing.NodePricing](dir + "/nodes.jsonl.gz")
 	if err != nil {
 		return nil, err
 	}
 	ps.NodePricing = nodes
 
-	pvs, err := readJSONL[*pricing.PersistentVolumePricing](dir + "/persistentvolumes.jsonl")
+	pvs, err := readJSONL[*pricing.PersistentVolumePricing](dir + "/persistentvolumes.jsonl.gz")
 	if err != nil {
 		return nil, err
 	}
 	ps.PersistentVolumePricing = pvs
 
-	svcs, err := readJSONL[*pricing.ServicePricing](dir + "/services.jsonl")
+	svcs, err := readJSONL[*pricing.ServicePricing](dir + "/services.jsonl.gz")
 	if err != nil {
 		return nil, err
 	}
@@ -162,16 +170,20 @@ func readPricingJSONL(dir string) (*pricing.PricingSet, error) {
 	return ps, nil
 }
 
-// readJSONL decodes every line of path into a slice of T.
+// readJSONL decodes every line of the gzipped file at path into a slice of T.
 func readJSONL[T any](path string) ([]T, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
 	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("decompressing %s: %w", path, err)
+	}
 
 	var items []T
-	dec := json.NewDecoder(f)
+	dec := json.NewDecoder(gz)
 	for dec.More() {
 		var item T
 		if err := dec.Decode(&item); err != nil {
