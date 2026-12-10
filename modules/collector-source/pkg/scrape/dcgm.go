@@ -77,7 +77,7 @@ func (p *DCGMTargetProvider) GetTargets() []target.ScrapeTarget {
 
 	var targets []target.ScrapeTarget
 	for _, pod := range pods {
-		if pod.Status.Phase == v1.PodRunning && isDCGM(pod.Labels) {
+		if pod.Status.Phase == v1.PodRunning && isDCGM(pod.Labels) && pod.Status.PodIP != "" {
 			// JoinHostPort brackets IPv6 pod IPs, keeping the URL valid on IPv6 clusters.
 			endpoint := "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(p.port)) + "/metrics"
 			log.Debugf("DCGM: found target: %s", endpoint)
