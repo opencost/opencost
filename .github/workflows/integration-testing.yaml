@@ -131,7 +131,7 @@ jobs:
                 
     build-test-stack:
         needs: wait_for_image_ready
-        if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+        if: ${{ always() && !cancelled() && needs.wait_for_image_ready.outputs.passed == 'true' }}
         uses: opencost/opencost-infra/.github/workflows/build-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit
         with:
@@ -140,7 +140,7 @@ jobs:
             
     build-test-stack-promless:
         needs: wait_for_image_ready
-        if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+        if: ${{ always() && !cancelled() && needs.wait_for_image_ready.outputs.passed == 'true' }}
         uses: opencost/opencost-infra/.github/workflows/build-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit
         with:
@@ -151,7 +151,7 @@ jobs:
     wait-for-dns:
         needs: [wait_for_image_ready, build-test-stack]
         runs-on: ubuntu-latest
-        if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+        if: ${{ always() && !cancelled() && needs.wait_for_image_ready.outputs.passed == 'true' }}
         permissions: {}
         steps:
           - name: Wait for DNS to resolve
@@ -176,7 +176,7 @@ jobs:
 
     run-tests:
         needs: [wait_for_image_ready, build-test-stack, wait-for-dns]
-        if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+        if: ${{ always() && !cancelled() && needs.wait_for_image_ready.outputs.passed == 'true' }}
         permissions: {}
         uses: opencost/opencost-infra/.github/workflows/test-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit
@@ -187,7 +187,7 @@ jobs:
     wait-for-data-collection:
       needs: [wait_for_image_ready, build-test-stack, build-test-stack-promless]
       runs-on: ubuntu-latest
-      if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+      if: ${{ always() && !cancelled() && needs.wait_for_image_ready.outputs.passed == 'true' }}
       permissions: {}
       steps:
         - name: Wait 22 minutes for promless data collection
@@ -196,7 +196,7 @@ jobs:
     
     run-comparison-tests:
       needs: [wait_for_image_ready, build-test-stack, build-test-stack-promless, wait-for-data-collection]
-      if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+      if: ${{ always() && !cancelled() && needs.wait_for_image_ready.outputs.passed == 'true' }}
       permissions: {}
       uses: opencost/opencost-infra/.github/workflows/test-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
       secrets: inherit
@@ -207,8 +207,8 @@ jobs:
         comparison: true
     
     print-outputs:
-      needs: [run-comparison-tests, run-tests]
-      if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+      needs: [wait_for_image_ready, run-comparison-tests, run-tests]
+      if: ${{ always() && !cancelled() && needs.wait_for_image_ready.outputs.passed == 'true' }}
       runs-on: ubuntu-latest
       permissions: {}
       steps:
@@ -242,7 +242,7 @@ jobs:
 
     teardown-test-stack:
         needs: [wait_for_image_ready, run-tests, run-comparison-tests, hold-on-failure]
-        if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+        if: ${{ always() && !cancelled() && needs.wait_for_image_ready.outputs.passed == 'true' }}
         uses: opencost/opencost-infra/.github/workflows/destroy-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit 
         permissions: {}
@@ -251,7 +251,7 @@ jobs:
     
     teardown-test-stack-comparison:
         needs: [wait_for_image_ready, run-comparison-tests, hold-on-failure]
-        if: ${{ (always() && !cancelled()) && ( github.event_name == 'schedule'  || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request_target'  && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+        if: ${{ always() && !cancelled() && needs.wait_for_image_ready.outputs.passed == 'true' }}
         uses: opencost/opencost-infra/.github/workflows/destroy-stack.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
         secrets: inherit 
         permissions: {}
@@ -286,7 +286,7 @@ jobs:
               exit 0
 
     set-labels:
-      needs: [noop-tests, run-tests, run-comparison-tests]
+      needs: [check_actor_permissions, wait_for_image_ready, noop-tests, run-tests, run-comparison-tests]
       if: ${{ (always() && !cancelled()) && ( github.event_name == 'pull_request_target' && needs.check_actor_permissions.outputs.ismaintainer == 'true') }}
       runs-on: ubuntu-latest
       permissions: {}

@@ -1,33 +1,27 @@
 package gcp
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/opencost/opencost/pkg/cloud"
 )
 
-// Allowlists for every config-derived name that is interpolated into a BigQuery query or passed to the BigQuery
-// client. Anything outside these sets is rejected, never escaped, so a name can not carry backticks, quotes,
-// whitespace, comment markers, dots, semicolons or non-ASCII characters into a query.
+// Allowlists for every config-derived name that is interpolated into a BigQuery query. Anything outside these sets
+// is rejected, never escaped, so a name can not carry backticks, quotes, whitespace, comment markers, dots,
+// semicolons or non-ASCII characters into a query. Values that only reach typed client parameters (the query
+// project's location, for example) are not spliced into SQL and are not checked here.
 var (
 	// GCP project IDs: 6-30 characters, lower case letters, digits and hyphens, starting with a letter and not
 	// ending with a hyphen. Domain-scoped projects are prefixed with "example.com:".
 	bigQueryProjectIDRx = regexp.MustCompile(`^([a-z0-9.-]{1,253}:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
-	// BigQuery dataset IDs: letters, digits and underscores, up to 1024 characters.
-	bigQueryDatasetRx = regexp.MustCompile(`^[A-Za-z0-9_]{1,1000}$`)
-	// BigQuery table IDs: billing export tables use letters, digits, underscores (and hyphens are permitted).
-	bigQueryTableRx = regexp.MustCompile(`^[A-Za-z0-9_-]{1,1000}$`)
-	// BigQuery locations such as US, EU, us-central1, europe-west2.
-	bigQueryLocationRx = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	// BigQuery dataset IDs: letters, digits and underscores, up to 1024 characters. Go regexps cap a single
+	// repetition at 1000, so the length is split across two.
+	bigQueryDatasetRx = regexp.MustCompile(`^[A-Za-z0-9_]{1,1000}[A-Za-z0-9_]{0,24}$`)
+	// BigQuery table IDs: billing export tables use letters, digits, underscores (and hyphens are permitted), up to
+	// 1024 characters.
+	bigQueryTableRx = regexp.MustCompile(`^[A-Za-z0-9_-]{1,1000}[A-Za-z0-9_-]{0,24}$`)
 )
-
-func validateIdentifier(kind, value string, rx *regexp.Regexp) error {
-	if !rx.MatchString(value) {
-		// the value is deliberately not echoed: it is untrusted and may be arbitrarily long
-		return fmt.Errorf("invalid %s: must match %s", kind, rx.String())
-	}
-	return nil
-}
 
 // validateQualifiedDataset checks the Dataset field of a BigQuery configuration, which is either a plain
 // dataset ID or a dataset qualified by the project that owns it ("billing-project.billing_export"), as is
@@ -38,9 +32,9 @@ func validateQualifiedDataset(value string) error {
 	project, dataset := "", value
 	if i := strings.LastIndex(value, "."); i >= 0 {
 		project, dataset = value[:i], value[i+1:]
-		if err := validateIdentifier("Dataset project", project, bigQueryProjectIDRx); err != nil {
+		if err := cloud.ValidateIdentifier("Dataset project", project, bigQueryProjectIDRx); err != nil {
 			return err
 		}
 	}
-	return validateIdentifier("Dataset", dataset, bigQueryDatasetRx)
+	return cloud.ValidateIdentifier("Dataset", dataset, bigQueryDatasetRx)
 }

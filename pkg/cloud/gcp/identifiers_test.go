@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/opencost/opencost/pkg/cloud"
 )
 
 var injectionPayloads = map[string]string{
@@ -29,19 +31,21 @@ func TestValidateIdentifier(t *testing.T) {
 		bigQueryProjectIDRx: {"my-project", "project-id", "abc-123-xyz", "example.com:my-project", "a2345b"},
 		bigQueryDatasetRx:   {"billing_export", "Dataset1", "_x"},
 		bigQueryTableRx:     {"gcp_billing_export_v1_01AB23_CD45EF_678901", "my-table", "T"},
-		bigQueryLocationRx:  {"US", "EU", "us-central1", "europe-west2"},
+		// BigQuery allows dataset and table names of up to 1024 characters.
+		bigQueryDatasetRx: {strings.Repeat("a", 1000), strings.Repeat("a", 1001), strings.Repeat("a", 1024)},
+		bigQueryTableRx:   {strings.Repeat("a", 1000), strings.Repeat("a", 1001), strings.Repeat("a-", 512)},
 	}
 	for rx, values := range valid {
 		for _, v := range values {
-			if err := validateIdentifier("test", v, rx); err != nil {
+			if err := cloud.ValidateIdentifier("test", v, rx); err != nil {
 				t.Errorf("%s: expected %q to be valid: %s", rx, v, err)
 			}
 		}
 	}
 
 	for name, payload := range injectionPayloads {
-		for _, rx := range []*regexp.Regexp{bigQueryProjectIDRx, bigQueryDatasetRx, bigQueryTableRx, bigQueryLocationRx} {
-			err := validateIdentifier("test", payload, rx)
+		for _, rx := range []*regexp.Regexp{bigQueryProjectIDRx, bigQueryDatasetRx, bigQueryTableRx} {
+			err := cloud.ValidateIdentifier("test", payload, rx)
 			if err == nil {
 				t.Errorf("%s: payload %q must be rejected", rx, name)
 				continue
@@ -53,12 +57,17 @@ func TestValidateIdentifier(t *testing.T) {
 	}
 
 	for _, bad := range []string{"short", "Project-ID", "1project", "project-", strings.Repeat("a", 31), "example.com:", "ex ample.com:my-project"} {
-		if err := validateIdentifier("test", bad, bigQueryProjectIDRx); err == nil {
+		if err := cloud.ValidateIdentifier("test", bad, bigQueryProjectIDRx); err == nil {
 			t.Errorf("project %q must be rejected", bad)
 		}
 	}
-	if err := validateIdentifier("test", "my-dataset", bigQueryDatasetRx); err == nil {
+	if err := cloud.ValidateIdentifier("test", "my-dataset", bigQueryDatasetRx); err == nil {
 		t.Error("dataset with a hyphen must be rejected")
+	}
+	for _, rx := range []*regexp.Regexp{bigQueryDatasetRx, bigQueryTableRx} {
+		if err := cloud.ValidateIdentifier("test", strings.Repeat("a", 1025), rx); err == nil {
+			t.Errorf("%s: a name over 1024 characters must be rejected", rx)
+		}
 	}
 }
 

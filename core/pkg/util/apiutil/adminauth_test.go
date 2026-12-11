@@ -31,6 +31,13 @@ func TestAdminAuth(t *testing.T) {
 		{"empty bearer", testToken, "Bearer ", http.StatusForbidden, false, ""},
 		{"extra space after prefix", testToken, "Bearer  " + testToken, http.StatusForbidden, false, ""},
 		{"correct token", testToken, "Bearer " + testToken, http.StatusOK, true, ""},
+		{"lower case scheme", testToken, "bearer " + testToken, http.StatusOK, true, ""},
+		{"upper case scheme", testToken, "BEARER " + testToken, http.StatusOK, true, ""},
+		{"mixed case scheme", testToken, "bEaReR " + testToken, http.StatusOK, true, ""},
+		{"token case still matters", testToken, "bearer " + strings.ToUpper(testToken), http.StatusForbidden, false, ""},
+		{"lower case scheme wrong token", testToken, "bearer wrong-token", http.StatusForbidden, false, ""},
+		{"lower case scheme without separator", testToken, "bearer" + testToken, http.StatusUnauthorized, false, "Bearer"},
+		{"short header", testToken, "Bear", http.StatusUnauthorized, false, "Bearer"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

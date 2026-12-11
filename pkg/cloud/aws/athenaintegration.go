@@ -160,7 +160,7 @@ func (ai *AthenaIntegration) getCloudCost(start, end time.Time, limit int) (*ope
 			aqi.TagColumns = append(aqi.TagColumns, quotedTag)
 		}
 		if strings.HasPrefix(column, AWSLabelColumnPrefix) {
-			if err := validateIdentifier("tag column", column, athenaColumnRx); err != nil {
+			if err := cloud.ValidateIdentifier("tag column", column, athenaColumnRx); err != nil {
 				log.Warnf("AthenaIntegration[%s]: GetCloudCost: skipping column: %s", ai.Key(), err.Error())
 				continue
 			}

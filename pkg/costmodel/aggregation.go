@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/util/httputil"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/pkg/env"
+	"github.com/opencost/opencost/pkg/util/httpserver"
 )
 
 const (
@@ -226,8 +228,17 @@ func trimAllocationSetRangeToRequestWindow(asr *opencost.AllocationSetRange, req
 	return trimmed
 }
 
+// allocationRequestContext returns the context an allocation request computes under. It ends when the client goes
+// away or when the server's write deadline passes, after which the response can no longer be delivered and further
+// computation would be wasted.
+func allocationRequestContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(r.Context(), httpserver.WriteTimeout)
+}
+
 func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
+	ctx, cancel := allocationRequestContext(r)
+	defer cancel()
 
 	qp := httputil.NewQueryParams(r.URL.Query())
 
@@ -280,6 +291,10 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 	asr := opencost.NewAllocationSetRange()
 	stepStart := *queryWindow.Start()
 	for queryWindow.End().After(stepStart) {
+		if err := ctx.Err(); err != nil {
+			proto.WriteError(w, proto.InternalServerError(fmt.Sprintf("allocation query stopped: %s", err)))
+			return
+		}
 		stepEnd := stepStart.Add(step)
 		stepWindow := opencost.NewWindow(&stepStart, &stepEnd)
 
@@ -424,7 +439,9 @@ func (a *Accesses) ComputeAllocationHandler(w http.ResponseWriter, r *http.Reque
 	// Filtering is done BEFORE aggregation inside QueryAllocation to ensure
 	// filters can match on all allocation properties (like cluster, node, etc.)
 	// before they are potentially lost or merged during aggregation.
-	asr, err := a.Model.QueryAllocation(window, step, aggregateBy, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, allocationFilter)
+	ctx, cancel := allocationRequestContext(r)
+	defer cancel()
+	asr, err := a.Model.QueryAllocationContext(ctx, window, step, aggregateBy, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, allocationFilter)
 	if err != nil {
 		if errors.Is(err, ErrBadRequest) {
 			proto.WriteError(w, proto.BadRequest(err.Error()))

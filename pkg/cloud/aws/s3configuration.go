@@ -40,10 +40,6 @@ func (s3c *S3Configuration) Validate() error {
 		return fmt.Errorf("S3Configuration: missing account")
 	}
 
-	if err := validateIdentifier("bucket", s3c.Bucket, s3BucketNameRx); err != nil {
-		return fmt.Errorf("S3Configuration: %w", err)
-	}
-
 	return nil
 }
 

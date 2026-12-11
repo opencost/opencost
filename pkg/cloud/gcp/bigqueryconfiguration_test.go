@@ -924,11 +924,8 @@ func TestBigQueryConfiguration_Validate_Identifiers(t *testing.T) {
 	require.NoError(t, base.Validate())
 
 	setters := map[string]func(*BigQueryConfiguration, string){
-		"ProjectID":      func(c *BigQueryConfiguration, v string) { c.ProjectID = v },
-		"QueryProjectID": func(c *BigQueryConfiguration, v string) { c.QueryProjectID = v },
-		"Dataset":        func(c *BigQueryConfiguration, v string) { c.Dataset = v },
-		"Table":          func(c *BigQueryConfiguration, v string) { c.Table = v },
-		"Location":       func(c *BigQueryConfiguration, v string) { c.Location = v },
+		"Dataset": func(c *BigQueryConfiguration, v string) { c.Dataset = v },
+		"Table":   func(c *BigQueryConfiguration, v string) { c.Table = v },
 	}
 	for field, set := range setters {
 		for name, payload := range injectionPayloads {
@@ -943,4 +940,18 @@ func TestBigQueryConfiguration_Validate_Identifiers(t *testing.T) {
 			assert.NotContains(t, err.Error(), "DROP")
 		}
 	}
+}
+
+// The project IDs and location are passed to the BigQuery client as typed parameters and never reach query text, so
+// a value outside the identifier allowlists must not make an existing configuration invalid.
+func TestBigQueryConfiguration_Validate_ClientParametersNotRestricted(t *testing.T) {
+	bqc := BigQueryConfiguration{
+		ProjectID:      "My_Project",
+		QueryProjectID: "Query Project",
+		Dataset:        "billing_export",
+		Table:          "gcp_billing_export_v1_01AB",
+		Location:       "us central",
+		Authorizer:     &WorkloadIdentity{},
+	}
+	require.NoError(t, bqc.Validate())
 }

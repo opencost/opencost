@@ -2,7 +2,6 @@ package aws
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -103,18 +102,13 @@ func TestS3Configuration_Validate(t *testing.T) {
 	}
 }
 
-func TestS3Configuration_Validate_Bucket(t *testing.T) {
-	cfg := func(bucket string) S3Configuration {
-		return S3Configuration{Bucket: bucket, Region: "region", Account: "account", Authorizer: &ServiceAccount{}}
-	}
-	ok := cfg("my-cur.bucket")
-	if err := ok.Validate(); err != nil {
-		t.Fatalf("expected valid bucket, got %s", err)
-	}
-	for _, bad := range []string{"b'; DROP", `b"`, "b`b", "ab", "s3://bucket", "bucket/prefix", "bucket é", strings.Repeat("a", 300)} {
-		c := cfg(bad)
-		if err := c.Validate(); err == nil {
-			t.Errorf("bucket %q must be rejected", bad)
+// The bucket is passed to the S3 API as a typed parameter and never reaches query text, so it is not restricted
+// beyond being set.
+func TestS3Configuration_Validate_BucketNotRestricted(t *testing.T) {
+	for _, bucket := range []string{"my-cur.bucket", "ab", "Legacy_Bucket", "bucket with space", "s3://bucket"} {
+		c := S3Configuration{Bucket: bucket, Region: "region", Account: "account", Authorizer: &ServiceAccount{}}
+		if err := c.Validate(); err != nil {
+			t.Errorf("bucket %q: expected valid, got %s", bucket, err)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math"
@@ -1647,6 +1648,13 @@ func measureTime(start time.Time, threshold time.Duration, name string) {
 }
 
 func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string) (*opencost.AllocationSetRange, error) {
+	return cm.QueryAllocationContext(context.Background(), window, step, aggregate, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, filterString)
+}
+
+// QueryAllocationContext is QueryAllocation, except that it stops computing further steps once ctx is done, so a
+// request whose response can no longer be delivered (the HTTP write deadline passed, or the client went away) does
+// not keep the server busy. The step in flight when ctx ends is allowed to finish.
+func (cm *CostModel) QueryAllocationContext(ctx context.Context, window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string) (*opencost.AllocationSetRange, error) {
 	// Validate window is legal
 	if window.IsOpen() || window.IsNegative() {
 		return nil, fmt.Errorf("illegal window: %s", window)
@@ -1692,6 +1700,9 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 	stepEnd := stepStart.Add(step)
 	var isAKS bool
 	for queryWindow.End().After(stepStart) {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("allocation query stopped before %s: %w", opencost.NewClosedWindow(stepStart, stepEnd), err)
+		}
 		allocSet, err := cm.ComputeAllocation(stepStart, stepEnd)
 		if err != nil {
 			return nil, fmt.Errorf("error computing allocations for %s: %w", opencost.NewClosedWindow(stepStart, stepEnd), err)

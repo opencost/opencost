@@ -44,23 +44,8 @@ func (bqc *BigQueryConfiguration) Validate() error {
 		return fmt.Errorf("BigQueryConfig: missing Table")
 	}
 
-	// Validate that names which end up in queries or client calls are well-formed
-	if err := validateIdentifier("ProjectID", bqc.ProjectID, bigQueryProjectIDRx); err != nil {
-		return fmt.Errorf("BigQueryConfig: %w", err)
-	}
-
-	if bqc.QueryProjectID != "" {
-		if err := validateIdentifier("QueryProjectID", bqc.QueryProjectID, bigQueryProjectIDRx); err != nil {
-			return fmt.Errorf("BigQueryConfig: %w", err)
-		}
-	}
-
-	if bqc.Location != "" {
-		if err := validateIdentifier("Location", bqc.Location, bigQueryLocationRx); err != nil {
-			return fmt.Errorf("BigQueryConfig: %w", err)
-		}
-	}
-
+	// Dataset and table are spliced into the query text, so they are validated; the project IDs and location only
+	// reach typed client parameters.
 	if _, err := bqc.QuotedBillingTable(); err != nil {
 		return fmt.Errorf("BigQueryConfig: %w", err)
 	}
@@ -154,7 +139,7 @@ func (bqc *BigQueryConfiguration) QuotedBillingTable() (string, error) {
 	if err := validateQualifiedDataset(bqc.Dataset); err != nil {
 		return "", err
 	}
-	if err := validateIdentifier("Table", bqc.Table, bigQueryTableRx); err != nil {
+	if err := cloud.ValidateIdentifier("Table", bqc.Table, bigQueryTableRx); err != nil {
 		return "", err
 	}
 	return "`" + bqc.GetBillingDataDataset() + "`", nil

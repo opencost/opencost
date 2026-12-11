@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	sysenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
+	"github.com/opencost/opencost/pkg/util/httpserver"
 )
 
 func TestParseAggregationProperties_Default(t *testing.T) {
@@ -666,6 +668,71 @@ func TestQueryAllocation_RejectsOversizedStep(t *testing.T) {
 	_, err := (&CostModel{}).QueryAllocation(window, 24000*time.Hour, nil, false, false, false, false, false, opencost.AccumulateOptionNone, false, "")
 	if !errors.Is(err, ErrBadRequest) {
 		t.Fatalf("expected ErrBadRequest, got %v", err)
+	}
+}
+
+// Once the context is done (the write deadline passed, or the client left) no further step is computed. The
+// CostModel is empty here, so computing a step at all would panic.
+func TestQueryAllocationContext_StopsWhenContextIsDone(t *testing.T) {
+	start := time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)
+	window := opencost.NewClosedWindow(start, start.Add(48*time.Hour))
+
+	for name, cause := range map[string]func() (context.Context, context.CancelFunc){
+		"canceled": func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		},
+		"deadline passed": func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := cause()
+			defer cancel()
+
+			_, err := (&CostModel{}).QueryAllocationContext(ctx, window, 24*time.Hour, nil, false, false, false, false, false, opencost.AccumulateOptionNone, false, "")
+			if err == nil {
+				t.Fatal("expected an error once the context is done")
+			}
+			if !errors.Is(err, ctx.Err()) {
+				t.Errorf("error %v does not wrap the context error %v", err, ctx.Err())
+			}
+			if errors.Is(err, ErrBadRequest) {
+				t.Errorf("a stopped query is not a bad request: %v", err)
+			}
+		})
+	}
+}
+
+func TestComputeAllocationHandlerSummary_StopsWhenRequestContextIsDone(t *testing.T) {
+	a := &Accesses{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "/allocation/summary?window=2d&step=1d&aggregate=namespace", nil)
+	w := httptest.NewRecorder()
+	a.ComputeAllocationHandlerSummary(w, r, httprouter.Params{})
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusInternalServerError, w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "stopped") {
+		t.Errorf("expected the response to say the query was stopped, got %s", w.Body.String())
+	}
+}
+
+func TestAllocationRequestContext_EndsAtWriteDeadline(t *testing.T) {
+	r, _ := http.NewRequest(http.MethodGet, "/allocation", nil)
+	ctx, cancel := allocationRequestContext(r)
+	defer cancel()
+
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("request context has no deadline")
+	}
+	if remaining := time.Until(deadline); remaining > httpserver.WriteTimeout || remaining < httpserver.WriteTimeout-time.Minute {
+		t.Errorf("deadline is %s away, want about %s", remaining, httpserver.WriteTimeout)
 	}
 }
 

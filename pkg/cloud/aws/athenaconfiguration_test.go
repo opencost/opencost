@@ -202,11 +202,8 @@ func TestAthenaConfiguration_Validate_Identifiers(t *testing.T) {
 
 	payloads := []string{"x; DROP y", `x"y`, "x'y", "x`y", "x -- y", "x/**/y", "tablé", "x\ny", strings.Repeat("a", 2000)}
 	setters := map[string]func(*AthenaConfiguration, string){
-		"database":  func(c *AthenaConfiguration, v string) { c.Database = v },
-		"table":     func(c *AthenaConfiguration, v string) { c.Table = v },
-		"catalog":   func(c *AthenaConfiguration, v string) { c.Catalog = v },
-		"workgroup": func(c *AthenaConfiguration, v string) { c.Workgroup = v },
-		"bucket":    func(c *AthenaConfiguration, v string) { c.Bucket = v },
+		"database": func(c *AthenaConfiguration, v string) { c.Database = v },
+		"table":    func(c *AthenaConfiguration, v string) { c.Table = v },
 	}
 	for field, set := range setters {
 		for _, payload := range payloads {
@@ -224,6 +221,24 @@ func TestAthenaConfiguration_Validate_Identifiers(t *testing.T) {
 				t.Errorf("%s: error must not echo the value: %q", field, err)
 			}
 		}
+	}
+}
+
+// Catalog, workgroup and output location are passed to the Athena API as typed parameters and never reach query
+// text, so a value outside the identifier allowlists must not make an existing configuration invalid.
+func TestAthenaConfiguration_Validate_APIParametersNotRestricted(t *testing.T) {
+	c := AthenaConfiguration{
+		Bucket:     "s3://my bucket/athena results/\u00e9",
+		Region:     "region",
+		Database:   "database",
+		Catalog:    "my catalog",
+		Table:      "table",
+		Workgroup:  "work group",
+		Account:    "account",
+		Authorizer: &ServiceAccount{},
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("expected API parameters to be accepted, got %s", err)
 	}
 }
 

@@ -10,13 +10,16 @@ import (
 // buffers) open indefinitely.
 const (
 	ReadHeaderTimeout = 10 * time.Second
-	ReadTimeout       = 60 * time.Second
+	// ReadTimeout covers reading the whole request, body included, so it also bounds slow uploads.
+	ReadTimeout = 5 * time.Minute
 	// WriteTimeout covers the whole response, including computing it. Allocation and cloud
 	// cost queries over large windows can legitimately run for minutes.
 	WriteTimeout = 15 * time.Minute
 	IdleTimeout  = 2 * time.Minute
-	// MaxHeaderBytes caps request headers (the net/http default is 1 MiB).
-	MaxHeaderBytes = 64 << 10
+	// MaxHeaderBytes caps the request line and headers (the net/http default is 1 MiB). Filters arrive in the URL
+	// query of GET requests, where a byte can grow to three ("%XX") once encoded, so the cap has to stay above three
+	// times the longest filter the parser accepts (ast.MaxFilterLength, 32 KiB) plus the other parameters and headers.
+	MaxHeaderBytes = 128 << 10
 )
 
 // NewServer returns an http.Server for addr and handler with read, write and idle timeouts and
