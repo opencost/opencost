@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -163,6 +164,9 @@ func resolveStepFromQuery(qp httputil.QueryParams, window opencost.Window, accum
 		step, err := timeutil.ParseDuration(stepRaw)
 		if err != nil {
 			return 0, fmt.Errorf("invalid step %q: must be a Go duration or one of hour, day, week, month, quarter: %w", stepRaw, err)
+		}
+		if step <= 0 {
+			return 0, fmt.Errorf("invalid step %q: must be greater than zero", stepRaw)
 		}
 		return resolveStepForAccumulate(step, accumulateBy), nil
 	}
@@ -398,7 +402,7 @@ func (a *Accesses) ComputeAllocationHandler(w http.ResponseWriter, r *http.Reque
 	// before they are potentially lost or merged during aggregation.
 	asr, err := a.Model.QueryAllocation(window, step, aggregateBy, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, allocationFilter)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "bad request") {
+		if errors.Is(err, ErrBadRequest) {
 			proto.WriteError(w, proto.BadRequest(err.Error()))
 		} else {
 			proto.WriteError(w, proto.InternalServerError(err.Error()))
