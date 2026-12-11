@@ -37,7 +37,7 @@ with `cosign attest`.
 |----------|----------|--------------------|
 | Release images (`:latest`, `:X.Y.Z`, `:<shorthash>`) | `ghcr.io/opencost/opencost` | `.github/workflows/build-and-publish-release.yml` |
 | Develop images (`:develop-latest`, `:develop-<shorthash>`) | `ghcr.io/opencost/opencost` | `.github/workflows/build-and-publish-develop.yml` |
-| Helm chart OCI artifacts | `ghcr.io/opencost/opencost-helm-chart` | `opencost/opencost-helm-chart` — `.github/workflows/publish.yml` |
+| Helm chart OCI artifacts | `ghcr.io/opencost/charts/opencost` | `opencost/opencost-helm-chart` — `.github/workflows/publish.yml` |
 
 Signatures are attached to the image **by digest**, so any tag that resolves
 to a signed manifest is verifiable regardless of tag mutation.
@@ -87,15 +87,17 @@ cosign verify-attestation \
 
 Helm chart OCI artifacts published by
 [`opencost/opencost-helm-chart`](https://github.com/opencost/opencost-helm-chart)
-are signed by the same keyless pattern. Verify a pulled chart with:
+are signed by the same keyless pattern. The chart is published and signed on
+each push to the chart repository's `main` branch, so the certificate identity
+names `refs/heads/main` rather than a tag. Verify a pulled chart with:
 
 ```bash
-CHART_VERSION=1.45.0 # replace with the chart version you are verifying
+CHART_VERSION=2.5.35 # replace with the chart version you are verifying
 
 cosign verify \
-  --certificate-identity-regexp "^https://github\.com/opencost/opencost-helm-chart/\.github/workflows/publish\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$" \
+  --certificate-identity "https://github.com/opencost/opencost-helm-chart/.github/workflows/publish.yml@refs/heads/main" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-  "ghcr.io/opencost/opencost-helm-chart/opencost:${CHART_VERSION}"
+  "ghcr.io/opencost/charts/opencost:${CHART_VERSION}"
 ```
 
 ### Admission-time enforcement

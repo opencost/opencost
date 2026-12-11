@@ -1,7 +1,6 @@
 package costmodel
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -39,6 +38,7 @@ const (
 	annotationStorageCost = annotationDomain + "/storage-hourly-cost"
 	annotationNodeCPUCost = annotationDomain + "/node-cpu-hourly-cost"
 	annotationNodeRAMCost = annotationDomain + "/node-ram-hourly-cost"
+	annotationNodeGPUCost = annotationDomain + "/node-gpu-hourly-cost"
 )
 
 // isCron matches a CronJob name and captures the non-timestamp name
@@ -289,7 +289,7 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 			}
 
 			nsAnnotations := namespaceAnnotationsMapping[ns+","+clusterID]
-			podAnnotations := pod.Annotations
+			podAnnotations := maps.Clone(pod.Annotations)
 			if podAnnotations == nil {
 				podAnnotations = make(map[string]string)
 			}
@@ -821,7 +821,7 @@ func (cm *CostModel) addPVData(pvClaimMapping map[string]*PersistentVolumeClaimD
 	storageClasses := cache.GetAllStorageClasses()
 	storageClassMap := make(map[string]map[string]string)
 	for _, storageClass := range storageClasses {
-		params := storageClass.Parameters
+		params := maps.Clone(storageClass.Parameters)
 		storageClassMap[storageClass.Name] = params
 		if storageClass.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" || storageClass.Annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true" {
 			storageClassMap["default"] = params
@@ -952,7 +952,7 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 	}
 	for _, n := range nodeList {
 		name := n.Name
-		nodeLabels := n.Labels
+		nodeLabels := maps.Clone(n.Labels)
 		if nodeLabels == nil {
 			log.Warnf("GetNodeCost: Found node '%s' with no labels", name)
 			nodeLabels = make(map[string]string)
@@ -963,6 +963,14 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 		pmd.TotalNodes++
 
 		cnode, _, err := cp.NodePricing(cp.GetKey(nodeLabels, n))
+		if cnode != nil {
+			// Some providers (e.g. GCP, Azure, Alibaba) return the *Node held in
+			// their pricing cache, which is shared by every node with the same
+			// pricing key. Work on a copy so the per-node annotation overrides
+			// below don't leak into that cache.
+			c := *cnode
+			cnode = &c
+		}
 		if err != nil {
 			log.DedupedInfof(10, "Could not get node pricing for node %s: %s. Falling back to default pricing.", name, err.Error())
 			if cnode != nil {
@@ -984,6 +992,11 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 		if cost, found := n.Annotations[annotationNodeRAMCost]; found && cm.costIsValid(cost) {
 			log.Infof("Found custom RAM cost from annotation for Node %s: %s", n.Name, cost)
 			cnode.RAMCost = cost
+		}
+
+		if cost, found := n.Annotations[annotationNodeGPUCost]; found && cm.costIsValid(cost) {
+			log.Infof("Found custom GPU cost from annotation for Node %s: %s", n.Name, cost)
+			cnode.GPUCost = cost
 		}
 
 		pmd.PricingTypeCounts[cnode.PricingType]++
@@ -1643,9 +1656,25 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 	// Idle is required for proportional asset costs
 	if includeProportionalAssetResourceCosts {
 		if !includeIdle {
-			return nil, errors.New("bad request - includeIdle must be set true if includeProportionalAssetResourceCosts is true")
+			return nil, fmt.Errorf("%w - includeIdle must be set true if includeProportionalAssetResourceCosts is true", ErrBadRequest)
 		}
 		totalsStore = opencost.NewMemoryTotalsStore()
+	}
+
+	// Parse and compile the allocation filter up front so that malformed
+	// client input is rejected before any allocation or asset data is queried.
+	var apiInputCompile opencost.AllocationMatcher
+	if filterString != "" {
+		parser := allocation.NewAllocationFilterParser()
+		filterNode, err := parser.Parse(filterString)
+		if err != nil {
+			return nil, fmt.Errorf("%w - invalid filter: %w", ErrBadRequest, err)
+		}
+		compiler := opencost.NewAllocationMatchCompiler(nil)
+		apiInputCompile, err = compiler.Compile(filterNode)
+		if err != nil {
+			return nil, fmt.Errorf("%w - failed to compile filter: %w", ErrBadRequest, err)
+		}
 	}
 
 	// Begin with empty response
@@ -1708,22 +1737,12 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 	}
 
 	// Apply allocation filter BEFORE aggregation if provided
-	if filterString != "" {
-		parser := allocation.NewAllocationFilterParser()
-		filterNode, err := parser.Parse(filterString)
-		if err != nil {
-			return nil, fmt.Errorf("invalid filter: %w", err)
-		}
-		compiler := opencost.NewAllocationMatchCompiler(nil)
-		matcher, err := compiler.Compile(filterNode)
-		if err != nil {
-			return nil, fmt.Errorf("failed to compile filter: %w", err)
-		}
+	if apiInputCompile != nil {
 		filteredASR := opencost.NewAllocationSetRange()
 		for _, as := range asr.Allocations {
 			filteredAS := opencost.NewAllocationSet(as.Start(), as.End())
 			for _, alloc := range as.Allocations {
-				if matcher.Matches(alloc) {
+				if apiInputCompile.Matches(alloc) {
 					filteredAS.Set(alloc)
 				}
 			}

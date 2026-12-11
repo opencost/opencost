@@ -5,7 +5,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/unit"
 )
 
-const DefaultClusterPricePerHour float64 = 0.10
+const DefaultClusterPricePerHour float64 = 0.0
 
 const DefaultNetworkLocalEgressPricePerGiB float64 = 0.0
 const DefaultNetworkCrossZoneEgressPricePerGiB float64 = 0.01
@@ -17,6 +17,10 @@ const DefaultNetworkNATGatewayIngressPricePerGiB float64 = 0.045
 const DefaultNodePricePerVCPUHour float64 = 0.031611
 const DefaultNodePricePerRAMGiBHour float64 = 0.004237
 const DefaultNodePricePerGPUHour float64 = 0.95
+
+const DefaultSpotNodePricePerVCPUHour float64 = 0.006655
+const DefaultSpotNodePricePerRAMGiBHour float64 = 0.000892
+const DefaultSpotNodePricePerGPUHour float64 = 0.308
 
 // This was originally set to double that of persistent volume, and it is unclear exactly why.
 // In order to match the legacy pipeline, it is now set to the same as persistent volume pricing
@@ -88,7 +92,9 @@ func GetDefaultNetworkPricing() []*pricing.NetworkPricing {
 func GetDefaultNodePricing() []*pricing.NodePricing {
 	return []*pricing.NodePricing{
 		{
-			Properties: pricing.NodePricingProperties{},
+			Properties: pricing.NodePricingProperties{
+				Provisioning: pricing.ProvisioningOnDemand,
+			},
 			Prices: pricing.Prices{
 				pricing.ResourceCPU: {
 					Unit:  unit.VCPUHour,
@@ -101,6 +107,29 @@ func GetDefaultNodePricing() []*pricing.NodePricing {
 				pricing.ResourceGPU: {
 					Unit:  unit.GPUHour,
 					Price: DefaultNodePricePerGPUHour,
+				},
+				pricing.ResourceStorage: {
+					Unit:  unit.GiBHour,
+					Price: DefaultNodePricePerLocalDiskGiBHour,
+				},
+			},
+		},
+		{
+			Properties: pricing.NodePricingProperties{
+				Provisioning: pricing.ProvisioningSpot,
+			},
+			Prices: pricing.Prices{
+				pricing.ResourceCPU: {
+					Unit:  unit.VCPUHour,
+					Price: DefaultSpotNodePricePerVCPUHour,
+				},
+				pricing.ResourceRAM: {
+					Unit:  unit.GiBHour,
+					Price: DefaultSpotNodePricePerRAMGiBHour,
+				},
+				pricing.ResourceGPU: {
+					Unit:  unit.GPUHour,
+					Price: DefaultSpotNodePricePerGPUHour,
 				},
 				pricing.ResourceStorage: {
 					Unit:  unit.GiBHour,
