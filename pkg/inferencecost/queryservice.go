@@ -2,14 +2,19 @@ package inferencecost
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
+	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/julienschmidt/httprouter"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	proto "github.com/opencost/opencost/core/pkg/protocol"
+	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
+	"github.com/opencost/opencost/pkg/env"
 )
 
 // protocol is the package-level HTTP response helper, mirroring the pattern
@@ -62,17 +67,59 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 			return
 		}
 
+		isAdmin := checkAdminAuthorized(r)
+		if gateErr, denied := userDimensionGate(req, isAdmin); denied {
+			protocol.WriteError(w, gateErr)
+			return
+		}
+
 		setRange, err := qs.query(r.Context(), req)
 		if err != nil {
 			protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
 			return
 		}
 
+		if !exposeUserRows(isAdmin) {
+			setRange.mergeAcrossUsers()
+		}
+
 		// Accumulate all step-windows into a single total set.
 		total := accumulate(setRange.InferenceCostSets)
+		if !exposeUserRows(isAdmin) {
+			total.mergeAcrossUsers()
+		}
 
 		protocol.WriteData(w, total)
 	}
+}
+
+// userDimensionGate reports whether the request may reference the user_id
+// dimension. The two failure modes are deliberately distinct so clients can
+// tell them apart: a disabled INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED
+// flag is 400 (the deployment does not provide what the well-formed query
+// asks for), while missing or wrong admin authentication is 403 (an
+// authorization failure the client may be able to fix by re-authenticating).
+func userDimensionGate(req *QueryRequest, isAdmin bool) (proto.HTTPError, bool) {
+	if !requestReferencesUser(req) {
+		return proto.HTTPError{}, false
+	}
+	if !isInferenceAttributionUserAggregationEnabled() {
+		return protocol.BadRequest("user_id aggregation and filtering requires INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED to be enabled"), true
+	}
+	if !isAdmin {
+		return protocol.Forbidden("user_id aggregation and filtering requires admin authentication"), true
+	}
+	return proto.HTTPError{}, false
+}
+
+// exposeUserRows reports whether a response may carry per-user rows: the
+// caller must be admin AND the deployment must have opted in via
+// INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED. This mirrors
+// userDimensionGate: an admin alone (with the flag disabled) must not see
+// user-level data through tenant or workload filters — the natural-key
+// response carries one row per user — and a non-admin never does.
+func exposeUserRows(isAdmin bool) bool {
+	return isAdmin && isInferenceAttributionUserAggregationEnabled()
 }
 
 // GetInferenceCostTimeseriesHandler returns an httprouter-compatible handler
@@ -94,10 +141,20 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 			return
 		}
 
+		isAdmin := checkAdminAuthorized(r)
+		if gateErr, denied := userDimensionGate(req, isAdmin); denied {
+			protocol.WriteError(w, gateErr)
+			return
+		}
+
 		setRange, err := qs.query(r.Context(), req)
 		if err != nil {
 			protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
 			return
+		}
+
+		if !exposeUserRows(isAdmin) {
+			setRange.mergeAcrossUsers()
 		}
 
 		protocol.WriteData(w, setRange)
@@ -105,10 +162,14 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 }
 
 // query drives the on-demand compute loop for a QueryRequest:
-//  1. Split [Start, End] into Step-sized sub-windows.
-//  2. For each sub-window: collect metrics from Prometheus + allocation layer,
+//  1. Split [Start, End] into Step-sized windows.
+//  2. For each window: collect metrics from Prometheus + allocation layer,
 //     calculate costs, project to the requested cost basis, apply filter, aggregate.
-//  3. Return all sub-window sets in an InferenceCostSetRange.
+//     Each window longer than the sub-step maximum is divided into bounded,
+//     grid-aligned sub-steps (see computeStepWindow) — for every query with
+//     attribution enabled, model-level aggregations included, so the two
+//     views of the same window are computed over the same sub-windows.
+//  3. Return the per-window sets in an InferenceCostSetRange.
 //
 // The caller decides whether to accumulate the range into a single total (/total)
 // or return the per-step sets (/timeseries).
@@ -118,13 +179,20 @@ func (qs *QueryService) query(ctx context.Context, req *QueryRequest) (*Inferenc
 
 	stepStart := req.Start
 	for stepStart.Before(req.End) {
+		// Stop as soon as the client disconnects or the request times out:
+		// each step issues allocation and metric queries, so an abandoned
+		// request must not keep them running.
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("request cancelled at window [%s, %s]: %w", stepStart.Format(time.RFC3339), req.End.Format(time.RFC3339), err)
+		}
+
 		stepEnd := stepStart.Add(req.Step)
 		if stepEnd.After(req.End) {
 			stepEnd = req.End
 		}
 
 		stepWindow := opencost.NewClosedWindow(stepStart, stepEnd)
-		set, err := qs.computeStep(ctx, req, stepWindow)
+		set, err := qs.computeStepWindow(ctx, req, stepWindow)
 		if err != nil {
 			return nil, fmt.Errorf("computing window [%s, %s]: %w", stepStart.Format(time.RFC3339), stepEnd.Format(time.RFC3339), err)
 		}
@@ -139,20 +207,196 @@ func (qs *QueryService) query(ctx context.Context, req *QueryRequest) (*Inferenc
 	}, nil
 }
 
-// computeStep computes inference costs for a single sub-window, projects to
+// defaultMaxAttributionStep is the sub-step bound used when
+// Config.MaxAttributionStep is unset or non-positive.
+const defaultMaxAttributionStep = 5 * time.Minute
+
+// maxAttributionSubSteps bounds the number of sub-steps a single step is
+// divided into, so very long windows enlarge the sub-step instead of issuing
+// an unbounded number of metric queries. 2016 = one week of 5-minute steps.
+const maxAttributionSubSteps = 2016
+
+// shouldSubStep reports whether the request needs sub-stepping. Every query
+// with attribution enabled is sub-stepped, model-level aggregations included:
+// the allocation layer's cost for a window is not additive across arbitrary
+// splits (see computeStepWindow), so the model-level total for a window only
+// reconciles with the dimension rows when both are computed over the same
+// sub-window decomposition. A model-only request over the same window as an
+// attribution request must therefore see the same sub-steps.
+func (qs *QueryService) shouldSubStep(req *QueryRequest) bool {
+	return qs.collector != nil && qs.collector.config != nil &&
+		qs.collector.config.AttributionEnabled
+}
+
+// attributionSubStep returns the sub-step duration for a step of the given
+// length: the configured maximum (default 5m), enlarged when the step would
+// otherwise exceed maxAttributionSubSteps sub-steps. A step shorter than the
+// maximum returns its own duration (computed in a single pass).
+//
+// When enlargement is needed it rounds UP to a whole multiple of the
+// configured maximum, never to a fractional duration: sub-step boundaries
+// must stay on the clock grid of the maximum — itself a whole multiple of
+// the allocation resolution, enforced by DefaultConfig's snapping of a
+// configured value that is not — because each sub-window issues its own
+// allocation query and a boundary that straddles a resolution bucket makes
+// the per-sub-window costs non-additive (see computeStepWindow).
+func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration {
+	sub := defaultMaxAttributionStep
+	if qs.collector != nil && qs.collector.config != nil && qs.collector.config.MaxAttributionStep > 0 {
+		sub = qs.collector.config.MaxAttributionStep
+	}
+	if stepDur > sub {
+		if n := math.Ceil(stepDur.Seconds() / sub.Seconds()); n > maxAttributionSubSteps {
+			k := math.Ceil(n / maxAttributionSubSteps)
+			sub = time.Duration(k) * sub
+		}
+	} else {
+		return stepDur
+	}
+	return sub
+}
+
+// nextSubStepBoundary returns the first sub-step grid boundary strictly
+// after t, where the grid is the clock-aligned multiples of the sub-step
+// duration (for the default 5m sub-step: :00, :05, :10 ... past the epoch).
+func nextSubStepBoundary(t time.Time, sub time.Duration) time.Time {
+	secs := int64(sub.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	return time.Unix(nextGridMultiple(t.Unix(), secs), 0).UTC()
+}
+
+// nextGridMultiple returns the smallest multiple of step strictly greater
+// than n. Division floors (rather than truncating toward zero) so times
+// before the Unix epoch still land on the correct grid multiple.
+func nextGridMultiple(n, step int64) int64 {
+	q := n / step
+	if n < 0 && n%step != 0 {
+		q-- // floor the quotient for negative n
+	}
+	return (q + 1) * step
+}
+
+// computeStepWindow computes one Step-sized window of the request.
+//
+// Windows longer than the sub-step maximum are divided into sub-steps, on
+// the clock grid of the sub-step duration rather than relative to the window
+// start. Attribution is token-proportional, which is only fair while the
+// per-token rate is roughly constant: without sub-stepping, a window mixing
+// activity with idle (or one tenant's burst with another's) spreads cost
+// that one party did not cause onto them, and extending the window
+// retroactively grows earlier results. Sub-stepping bounds that blending and
+// makes the step's result the sum of its sub-windows.
+//
+// The grid alignment is not cosmetic. The allocation layer's data lives in
+// resolution buckets aligned to the clock (PROMETHEUS_QUERY_RESOLUTION_
+// SECONDS, 5m by default — the same granularity as the default sub-step),
+// and its proration for windows that straddle bucket boundaries is not
+// additive: a window counts the bucket containing its start (prorated by
+// overlap) and every fully contained bucket, but drops the bucket containing
+// its end. Sub-steps cut relative to the window start straddle buckets on
+// both sides, and the lab measured a 5-minute sub-window returning ~16% of
+// the cost of the same span aligned to the grid, which the integration
+// tests caught as release-gate reconciliation failures (dimension rows
+// summing far below the model-level total). Aligned to the grid, each
+// sub-window is exactly one resolution bucket and adjacent sub-windows sum
+// precisely to their union.
+//
+// Each sub-window is computed with its own allocation-layer query rather
+// than by scaling the step's whole-window costs by duration. Cost is not
+// uniform in time: usage cost concentrates where traffic ran, and pods that
+// start or stop mid-step should not accrue cost in sub-windows where they
+// did not exist. The price is two ComputeAllocation calls per sub-window,
+// bounded by maxAttributionSubSteps per step.
+func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
+	stepDur := win.End().Sub(*win.Start())
+	if !qs.shouldSubStep(req) || stepDur <= qs.attributionSubStep(stepDur) {
+		return qs.computeStep(ctx, req, win)
+	}
+
+	sub := qs.attributionSubStep(stepDur)
+	merged := newInferenceCostSet(win)
+	subStart := *win.Start()
+	for subStart.Before(*win.End()) {
+		// Check cancellation before every sub-window: this loop can issue
+		// thousands of allocation and metric queries, and a disconnected or
+		// timed-out client must not leave them running.
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("request cancelled at sub-window [%s, %s]: %w", subStart.Format(time.RFC3339), win.End().Format(time.RFC3339), err)
+		}
+
+		// End at the next grid boundary, or at the window end, whichever
+		// comes first: sub-windows are resolution buckets plus at most a
+		// short partial at each end of the window.
+		subEnd := nextSubStepBoundary(subStart, sub)
+		if subEnd.After(*win.End()) {
+			subEnd = *win.End()
+		}
+
+		subSet, err := qs.computeStep(ctx, req, opencost.NewClosedWindow(subStart, subEnd))
+		if err != nil {
+			return nil, fmt.Errorf("computing sub-window [%s, %s]: %w", subStart.Format(time.RFC3339), subEnd.Format(time.RFC3339), err)
+		}
+		mergeSets(merged, subSet)
+		subStart = subEnd
+	}
+
+	return merged, nil
+}
+
+// mergeSets merges src's entries into dst. Both sets must be keyed
+// consistently — i.e. produced by buildStepSet for the same request, so the
+// same aggregation dimensions. dst keeps its own (step-sized) window.
+func mergeSets(dst, src *InferenceCostSet) {
+	for key, resp := range src.InferenceCosts {
+		if existing, ok := dst.InferenceCosts[key]; ok {
+			addResponse(existing, resp)
+		} else {
+			clone := *resp
+			clone.Window = dst.Window
+			dst.InferenceCosts[key] = &clone
+		}
+	}
+}
+
+// computeStep computes inference costs for a single window, projects to
 // the requested cost basis, applies filters, and aggregates.
 func (qs *QueryService) computeStep(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
-	// Collect raw metrics for this sub-window.
-	metrics, err := qs.collector.CollectMetrics(ctx, *win.Start(), *win.End())
+	// Collect raw metrics for this window. Model-only requests skip the
+	// attribution-dimension query entirely: its results are discarded, and
+	// over a long window it downloads raw samples for every producer
+	// identity without the attribution sub-step bound.
+	var modelCosts []*InferenceCost
+	var dimTokens *source.InferenceDimensionResult
+	var err error
+	if namesAttributionDimension(req) && qs.collector.config.AttributionEnabled {
+		modelCosts, dimTokens, err = qs.collector.CollectMetrics(ctx, *win.Start(), *win.End())
+	} else {
+		modelCosts, err = qs.collector.CollectModelMetrics(ctx, *win.Start(), *win.End())
+	}
 	if err != nil {
 		return nil, fmt.Errorf("collecting metrics: %w", err)
 	}
+	return qs.buildStepSet(ctx, req, win, modelCosts, dimTokens)
+}
+
+// buildStepSet runs the calculator and dimension attribution over collected
+// metrics and assembles the aggregated InferenceCostSet for one window.
+func (qs *QueryService) buildStepSet(ctx context.Context, req *QueryRequest, win opencost.Window, modelCosts []*InferenceCost, dimTokens *source.InferenceDimensionResult) (*InferenceCostSet, error) {
 
 	// Compute derived costs (per-million rates, input/output split).
-	qs.calculator.CalculateCosts(metrics)
+	qs.calculator.CalculateCosts(modelCosts)
+
+	var entriesToProcess []*InferenceCost
+	if namesAttributionDimension(req) && qs.collector.config.AttributionEnabled {
+		entriesToProcess, _ = qs.collector.BuildDimensionCosts(modelCosts, dimTokens)
+	} else {
+		entriesToProcess = modelCosts
+	}
 
 	set := newInferenceCostSet(win)
-	for _, ic := range metrics {
+	for _, ic := range entriesToProcess {
 		resp := newInferenceCostResponse(ic, req.CostBasis, win)
 
 		// Apply Phase-1 filter (AND semantics over supported properties).
@@ -166,7 +410,11 @@ func (qs *QueryService) computeStep(ctx context.Context, req *QueryRequest, win 
 		if err != nil {
 			return nil, err
 		}
-		set.InferenceCosts[key] = resp
+		if existing, ok := set.InferenceCosts[key]; ok {
+			addResponse(existing, resp)
+		} else {
+			set.InferenceCosts[key] = resp
+		}
 	}
 
 	// Aggregate into the requested dimensions.
@@ -175,4 +423,84 @@ func (qs *QueryService) computeStep(ctx context.Context, req *QueryRequest, win 
 	}
 
 	return set, nil
+}
+
+func namesAttributionDimension(req *QueryRequest) bool {
+	for _, dim := range req.AggregateBy {
+		if dim == "tenant_id" || dim == "workload_id" || dim == "user_id" {
+			return true
+		}
+	}
+	for _, spec := range req.Filter {
+		if spec.property == "tenant_id" || spec.property == "workload_id" || spec.property == "user_id" {
+			return true
+		}
+	}
+	return false
+}
+
+func requestReferencesUser(req *QueryRequest) bool {
+	for _, dim := range req.AggregateBy {
+		if dim == "user_id" {
+			return true
+		}
+	}
+	for _, f := range req.Filter {
+		if f.property == "user_id" {
+			return true
+		}
+	}
+	return false
+}
+
+func checkAdminAuthorized(r *http.Request) bool {
+	adminToken := env.GetAdminToken()
+	if adminToken == "" {
+		return false
+	}
+	authHeader := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if !strings.HasPrefix(authHeader, prefix) {
+		return false
+	}
+	bearerToken := strings.TrimPrefix(authHeader, prefix)
+	return subtle.ConstantTimeCompare([]byte(bearerToken), []byte(adminToken)) == 1
+}
+
+func (s *InferenceCostSet) mergeAcrossUsers() {
+	if s == nil || len(s.InferenceCosts) == 0 {
+		return
+	}
+	hasUsers := false
+	for _, resp := range s.InferenceCosts {
+		if resp.Properties.UserID != "" {
+			hasUsers = true
+			break
+		}
+	}
+	if !hasUsers {
+		return
+	}
+
+	merged := make(map[string]*InferenceCostResponse)
+	for _, resp := range s.InferenceCosts {
+		clone := *resp
+		clone.Properties.UserID = ""
+		key, _ := aggKey(clone.Properties, nil)
+		if existing, ok := merged[key]; ok {
+			addResponse(existing, &clone)
+		} else {
+			merged[key] = &clone
+		}
+	}
+	s.InferenceCosts = merged
+}
+
+func (sr *InferenceCostSetRange) mergeAcrossUsers() {
+	if sr == nil {
+		return
+	}
+	for _, set := range sr.InferenceCostSets {
+		set.mergeAcrossUsers()
+	}
 }

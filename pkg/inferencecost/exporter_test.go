@@ -19,6 +19,11 @@ func newTestExporter(t *testing.T) (*Exporter, *prometheus.Registry) {
 		e.totalCost,
 		e.costPerMillionTokens,
 		e.cacheSavingsFraction,
+		e.dimensionCost,
+		e.unmatchedKeys,
+		e.tokenCoverage,
+		e.identityCoverage,
+		e.estimatedTokenShare,
 	} {
 		if err := reg.Register(c); err != nil {
 			t.Fatalf("failed to register collector: %v", err)
@@ -267,5 +272,367 @@ func TestExporter_Values(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestExporter_DimensionCost(t *testing.T) {
+	e, reg := newTestExporter(t)
+	now := time.Now()
+	mc := sampleMetric(AllocationMethodComputeTime)
+
+	dimA := &InferenceCost{
+		Properties: InferenceCostProperties{
+			ModelName:  "meta-llama/Llama-3.1-8B",
+			Namespace:  "llm-prod",
+			TenantID:   "tenant-a",
+			WorkloadID: "w1",
+			UserID:     "", // Empty user_id
+		},
+		AllocationTotalCost: 2.5,
+		UsageTotalCost:      0.6,
+		PromptTokens:        500000,
+		GenerationTokens:    100000,
+		TotalTokens:         600000,
+	}
+	dimA.Window.Start = now.Add(-1 * time.Hour)
+	dimA.Window.End = now
+
+	dimRem := &InferenceCost{
+		Properties: InferenceCostProperties{
+			ModelName:  "meta-llama/Llama-3.1-8B",
+			Namespace:  "llm-prod",
+			TenantID:   "__unmetered__",
+			WorkloadID: "",
+			UserID:     "",
+		},
+		AllocationTotalCost: 1.5,
+		UsageTotalCost:      0.4,
+		PromptTokens:        300000,
+		GenerationTokens:    100000,
+		TotalTokens:         400000,
+	}
+	dimRem.Window.Start = now.Add(-1 * time.Hour)
+	dimRem.Window.End = now
+
+	e.Export([]*InferenceCost{mc}, []*InferenceCost{dimA, dimRem})
+
+	mfs, _ := reg.Gather()
+	foundTenantA := false
+	foundRem := false
+	for _, mf := range mfs {
+		if mf.GetName() != "llm_dimension_hourly_cost" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			labels := make(map[string]string)
+			for _, lp := range m.GetLabel() {
+				labels[lp.GetName()] = lp.GetValue()
+			}
+			if labels["tenant_id"] == "tenant-a" && labels["cost_basis"] == "allocation" {
+				foundTenantA = true
+				if labels["user_id"] != "" {
+					t.Errorf("expected empty user_id label, got %q", labels["user_id"])
+				}
+				if !floatEq(m.GetGauge().GetValue(), 2.5) {
+					t.Errorf("tenant-a hourly cost want 2.5 got %f", m.GetGauge().GetValue())
+				}
+			}
+			if labels["tenant_id"] == "__unmetered__" && labels["cost_basis"] == "allocation" {
+				foundRem = true
+				if !floatEq(m.GetGauge().GetValue(), 1.5) {
+					t.Errorf("remainder hourly cost want 1.5 got %f", m.GetGauge().GetValue())
+				}
+			}
+		}
+	}
+
+	if !foundTenantA {
+		t.Errorf("llm_dimension_hourly_cost for tenant-a not found")
+	}
+	if !foundRem {
+		t.Errorf("llm_dimension_hourly_cost for __unmetered__ not found")
+	}
+}
+
+func TestExporter_UnmatchedKeys(t *testing.T) {
+	e, reg := newTestExporter(t)
+	e.ExportUnmatchedKeys(map[string]float64{
+		"litellm-gateway": 5.0,
+	})
+
+	mfs, _ := reg.Gather()
+	found := false
+	for _, mf := range mfs {
+		if mf.GetName() == "llm_dimension_unmatched_keys" {
+			for _, m := range mf.GetMetric() {
+				for _, lp := range m.GetLabel() {
+					if lp.GetName() == "producer" && lp.GetValue() == "litellm-gateway" {
+						found = true
+						if !floatEq(m.GetGauge().GetValue(), 5.0) {
+							t.Errorf("unmatched keys count want 5.0 got %f", m.GetGauge().GetValue())
+						}
+					}
+				}
+			}
+		}
+	}
+	if !found {
+		t.Errorf("llm_dimension_unmatched_keys for litellm-gateway not found")
+	}
+}
+
+func TestExporter_CoverageAndEstimatedShare(t *testing.T) {
+	e, reg := newTestExporter(t)
+	now := time.Now()
+	mc := sampleMetric(AllocationMethodComputeTime)
+	mc.PromptTokens = 1000000
+	mc.GenerationTokens = 200000
+
+	dimA := &InferenceCost{
+		Properties: InferenceCostProperties{
+			ModelName:  "meta-llama/Llama-3.1-8B",
+			Namespace:  "llm-prod",
+			TenantID:   "tenant-a",
+			WorkloadID: "w1",
+		},
+		PromptTokens:              800000,
+		GenerationTokens:          160000,
+		TotalTokens:               960000,
+		EstimatedPromptTokens:     80000,
+		EstimatedCompletionTokens: 16000,
+	}
+	dimA.Window.Start = now.Add(-1 * time.Hour)
+	dimA.Window.End = now
+
+	e.Export([]*InferenceCost{mc}, []*InferenceCost{dimA})
+
+	mfs, _ := reg.Gather()
+	var foundInputCov, foundOutputCov, foundIdentCov, foundEstShare bool
+	for _, mf := range mfs {
+		switch mf.GetName() {
+		case "llm_dimension_token_coverage":
+			for _, m := range mf.GetMetric() {
+				for _, lp := range m.GetLabel() {
+					if lp.GetName() == "direction" && lp.GetValue() == "input" {
+						foundInputCov = true
+						if !floatEq(m.GetGauge().GetValue(), 0.8) {
+							t.Errorf("input coverage want 0.8 got %f", m.GetGauge().GetValue())
+						}
+					} else if lp.GetName() == "direction" && lp.GetValue() == "output" {
+						foundOutputCov = true
+						if !floatEq(m.GetGauge().GetValue(), 0.8) {
+							t.Errorf("output coverage want 0.8 got %f", m.GetGauge().GetValue())
+						}
+					}
+				}
+			}
+		case "llm_dimension_identity_coverage":
+			foundIdentCov = true
+			val := mf.GetMetric()[0].GetGauge().GetValue()
+			if !floatEq(val, 1.0) {
+				t.Errorf("identity coverage want 1.0 got %f", val)
+			}
+		case "llm_dimension_estimated_token_share":
+			foundEstShare = true
+			val := mf.GetMetric()[0].GetGauge().GetValue()
+			// (80k + 16k) / 960k = 96k / 960k = 0.1
+			if !floatEq(val, 0.1) {
+				t.Errorf("estimated token share want 0.1 got %f", val)
+			}
+		}
+	}
+
+	if !foundInputCov || !foundOutputCov {
+		t.Errorf("missing token coverage metrics: input=%v output=%v", foundInputCov, foundOutputCov)
+	}
+	if !foundIdentCov {
+		t.Errorf("missing identity coverage metric")
+	}
+	if !foundEstShare {
+		t.Errorf("missing estimated token share metric")
+	}
+}
+
+// --- user_id gating on /metrics ---
+
+// sampleDimRow builds a dimension row for the export tests: a 1-hour window
+// so the hourly cost equals the raw cost.
+func sampleDimRow(user string, allocCost float64) *InferenceCost {
+	now := time.Now()
+	ic := &InferenceCost{
+		Properties: InferenceCostProperties{
+			ModelName:  "gemma",
+			Namespace:  "llm-prod",
+			TenantID:   "acme",
+			WorkloadID: "rag",
+			UserID:     user,
+		},
+		AllocationTotalCost: allocCost,
+		UsageTotalCost:      allocCost / 2,
+		PromptTokens:        1000,
+		GenerationTokens:    1000,
+		TotalTokens:         2000,
+	}
+	ic.Window.Start = now.Add(-time.Hour)
+	ic.Window.End = now
+	return ic
+}
+
+// dimensionCostSeries gathers llm_dimension_hourly_cost from the registry and
+// returns (user_id, cost_basis) -> value, so tests can assert both the label
+// values present and their gauge values.
+func dimensionCostSeries(t *testing.T, reg *prometheus.Registry) map[string]float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	out := map[string]float64{}
+	for _, mf := range mfs {
+		if mf.GetName() != "llm_dimension_hourly_cost" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			user, basis := "", ""
+			for _, lp := range m.GetLabel() {
+				switch lp.GetName() {
+				case "user_id":
+					user = lp.GetValue()
+				case "cost_basis":
+					basis = lp.GetValue()
+				}
+			}
+			out["user="+user+"/basis="+basis] = m.GetGauge().GetValue()
+		}
+	}
+	return out
+}
+
+// /metrics is unauthenticated: with user aggregation disabled (the default),
+// per-user identities must not be published. Rows are collapsed across users
+// like the API's non-admin mergeAcrossUsers, so the totals are preserved.
+func TestExporter_UserIdGated_OffCollapsesUsers(t *testing.T) {
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "false")
+	e, reg := newTestExporter(t)
+
+	dims := []*InferenceCost{
+		sampleDimRow("alice", 2.0),
+		sampleDimRow("bob", 4.0),
+	}
+	e.Export([]*InferenceCost{sampleMetric(AllocationMethodComputeTime)}, dims)
+
+	series := dimensionCostSeries(t, reg)
+	if len(series) != 2 { // one identity x two cost bases
+		t.Fatalf("expected 2 collapsed series, got %d: %v", len(series), series)
+	}
+	for key := range series {
+		if strings.Contains(key, "user=alice") || strings.Contains(key, "user=bob") {
+			t.Errorf("per-user series leaked to /metrics with aggregation disabled: %s", key)
+		}
+	}
+	if got := series["user=/basis=allocation"]; got != 6.0 {
+		t.Errorf("collapsed allocation cost want 6.0 (2+4 over 1h), got %f", got)
+	}
+	if got := series["user=/basis=usage"]; got != 3.0 {
+		t.Errorf("collapsed usage cost want 3.0, got %f", got)
+	}
+}
+
+// With the operator opt-in enabled, per-user series are exported as-is.
+func TestExporter_UserIdGated_OnExportsPerUser(t *testing.T) {
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "true")
+	e, reg := newTestExporter(t)
+
+	dims := []*InferenceCost{
+		sampleDimRow("alice", 2.0),
+		sampleDimRow("bob", 4.0),
+	}
+	e.Export([]*InferenceCost{sampleMetric(AllocationMethodComputeTime)}, dims)
+
+	series := dimensionCostSeries(t, reg)
+	if len(series) != 4 { // two users x two cost bases
+		t.Fatalf("expected 4 per-user series, got %d: %v", len(series), series)
+	}
+	if got := series["user=alice/basis=allocation"]; got != 2.0 {
+		t.Errorf("alice allocation want 2.0, got %f", got)
+	}
+	if got := series["user=bob/basis=allocation"]; got != 4.0 {
+		t.Errorf("bob allocation want 4.0, got %f", got)
+	}
+}
+
+// Rows sharing a (model, namespace, tenant, workload) identity merge across
+// users — including an existing user-less row, matching the API's
+// mergeAcrossUsers, which re-keys by the natural key after clearing UserID.
+// A row with a different workload stays separate. Input without any user
+// identity is returned as the same slice, untouched.
+func TestCollapseUsers(t *testing.T) {
+	noUser := sampleDimRow("", 1.0) // same tenant/workload as alice and bob
+	otherWorkload := sampleDimRow("carol", 7.0)
+	otherWorkload.Properties.WorkloadID = "batch"
+
+	got := collapseUsers([]*InferenceCost{
+		sampleDimRow("alice", 2.0),
+		noUser,
+		sampleDimRow("bob", 3.0),
+		otherWorkload,
+	})
+	if len(got) != 2 {
+		t.Fatalf("expected 2 rows after collapse, got %d", len(got))
+	}
+
+	var merged, batch *InferenceCost
+	for _, r := range got {
+		if r.Properties.UserID != "" {
+			t.Errorf("collapsed row still carries user identity %q", r.Properties.UserID)
+		}
+		switch r.Properties.WorkloadID {
+		case "rag":
+			merged = r
+		case "batch":
+			batch = r
+		}
+	}
+	if merged == nil || batch == nil {
+		t.Fatalf("expected merged rag row and separate batch row, got %+v", got)
+	}
+
+	// alice + bob + the user-less row merge: 2 + 3 + 1 = 6.
+	if merged.AllocationTotalCost != 6.0 {
+		t.Errorf("merged allocation cost want 6.0, got %f", merged.AllocationTotalCost)
+	}
+	if merged.PromptTokens != 3000 || merged.GenerationTokens != 3000 {
+		t.Errorf("merged tokens want 3000/3000, got %f/%f", merged.PromptTokens, merged.GenerationTokens)
+	}
+
+	// A different workload keeps its own row, still without the user identity.
+	if batch.AllocationTotalCost != 7.0 {
+		t.Errorf("batch allocation cost want 7.0, got %f", batch.AllocationTotalCost)
+	}
+
+	// Input without any user identity is returned unchanged (same slice).
+	untouched := []*InferenceCost{noUser, batch}
+	if collapseUsers(untouched) == nil {
+		t.Error("expected unchanged slice")
+	}
+}
+
+// Dimension rows that share a label set must accumulate on the gauge rather
+// than overwrite each other, so a label collision can never silently drop
+// cost. (The collector normalizes producer-supplied reserved identities; this
+// is the exporter-side safety net.)
+func TestExporter_DimensionRowsWithIdenticalLabelsSum(t *testing.T) {
+	// User aggregation on, so the two rows are not collapsed first and the
+	// gauge's Add is what sums them.
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "true")
+	e, reg := newTestExporter(t)
+
+	a := sampleDimRow("alice", 2.0)
+	b := sampleDimRow("alice", 3.0) // same labels as a
+	e.Export([]*InferenceCost{sampleMetric(AllocationMethodComputeTime)}, []*InferenceCost{a, b})
+
+	series := dimensionCostSeries(t, reg)
+	if got := series["user=alice/basis=allocation"]; got != 5.0 {
+		t.Errorf("identical-label rows want summed value 5.0, got %f (series: %v)", got, series)
 	}
 }

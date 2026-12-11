@@ -1,6 +1,11 @@
 package inferencecost
 
-import "time"
+import (
+	"time"
+
+	"github.com/opencost/opencost/core/pkg/attribution"
+	"github.com/opencost/opencost/core/pkg/log"
+)
 
 // CostBasis defines whether costs are usage-based or allocation-based.
 type CostBasis string
@@ -51,6 +56,11 @@ type InferenceCostProperties struct {
 	ControllerKind string
 	Container      string
 	WorkloadType   string
+
+	// Attribution dimensions (empty when not broken down by dimension)
+	UserID     string
+	TenantID   string
+	WorkloadID string
 }
 
 // InferenceCost holds all cost data for a single model/namespace over a
@@ -118,8 +128,24 @@ type InferenceCost struct {
 	// Per-million output tokens, using GenerationTokens as denominator.
 	OutputCostPerMillionTokens map[CostBasis]float64
 
+	// Estimated subtotals from attribution series
+	EstimatedPromptTokens     float64
+	EstimatedCompletionTokens float64
+
+	// Approximate indicates whether this cost entry was resolved by proportional split or over-attribution scaling.
+	Approximate bool
+
 	Timestamp time.Time
 }
+
+// ProducerScope and ProducerMapping are the attribution producer-mapping
+// configuration, shared with the metrics sources that query attribution
+// series. The definition lives in core/pkg/attribution so the collector and
+// the sources parse the same file format with one implementation; the
+// aliases preserve this package's exported API.
+type ProducerScope = attribution.ProducerScope
+
+type ProducerMapping = attribution.ProducerMapping
 
 // Config holds configuration for the inference cost collector.
 type Config struct {
@@ -151,6 +177,48 @@ type Config struct {
 	// OutputTokenCostMultiplier is the output/input cost ratio used when
 	// AllocationMode is "multiplier".
 	OutputTokenCostMultiplier float64
+
+	// Attribution settings
+	AttributionEnabled                  bool
+	AttributionConfigPath               string
+	AttributionInputTokensSeries        string
+	AttributionOutputTokensSeries       string
+	AttributionInputTokensEstSeries     string
+	AttributionOutputTokensEstSeries    string
+	AttributionTenantLabel              string
+	AttributionWorkloadLabel            string
+	AttributionUserLabel                string
+	AttributionModelLabel               string
+	AttributionNamespaceLabel           string
+	AttributionNamespaceMap             string
+	AttributionUserSentinel             string
+	AttributionIdentitySentinel         string
+	AttributionCoverageThreshold        float64
+	AttributionOverattributionTolerance float64
+	AttributionReferenceEngine          string
+	AttributionUserAggregationEnabled   bool
+
+	// MaxAttributionStep bounds the sub-step duration used for dimension
+	// attribution over long windows. Token-proportional attribution is only
+	// fair while the per-token rate is roughly constant, so windows that
+	// request attribution dimensions are divided into sub-steps of at most
+	// this length; cost incurred in sub-steps with no attributed traffic
+	// cannot be smeared onto token senders active elsewhere in the window.
+	// Configurable via INFERENCE_COST_MAX_STEP. Default 5 minutes.
+	//
+	// The effective value is always a whole multiple of the allocation
+	// resolution (PROMETHEUS_QUERY_RESOLUTION_SECONDS): DefaultConfig snaps
+	// a configured value that is not, because sub-step boundaries must land
+	// on the resolution buckets for the per-sub-window allocation costs to
+	// be additive (see snapMaxAttributionStep).
+	MaxAttributionStep time.Duration
+
+	// AttributionIdleWorkloadID optionally names the workload that owns idle
+	// (non-token-driven) engine cost — e.g. a keep-alive workload holding
+	// engine capacity between bursts. When empty, idle cost is reported under
+	// the "__idle__" sentinel tenant. Configurable via
+	// INFERENCE_ATTRIBUTION_IDLE_WORKLOAD_ID.
+	AttributionIdleWorkloadID string
 }
 
 const (
@@ -165,15 +233,71 @@ const (
 
 // DefaultConfig returns a Config populated from environment variables via the
 // env package. Callers should check Enabled before starting the collector.
+// snappedMaxAttributionStep reads the configured sub-step maximum and rounds
+// it up to a whole multiple of the allocation resolution, logging a warning
+// when the configured value had to be adjusted.
+func snappedMaxAttributionStep() time.Duration {
+	step := getInferenceCostMaxStep()
+	resolution := getPrometheusQueryResolution()
+	snapped := snapMaxAttributionStep(step, resolution)
+	if snapped != step {
+		log.Warnf("InferenceCost: INFERENCE_COST_MAX_STEP=%s is not a multiple of the allocation "+
+			"resolution PROMETHEUS_QUERY_RESOLUTION_SECONDS=%s; using %s so sub-step boundaries "+
+			"stay on resolution buckets and per-sub-window allocation costs stay additive",
+			step, resolution, snapped)
+	}
+	return snapped
+}
+
+// snapMaxAttributionStep rounds step up to the smallest multiple of
+// resolution that is at least as long. Sub-step boundaries must land on the
+// allocation layer's resolution buckets: each sub-window issues its own
+// allocation query, and the layer drops the trailing partial bucket of every
+// window, so a sub-step that cuts across buckets makes the per-sub-window
+// costs non-additive and undercharges even continuously running pods. A
+// sub-step finer than the resolution buys nothing — allocation costs cannot
+// be resolved finer than their buckets — so rounding up loses no precision.
+// Non-positive inputs are returned unchanged and left to the existing
+// default handling.
+func snapMaxAttributionStep(step, resolution time.Duration) time.Duration {
+	if step <= 0 || resolution <= 0 {
+		return step
+	}
+	if step%resolution == 0 {
+		return step
+	}
+	return ((step + resolution - 1) / resolution) * resolution
+}
+
 func DefaultConfig() *Config {
 	return &Config{
-		PrometheusURL:             getPrometheusURL(),
-		CollectionInterval:        getCollectionInterval(),
-		Enabled:                   isInferenceCostEnabled(),
-		ModelLabel:                getModelLabel(),
-		SharedInfraLabel:          getSharedInfraLabel(),
-		SharedInfraLabelValue:     getSharedInfraLabelValue(),
-		AllocationMode:            AllocationModeComputeTime,
-		OutputTokenCostMultiplier: defaultOutputTokenCostMultiplier,
+		PrometheusURL:                       getPrometheusURL(),
+		CollectionInterval:                  getCollectionInterval(),
+		Enabled:                             isInferenceCostEnabled(),
+		ModelLabel:                          getModelLabel(),
+		SharedInfraLabel:                    getSharedInfraLabel(),
+		SharedInfraLabelValue:               getSharedInfraLabelValue(),
+		AllocationMode:                      AllocationModeComputeTime,
+		OutputTokenCostMultiplier:           defaultOutputTokenCostMultiplier,
+		AttributionEnabled:                  isInferenceAttributionEnabled(),
+		AttributionConfigPath:               getAttributionConfigPath(),
+		AttributionInputTokensSeries:        getAttributionInputTokensSeries(),
+		AttributionOutputTokensSeries:       getAttributionOutputTokensSeries(),
+		AttributionInputTokensEstSeries:     getAttributionInputTokensEstimatedSeries(),
+		AttributionOutputTokensEstSeries:    getAttributionOutputTokensEstimatedSeries(),
+		AttributionTenantLabel:              getAttributionTenantLabel(),
+		AttributionWorkloadLabel:            getAttributionWorkloadLabel(),
+		AttributionUserLabel:                getAttributionUserLabel(),
+		AttributionModelLabel:               getAttributionModelLabel(),
+		AttributionNamespaceLabel:           getAttributionNamespaceLabel(),
+		AttributionNamespaceMap:             getAttributionNamespaceMap(),
+		AttributionUserSentinel:             getAttributionUserSentinel(),
+		AttributionIdentitySentinel:         getAttributionIdentitySentinel(),
+		AttributionCoverageThreshold:        getAttributionCoverageThreshold(),
+		AttributionOverattributionTolerance: getAttributionOverattributionTolerance(),
+		AttributionReferenceEngine:          getAttributionReferenceEngine(),
+		AttributionUserAggregationEnabled:   isInferenceAttributionUserAggregationEnabled(),
+		MaxAttributionStep:                  snappedMaxAttributionStep(),
+		AttributionIdleWorkloadID:           getAttributionIdleWorkloadID(),
 	}
 }

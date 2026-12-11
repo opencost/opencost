@@ -2,12 +2,15 @@ package prom
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/attribution"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
+	"github.com/opencost/opencost/modules/prometheus-source/pkg/env"
 )
 
 // QueryInferencePromptTokens implements MetricsQuerier.QueryInferencePromptTokens
@@ -135,6 +138,401 @@ func (pds *PrometheusMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *sou
 	return source.NewFuture(decodeInferenceCacheConfigResult, resultsChan)
 }
 
+// QueryInferenceDimensionTokens implements MetricsQuerier.QueryInferenceDimensionTokens
+func (pds *PrometheusMetricsQuerier) QueryInferenceDimensionTokens(start, end time.Time) *source.Future[source.InferenceDimensionResult] {
+	if !env.IsInferenceAttributionEnabled() {
+		return source.NewFutureFrom([]*source.InferenceDimensionResult{{
+			Values: make(map[source.InferenceDimensionKey]*source.InferenceDimensionTokens),
+		}})
+	}
+
+	mappings, err := loadProducerMappings()
+	if err != nil || len(mappings) == 0 {
+		if err != nil {
+			log.Errorf("InferenceCost: failed to load attribution configuration: %v", err)
+		}
+		return source.NewFutureFrom([]*source.InferenceDimensionResult{{
+			Values: make(map[source.InferenceDimensionKey]*source.InferenceDimensionTokens),
+		}})
+	}
+
+	ctx := pds.promContexts.NewNamedContext(ClusterContextName)
+	resultsChan := make(source.QueryResultsChan, 1)
+
+	go func() {
+		values := make(map[source.InferenceDimensionKey]*source.InferenceDimensionTokens)
+
+		for _, mapping := range mappings {
+			if mapping.InputTokensSeries != "" {
+				if err := queryDimensionSeries(ctx, mapping, mapping.InputTokensSeries, start, end, true, false, values); err != nil {
+					log.Warnf("InferenceCost: query input tokens series %s failed for producer %s: %v", mapping.InputTokensSeries, mapping.Name, err)
+				}
+			}
+			if mapping.OutputTokensSeries != "" {
+				if err := queryDimensionSeries(ctx, mapping, mapping.OutputTokensSeries, start, end, false, false, values); err != nil {
+					log.Warnf("InferenceCost: query output tokens series %s failed for producer %s: %v", mapping.OutputTokensSeries, mapping.Name, err)
+				}
+			}
+			if mapping.InputTokensEstimatedSeries != "" {
+				if err := queryDimensionSeries(ctx, mapping, mapping.InputTokensEstimatedSeries, start, end, true, true, values); err != nil {
+					log.Warnf("InferenceCost: query estimated input tokens series %s failed for producer %s: %v", mapping.InputTokensEstimatedSeries, mapping.Name, err)
+				}
+			}
+			if mapping.OutputTokensEstimatedSeries != "" {
+				if err := queryDimensionSeries(ctx, mapping, mapping.OutputTokensEstimatedSeries, start, end, false, true, values); err != nil {
+					log.Warnf("InferenceCost: query estimated output tokens series %s failed for producer %s: %v", mapping.OutputTokensEstimatedSeries, mapping.Name, err)
+				}
+			}
+		}
+
+		results := dimensionMapToQueryResults(values)
+		resultsChan <- &source.QueryResults{Results: results}
+	}()
+
+	return source.NewFuture(source.DecodeInferenceDimensionResult, resultsChan)
+}
+
+// loadProducerMappings returns the attribution producer mappings: from the
+// config file (memoized on its modification time — this runs per attribution
+// sub-window, so re-reading the file per call would cost hundreds of reads
+// and parses per long query), or from the environment when no file is set.
+// The mapping types and file format are shared with the inference-cost
+// collector via core/pkg/attribution, so the two cannot diverge.
+func loadProducerMappings() ([]*attribution.ProducerMapping, error) {
+	configPath := env.GetInferenceAttributionConfigPath()
+	if configPath != "" {
+		return attribution.LoadFileCached(configPath)
+	}
+
+	inputSeries := env.GetInferenceAttributionInputTokensSeries()
+	outputSeries := env.GetInferenceAttributionOutputTokensSeries()
+	inputEstSeries := env.GetInferenceAttributionInputTokensEstimatedSeries()
+	outputEstSeries := env.GetInferenceAttributionOutputTokensEstimatedSeries()
+	// A producer configured with only estimated-token series is valid: the
+	// estimated series are queried and counted in the attribution totals, so
+	// all four series must be checked before concluding nothing is configured.
+	if inputSeries == "" && outputSeries == "" && inputEstSeries == "" && outputEstSeries == "" {
+		return nil, nil
+	}
+
+	mapping := &attribution.ProducerMapping{
+		Name:                        "default",
+		InputTokensSeries:           inputSeries,
+		OutputTokensSeries:          outputSeries,
+		InputTokensEstimatedSeries:  inputEstSeries,
+		OutputTokensEstimatedSeries: outputEstSeries,
+		TenantLabel:                 env.GetInferenceAttributionTenantLabel(),
+		WorkloadLabel:               env.GetInferenceAttributionWorkloadLabel(),
+		UserLabel:                   env.GetInferenceAttributionUserLabel(),
+		ModelLabel:                  env.GetInferenceAttributionModelLabel(),
+		NamespaceLabel:              env.GetInferenceAttributionNamespaceLabel(),
+		IdentitySentinel:            env.GetInferenceAttributionIdentitySentinel(),
+		UserSentinel:                env.GetInferenceAttributionUserSentinel(),
+	}
+	attribution.ApplyDefaults(mapping)
+	return []*attribution.ProducerMapping{mapping}, nil
+}
+
+// seriesIdentity returns a stable identifier for a Prometheus series built from
+// all of its labels except the metric name. The metric name may or may not be
+// kept by the query depending on the Prometheus version, so it is excluded.
+// Each label name and value is quoted so that separators inside values cannot
+// make two different label sets produce the same identity.
+func seriesIdentity(metric map[string]interface{}) string {
+	parts := make([]string, 0, len(metric))
+	for k, v := range metric {
+		if k == "__name__" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%q=%q", k, fmt.Sprintf("%v", v)))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
+}
+
+// counterIncrease returns the increase of a counter across the ordered samples,
+// starting from the baseline value. Every drop between consecutive samples is
+// a counter reset, after which the new sample value is the post-reset
+// activity, so resets in the middle of the window are not lost.
+func counterIncrease(baseline float64, samples []*util.Vector) float64 {
+	prev := baseline
+	total := 0.0
+	for _, s := range samples {
+		if s.Value >= prev {
+			total += s.Value - prev
+		} else {
+			total += s.Value
+		}
+		prev = s.Value
+	}
+	return total
+}
+
+// maxRawSampleChunkSeconds bounds the raw-sample range query in
+// queryDimensionSeriesDeltas. The reset-aware delta needs every sample in the
+// window, but a single query over a long window downloads an unbounded number
+// of samples — a 30-day window at a 15s scrape is ~173k samples per series
+// per counter. Windows longer than the chunk are walked in consecutive
+// chunks, accumulating the increase and carrying each series' last sample
+// value into the next chunk as its baseline, so reset-awareness is preserved
+// with bounded memory. A var (not a const) so tests can shrink it.
+var maxRawSampleChunkSeconds int64 = 6 * 3600
+
+// queryDimensionSeriesDeltas returns, for every series of a counter, the exact
+// increase between start and end together with the series' labels.
+//
+// It deliberately does not use increase(metric[Ns]). increase() extrapolates
+// the samples inside the window to the whole window, so a window holding only
+// a couple of scrapes overstates a single step in the counter by up to
+// window/scrape-interval (2x for a 60s window and a 30s scrape). Instead the
+// raw samples in the window are fetched and the increase is summed between
+// consecutive samples, starting from last_over_time at the window start, so the
+// result is exact and counter resets anywhere in the window are accounted for.
+// Long windows are fetched in chunks of at most maxRawSampleChunkSeconds (see
+// there for why), accumulating per series across chunks.
+//
+// The delta is taken per series, before any grouping, so a counter reset on one
+// replica does not corrupt the others. A series with no sample at the start of
+// the window is treated as new (start value 0).
+// clusterScopedMetric returns the metric selector scoped to this cluster's
+// series when a cluster filter is configured (CURRENT_CLUSTER_ID_FILTER_
+// ENABLED). The inference queries build dimension identities from the series
+// labels without the cluster label, so against a shared Prometheus endpoint
+// an unscoped selector would merge other clusters' traffic into this
+// cluster's tenant costs.
+func clusterScopedMetric(ctx *Context, metric string) string {
+	if f := ctx.config.ClusterFilter; f != "" {
+		return metric + "{" + f + "}"
+	}
+	return metric
+}
+
+func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Time) ([]*source.QueryResult, []float64, error) {
+	effectiveEnd := end
+	if now := time.Now(); end.After(now) {
+		effectiveEnd = now
+	}
+	startUnix := start.Unix()
+	endUnix := effectiveEnd.Unix()
+
+	// The span is derived from the pinned integer endpoints, NOT by
+	// truncating the fractional duration: the chunk ranges below tile
+	// (startUnix, endUnix] exactly, so an increment scraped near a
+	// fractional boundary — a now-clamped window end, or a sub-step enlarged
+	// by the long-window cap to a fractional duration — cannot fall between
+	// the two independent truncations. With a truncated duration (say 59 for
+	// 59.9 elapsed seconds between .9 and .8 fractional endpoints) the walk
+	// stopped a full second short of endUnix and the last increment was
+	// lost. Windows whose pinned endpoints coincide span less than a second
+	// and carry no computable delta.
+	windowSeconds := endUnix - startUnix
+	if windowSeconds < 1 {
+		return []*source.QueryResult{}, []float64{}, nil
+	}
+
+	// Baseline at the window start: the series' last sample before the window
+	// opens lies within one scrape interval of the start, so the lookback is
+	// sized to the window duration — the same assumption the chunked sample
+	// queries make (a scrape interval longer than the window leaves the window
+	// without samples anyway, so no delta can be computed for it either way).
+	// A stale sample found by the wider lookback is the correct baseline for a
+	// monotonic counter: a series with no in-window samples is excluded by the
+	// chunk queries, and a reset between the baseline and the window is
+	// handled by counterIncrease.
+	startLookbackSeconds := windowSeconds
+	if startLookbackSeconds < minBoundaryLookbackSeconds {
+		startLookbackSeconds = minBoundaryLookbackSeconds
+	}
+	startQuery := fmt.Sprintf("last_over_time(%s[%ds] @ %d)", clusterScopedMetric(ctx, metric), startLookbackSeconds, startUnix)
+	rawStart, _, err := ctx.query(startQuery, effectiveEnd)
+	if err != nil {
+		return nil, nil, fmt.Errorf("start-of-window query for %s: %w", metric, err)
+	}
+	startResults := NewQueryResults(startQuery, rawStart, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
+	if startResults.Error != nil {
+		return nil, nil, startResults.Error
+	}
+
+	startValues := make(map[string]float64, len(startResults.Results))
+	for _, r := range startResults.Results {
+		if len(r.Values) == 0 {
+			continue
+		}
+		startValues[seriesIdentity(r.Metric)] = r.Values[0].Value
+	}
+
+	// Raw samples inside the window, in bounded chunks, so a series that was
+	// active earlier in the window but is idle at its end is still found and
+	// resets are visible — without downloading an unbounded number of samples
+	// for long windows. Chunk boundaries are derived from the integer window
+	// span so sub-second drift between start/end time.Time values cannot
+	// spawn a degenerate trailing chunk.
+	chunkSeconds := windowSeconds
+	if chunkSeconds > maxRawSampleChunkSeconds {
+		chunkSeconds = maxRawSampleChunkSeconds
+	}
+
+	// seriesState accumulates one series' increase across chunks: prev is the
+	// last observed sample value (the baseline before the first chunk), and
+	// result keeps the labels of the first chunk that observed the series.
+	type seriesState struct {
+		result *source.QueryResult
+		prev   float64
+		total  float64
+	}
+	states := make(map[string]*seriesState)
+
+	for offset := int64(0); offset < windowSeconds; {
+		chunkDur := chunkSeconds
+		if remaining := windowSeconds - offset; remaining < chunkDur {
+			chunkDur = remaining
+		}
+		if chunkDur < 1 {
+			chunkDur = 1
+		}
+		chunkStart := start.Add(time.Duration(offset) * time.Second)
+		chunkEnd := chunkStart.Add(time.Duration(chunkDur) * time.Second)
+
+		chunkQuery := fmt.Sprintf("%s[%ds] @ %d", clusterScopedMetric(ctx, metric), chunkDur, chunkEnd.Unix())
+		rawChunk, _, err := ctx.query(chunkQuery, chunkEnd)
+		if err != nil {
+			return nil, nil, fmt.Errorf("window query for %s: %w", metric, err)
+		}
+		chunkResults := NewQueryResults(chunkQuery, rawChunk, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
+		if chunkResults.Error != nil {
+			return nil, nil, chunkResults.Error
+		}
+
+		for _, r := range chunkResults.Results {
+			if len(r.Values) == 0 {
+				continue
+			}
+			id := seriesIdentity(r.Metric)
+			st, ok := states[id]
+			if !ok {
+				st = &seriesState{result: r, prev: startValues[id]}
+				states[id] = st
+			}
+			st.total += counterIncrease(st.prev, r.Values)
+			st.prev = r.Values[len(r.Values)-1].Value
+		}
+		offset += chunkDur
+	}
+
+	series := make([]*source.QueryResult, 0, len(states))
+	deltas := make([]float64, 0, len(states))
+	for _, st := range states {
+		series = append(series, st.result)
+		deltas = append(deltas, st.total)
+	}
+	return series, deltas, nil
+}
+
+func queryDimensionSeries(
+	ctx *Context,
+	mapping *attribution.ProducerMapping,
+	metric string,
+	start, end time.Time,
+	isInput bool,
+	isEstimated bool,
+	values map[source.InferenceDimensionKey]*source.InferenceDimensionTokens,
+) error {
+	if metric == "" {
+		return nil
+	}
+	series, deltas, err := queryDimensionSeriesDeltas(ctx, metric, start, end)
+	if err != nil {
+		return fmt.Errorf("dimension query for %s: %w", metric, err)
+	}
+
+	for i, result := range series {
+		tenantID, _ := result.GetString(mapping.TenantLabel)
+		var workloadID string
+		if mapping.WorkloadLabel != "" {
+			workloadID, _ = result.GetString(mapping.WorkloadLabel)
+		}
+		var userID string
+		if mapping.UserLabel != "" {
+			userID, _ = result.GetString(mapping.UserLabel)
+		}
+		servingModel, _ := result.GetString(mapping.ModelLabel)
+		namespace, _ := result.GetString(mapping.NamespaceLabel)
+
+		delta := deltas[i]
+
+		// A series that exists but did not increase during the window
+		// represents no traffic in it. Producer registries keep exporting
+		// idle identities' counters at their last value — a monotonic
+		// counter that stops increasing is still live — so zero-delta
+		// series are routine in every window, not exceptional. Creating an
+		// entry for one would emit a zero-token dimension row for every
+		// identity that ever sent traffic, in every query window for as
+		// long as its series is exported. Skip instead: an entry is created
+		// only when a series actually moved. An identity whose input series
+		// is flat but whose output series moved still gets its entry, from
+		// the output series' own call into this function.
+		if delta == 0 {
+			continue
+		}
+
+		key := source.InferenceDimensionKey{
+			Producer:     mapping.Name,
+			UserID:       userID,
+			TenantID:     tenantID,
+			WorkloadID:   workloadID,
+			ServingModel: servingModel,
+			Namespace:    namespace,
+		}
+
+		entry, ok := values[key]
+		if !ok {
+			entry = &source.InferenceDimensionTokens{}
+			values[key] = entry
+		}
+
+		// Estimated tokens are a separate series from exact tokens, so they are
+		// added to the totals as well as to the estimated subtotals (which are
+		// subsets of the totals).
+		if isInput {
+			entry.PromptTokens += delta
+			if isEstimated {
+				entry.EstimatedPromptTokens += delta
+			}
+		} else {
+			entry.CompletionTokens += delta
+			if isEstimated {
+				entry.EstimatedCompletionTokens += delta
+			}
+		}
+	}
+	return nil
+}
+
+func dimensionMapToQueryResults(values map[source.InferenceDimensionKey]*source.InferenceDimensionTokens) []*source.QueryResult {
+	results := make([]*source.QueryResult, 0, len(values))
+	for key, tokens := range values {
+		metric := map[string]any{
+			"producer":                    key.Producer,
+			"user_id":                     key.UserID,
+			"tenant_id":                   key.TenantID,
+			"workload_id":                 key.WorkloadID,
+			"serving_model":               key.ServingModel,
+			"namespace":                   key.Namespace,
+			"prompt_tokens":               tokens.PromptTokens,
+			"completion_tokens":           tokens.CompletionTokens,
+			"estimated_prompt_tokens":     tokens.EstimatedPromptTokens,
+			"estimated_completion_tokens": tokens.EstimatedCompletionTokens,
+		}
+		result := source.NewQueryResult(
+			metric,
+			[]*util.Vector{{Value: tokens.PromptTokens + tokens.CompletionTokens}},
+			nil,
+		)
+		results = append(results, result)
+	}
+	return results
+}
+
 // Decoder functions
 
 func decodeInferenceTokensResult(result *source.QueryResult) *source.InferenceTokensResult {
@@ -200,67 +598,46 @@ func cacheConfigMapToQueryResults(configs map[string]*source.InferenceCacheConfi
 	return results
 }
 
+// minBoundaryLookbackSeconds is the floor for the start-of-window baseline
+// lookback in the counter-delta queries. The lookback is otherwise sized to
+// the window duration, so any scrape interval the window itself can observe
+// also finds its baseline; the floor keeps short windows from querying an
+// uselessly narrow range.
+const minBoundaryLookbackSeconds = 120
+
 // queryCounterDelta returns the net increase of a monotonic counter metric
 // over [start, end] per (model_name, namespace).
 //
-// It uses the @ modifier to pin two instant queries to start and end,
-// then subtracts. This avoids the extrapolation inflation produced by
-// increase(metric[Xm]) when a series has fewer samples than the window
-// (e.g. a pod that restarted mid-window, or a sum across many replicas
-// where Prometheus extrapolates each series independently before summing).
+// It delegates to queryDimensionSeriesDeltas, which fetches the raw samples
+// inside the window plus each series' pre-window baseline and walks them with
+// counterIncrease. Sampling only the two boundary values (as an earlier
+// version did) loses resets that happen between the boundaries: 100 → 180 →
+// 0 → 300 yields 200 instead of the correct 380, inflating per-token rates.
+// The per-series walk also keeps a reset or replica churn on one series from
+// corrupting the others' deltas before they are summed by model and
+// namespace here.
 //
-// last_over_time(metric[2m] @ t) fetches the most recent sample within 2
-// minutes of t. 2 minutes covers the default 30s scrape interval with margin.
-// Series with no sample near start get a start-value of 0 (treated as new),
-// which is the correct behaviour for pods that started mid-window.
-// Negative deltas (counter resets) are treated as resets and the delta is set to the end value (post-reset activity).
+// It deliberately does not use increase(metric[Ns]). increase() extrapolates
+// the samples inside the window to the whole window, so a window holding only
+// a couple of scrapes overstates a single step in the counter by up to
+// window/scrape-interval (2x for a 60s window and a 30s scrape).
 func queryCounterDelta(ctx *Context, metric string, start, end time.Time) (map[string]float64, error) {
-	startUnix := start.Unix()
-	// Clamp end to now: last_over_time with a future @ timestamp returns no results.
-	effectiveEnd := end
-	if now := time.Now(); end.After(now) {
-		effectiveEnd = now
-	}
-	endUnix := effectiveEnd.Unix()
-
-	// The lookback for last_over_time must span the full window duration.
-	// A model that was active earlier in the window but idle at query time
-	// will have its last sample somewhere within the window — a narrow 2m
-	// lookback would miss it entirely. Using the window duration as the
-	// lookback guarantees we find the last sample that existed anywhere in
-	// the window, while the @ pin ensures we don't extrapolate past end.
-	windowDuration := effectiveEnd.Sub(start)
-	windowMinutes := int(windowDuration.Minutes())
-	if windowMinutes < 2 {
-		windowMinutes = 2
-	}
-
-	// Query counter value at the end of the window.
-	endQuery := fmt.Sprintf(`sum by (model_name, namespace) (last_over_time(%s[%dm] @ %d))`, metric, windowMinutes, endUnix)
-	endVals, err := queryInstantMetric(ctx, endQuery, effectiveEnd)
+	series, deltas, err := queryDimensionSeriesDeltas(ctx, metric, start, end)
 	if err != nil {
-		return nil, fmt.Errorf("end-of-window query for %s: %w", metric, err)
+		return nil, fmt.Errorf("counter delta for %s: %w", metric, err)
 	}
 
-	// Query counter value at the start of the window.
-	// Use a narrow 2m lookback here: we want the value just before the window
-	// opens, not a stale value from much earlier that would undercount the delta.
-	startQuery := fmt.Sprintf(`sum by (model_name, namespace) (last_over_time(%s[2m] @ %d))`, metric, startUnix)
-	startVals, err := queryInstantMetric(ctx, startQuery, effectiveEnd)
-	if err != nil {
-		return nil, fmt.Errorf("start-of-window query for %s: %w", metric, err)
-	}
-
-	// Delta = end - start. If negative (counter reset), use endVal as a
-	// lower bound to capture post-reset activity rather than reporting 0.
-	out := make(map[string]float64, len(endVals))
-	for key, endVal := range endVals {
-		delta := endVal - startVals[key]
-		if delta < 0 {
-			// Counter reset detected: use endVal to capture post-reset activity
-			delta = endVal
+	out := make(map[string]float64, len(series))
+	for i, result := range series {
+		modelName, err := result.GetString("model_name")
+		if err != nil || modelName == "" {
+			continue
 		}
-		out[key] = delta
+		namespace, err := result.GetString("namespace")
+		if err != nil || namespace == "" {
+			namespace = "unknown"
+		}
+		out[modelNamespaceKey(modelName, namespace)] += deltas[i]
 	}
 	return out, nil
 }
@@ -272,13 +649,16 @@ func queryCounterDelta(ctx *Context, metric string, start, end time.Time) (map[s
 func queryCacheConfigs(ctx *Context, t time.Time) (map[string]*source.InferenceCacheConfig, error) {
 	// Join cache_config_info (has enable_prefix_caching label) with
 	// prompt_tokens_total (has model_name) using namespace+pod as the join key.
-	query := `
+	// Both sides are scoped to this cluster's series: the join key carries no
+	// cluster label, so against a shared Prometheus endpoint an unscoped join
+	// would match another cluster's pods with the same namespace and name.
+	query := fmt.Sprintf(`
 		max by (model_name, namespace, enable_prefix_caching) (
-			sum by (model_name, namespace, pod) (vllm:prompt_tokens_total)
+			sum by (model_name, namespace, pod) (%s)
 			* on (namespace, pod) group_left(enable_prefix_caching)
-			max by (namespace, pod, enable_prefix_caching) (vllm:cache_config_info)
+			max by (namespace, pod, enable_prefix_caching) (%s)
 		)
-	`
+	`, clusterScopedMetric(ctx, "vllm:prompt_tokens_total"), clusterScopedMetric(ctx, "vllm:cache_config_info"))
 
 	raw, _, err := ctx.query(query, t)
 	if err != nil {
@@ -313,7 +693,7 @@ func queryCacheConfigs(ctx *Context, t time.Time) (map[string]*source.InferenceC
 	// failure due to pod-label mismatch between cache_config_info and prompt_tokens_total.
 	// Only run the diagnostic query when the join produced nothing; skip it on the happy path.
 	if len(out) == 0 {
-		rawQuery := `max by (namespace) (vllm:cache_config_info)`
+		rawQuery := fmt.Sprintf("max by (namespace) (%s)", clusterScopedMetric(ctx, "vllm:cache_config_info"))
 		rawResult, _, rawErr := ctx.query(rawQuery, t)
 		if rawErr == nil {
 			diagResults := NewQueryResults(rawQuery, rawResult, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
@@ -326,38 +706,6 @@ func queryCacheConfigs(ctx *Context, t time.Time) (map[string]*source.InferenceC
 		}
 	}
 
-	return out, nil
-}
-
-// queryInstantMetric runs a Prometheus instant query evaluated at t and returns a
-// map[model_name:namespace]value.
-func queryInstantMetric(ctx *Context, query string, t time.Time) (map[string]float64, error) {
-	raw, _, err := ctx.query(query, t)
-	if err != nil {
-		return nil, err
-	}
-
-	results := NewQueryResults(query, raw, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
-	if results.Error != nil {
-		return nil, results.Error
-	}
-
-	out := make(map[string]float64, len(results.Results))
-	for _, result := range results.Results {
-		modelName, err := result.GetString("model_name")
-		if err != nil || modelName == "" {
-			continue
-		}
-		namespace, err := result.GetString("namespace")
-		if err != nil || namespace == "" {
-			namespace = "unknown"
-		}
-		if len(result.Values) == 0 {
-			continue
-		}
-		value := result.Values[0].Value
-		out[modelNamespaceKey(modelName, namespace)] = value
-	}
 	return out, nil
 }
 
