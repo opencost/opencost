@@ -98,6 +98,15 @@ const (
 	// Admin write operations (e.g. serviceKey, cloud config)
 	AdminTokenEnvVar = "ADMIN_TOKEN"
 
+	// User identity (see pkg/auth)
+	AuthModeEnvVar              = "AUTH_MODE"
+	AuthProxyUserHeaderEnvVar   = "AUTH_PROXY_USER_HEADER"
+	AuthProxyGroupsHeaderEnvVar = "AUTH_PROXY_GROUPS_HEADER"
+	AuthProxyTrustedCIDRsEnvVar = "AUTH_PROXY_TRUSTED_CIDRS"
+	AuthProxySecretHeaderEnvVar = "AUTH_PROXY_SECRET_HEADER"
+	AuthProxySecretEnvVar       = "AUTH_PROXY_SECRET"
+	AuthAdminGroupsEnvVar       = "AUTH_ADMIN_GROUPS"
+
 	// Metrics Emitter
 	MetricsEmitterQueryWindowEnvVar = "METRICS_EMITTER_QUERY_WINDOW"
 
@@ -115,6 +124,44 @@ func GetGCPAuthSecretFilePath() string {
 
 func GetAdminToken() string {
 	return env.Get(AdminTokenEnvVar, "")
+}
+
+// GetAuthMode returns how OpenCost identifies users: "none" (default) or "proxy".
+func GetAuthMode() string {
+	return env.Get(AuthModeEnvVar, "none")
+}
+
+// GetAuthProxyUserHeader returns the header a trusted proxy uses to pass the user.
+func GetAuthProxyUserHeader() string {
+	return env.Get(AuthProxyUserHeaderEnvVar, "X-Forwarded-User")
+}
+
+// GetAuthProxyGroupsHeader returns the header a trusted proxy uses to pass the
+// user's groups, as a comma-separated list.
+func GetAuthProxyGroupsHeader() string {
+	return env.Get(AuthProxyGroupsHeaderEnvVar, "X-Forwarded-Groups")
+}
+
+// GetAuthProxyTrustedCIDRs returns the source addresses (CIDRs or IPs) that
+// identity headers are accepted from.
+func GetAuthProxyTrustedCIDRs() []string {
+	return env.GetList(AuthProxyTrustedCIDRsEnvVar, ",")
+}
+
+// GetAuthProxySecretHeader returns the header that carries the shared secret
+// the proxy adds to each request.
+func GetAuthProxySecretHeader() string {
+	return env.Get(AuthProxySecretHeaderEnvVar, "X-OpenCost-Proxy-Secret")
+}
+
+// GetAuthProxySecret returns the shared secret the proxy must send.
+func GetAuthProxySecret() string {
+	return env.Get(AuthProxySecretEnvVar, "")
+}
+
+// GetAuthAdminGroups returns the groups whose members are OpenCost admins.
+func GetAuthAdminGroups() []string {
+	return env.GetList(AuthAdminGroupsEnvVar, ",")
 }
 
 func GetExportCSVFile() string {
