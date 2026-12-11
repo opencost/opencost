@@ -183,7 +183,8 @@ func StartInferenceCostCollector(ctx context.Context, a *costmodel.Accesses, qs 
 	}
 
 	calculator := inferencecost.NewCalculator(cfg)
-	runner := inferencecost.NewRunner(collector, calculator, exporter, cfg.CollectionInterval)
+	resolution := inferencecost.EffectiveQueryResolution(a.DataSource)
+	runner := inferencecost.NewRunner(collector, calculator, exporter, cfg.CollectionInterval, resolution)
 
 	// The collector and calculator are shared between the background runner
 	// and the API; both paths are read-only, so sharing is safe.
