@@ -16,6 +16,7 @@ import (
 	"time"
 
 	coreenv "github.com/opencost/opencost/core/pkg/env"
+	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/cloud/aws"
 	"github.com/opencost/opencost/pkg/cloud/httputil"
 	"github.com/opencost/opencost/pkg/cloud/models"
@@ -209,7 +210,7 @@ func (*GCP) loadGCPAuthSecret() {
 		return
 	}
 
-	err = os.WriteFile(keyPath, result, 0644)
+	err = fileutil.WriteFilePrivate(keyPath, result)
 	if err != nil {
 		log.Warnf("Failed to copy auth secret to %s: %s", keyPath, err.Error())
 	}
@@ -238,7 +239,7 @@ func (gcp *GCP) UpdateConfig(r io.Reader, updateType string) (*models.CustomPric
 				}
 
 				keyPath := env.GetGCPAuthSecretFilePath()
-				err = os.WriteFile(keyPath, j, 0644)
+				err = fileutil.WriteFilePrivate(keyPath, j)
 				if err != nil {
 					return err
 				}
@@ -1006,9 +1007,11 @@ func (gcp *GCP) getBillingAPIClientAndURL(apiKey, currencyCode string) (*http.Cl
 // returning, so paginating the full catalog no longer leaks a connection per
 // page.
 func (gcp *GCP) fetchAndParsePage(client *http.Client, reqURL string, inputKeys map[string]models.Key, pvKeys map[string]models.PVKey) (map[string]*GCPPricing, string, error) {
+	// The request URL carries the API key as a query parameter, and net/http puts the URL into its errors, so
+	// every error that leaves this function is scrubbed of the key.
 	resp, err := client.Get(reqURL)
 	if err != nil {
-		return nil, "", err
+		return nil, "", cloud.RedactSecrets(err, gcp.APIKey)
 	}
 	defer resp.Body.Close()
 
@@ -1016,7 +1019,8 @@ func (gcp *GCP) fetchAndParsePage(client *http.Client, reqURL string, inputKeys 
 		return nil, "", fmt.Errorf("GCP Billing API responded with error status code %d", resp.StatusCode)
 	}
 
-	return gcp.parsePage(resp.Body, inputKeys, pvKeys)
+	page, token, err := gcp.parsePage(resp.Body, inputKeys, pvKeys)
+	return page, token, cloud.RedactSecrets(err, gcp.APIKey)
 }
 
 func (gcp *GCP) parsePages(inputKeys map[string]models.Key, pvKeys map[string]models.PVKey) (map[string]*GCPPricing, error) {

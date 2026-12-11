@@ -10,6 +10,7 @@ import (
 
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/storage/memfile"
+	"github.com/opencost/opencost/core/pkg/util/fileutil"
 )
 
 // MemoryStorage is a thread-safe in-memory file system storage implementation. It can be used for testing storage.Storage dependents
@@ -109,7 +110,7 @@ func (ms *MemoryStorage) ReadToLocalFile(path, destPath string) error {
 	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 		return fmt.Errorf("MemoryStorage: ReadToLocalFile: creating destination directory: %w", err)
 	}
-	if err := os.WriteFile(destPath, data, 0600); err != nil {
+	if err := fileutil.WriteFilePrivate(destPath, data); err != nil {
 		return fmt.Errorf("MemoryStorage: ReadToLocalFile: writing destination file: %w", err)
 	}
 

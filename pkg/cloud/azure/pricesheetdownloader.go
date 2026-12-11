@@ -28,18 +28,29 @@ type PriceSheetDownloader struct {
 	BillingAccount   string
 	OfferID          string
 	ConvertMeterInfo func(info commerce.MeterInfo) (map[string]*AzurePricing, error)
+
+	// getURL replaces getDownloadURL when set. It exists so tests can supply a
+	// download URL without calling the billing API.
+	getURL func(ctx context.Context) (string, error)
 }
 
 func (d *PriceSheetDownloader) GetPricing(ctx context.Context) (map[string]*AzurePricing, error) {
 	log.Infof("requesting pricesheet download link")
-	url, err := d.getDownloadURL(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("getting download URL: %w", err)
+	getURL := d.getDownloadURL
+	if d.getURL != nil {
+		getURL = d.getURL
 	}
-	log.Infof("downloading pricesheet from %q", url)
+	url, err := getURL(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("getting download URL: %w", d.sanitize(err))
+	}
+	// The download URL carries a SAS token (sig=, se=), so only the redacted
+	// form is ever logged or put in an error.
+	safeURL := redactURL(url)
+	log.Infof("downloading pricesheet from %q", safeURL)
 	data, err := d.saveData(ctx, url, "pricesheet")
 	if err != nil {
-		return nil, fmt.Errorf("saving pricesheet from %q: %w", url, err)
+		return nil, fmt.Errorf("saving pricesheet from %q: %w", safeURL, d.sanitize(err, url))
 	}
 	defer data.Close()
 
@@ -49,6 +60,11 @@ func (d *PriceSheetDownloader) GetPricing(ctx context.Context) (map[string]*Azur
 	}
 	log.Infof("loaded %d pricings from pricesheet", len(prices))
 	return prices, nil
+}
+
+// sanitize redacts the downloader's credentials, and any extra secrets, from err.
+func (d *PriceSheetDownloader) sanitize(err error, extra ...string) error {
+	return sanitizeError(err, append([]string{d.ClientSecret}, extra...)...)
 }
 
 func (d *PriceSheetDownloader) getDownloadURL(ctx context.Context) (string, error) {
@@ -73,19 +89,41 @@ func (d *PriceSheetDownloader) getDownloadURL(ctx context.Context) (string, erro
 	return resp.Properties.DownloadURL, nil
 }
 
-func (d PriceSheetDownloader) saveData(ctx context.Context, url, tempName string) (io.ReadCloser, error) {
-	// Download file from URL in response.
+func (d PriceSheetDownloader) saveData(ctx context.Context, downloadURL, tempName string) (io.ReadCloser, error) {
+	// The download URL comes from an API response; only fetch from Azure Blob
+	// endpoints so a tampered response cannot redirect the request elsewhere.
+	if _, err := validateBlobServiceURL(downloadURL); err != nil {
+		return nil, fmt.Errorf("refusing pricesheet download: %w", err)
+	}
+	return d.download(ctx, downloadURL, tempName)
+}
+
+// download saves the body of downloadURL to a new temp file and returns it,
+// positioned at the start, as a reader that deletes the file when closed.
+func (d PriceSheetDownloader) download(ctx context.Context, downloadURL, tempName string) (io.ReadCloser, error) {
+	// os.CreateTemp picks an unpredictable name and creates the file 0600.
 	out, err := os.CreateTemp("", tempName)
 	if err != nil {
 		return nil, fmt.Errorf("creating %s temp file: %w", tempName, err)
 	}
+	// Remove the file on every failure path; on success the caller owns it
+	// through removeOnClose.
+	ok := false
+	defer func() {
+		if !ok {
+			out.Close()
+			os.Remove(out.Name())
+		}
+	}()
 
 	// The price sheet can be large, so the streaming client bounds connect/TLS/
 	// response-header time but not the body read, avoiding truncation of a slow
 	// download. Pass the caller's context so the download is cancelable.
-	resp, err := httputil.StreamingGet(ctx, url)
+	// Every redirect target must pass the same Azure Blob checks as the initial URL, otherwise
+	// an allowed endpoint could bounce the request to another host or to plain HTTP.
+	resp, err := httputil.StreamingGetWithRedirectCheck(ctx, downloadURL, checkBlobRedirect)
 	if err != nil {
-		return nil, fmt.Errorf("downloading: %w", err)
+		return nil, fmt.Errorf("downloading: %w", sanitizeError(err, downloadURL))
 	}
 	defer resp.Body.Close()
 
@@ -102,7 +140,23 @@ func (d PriceSheetDownloader) saveData(ctx context.Context, url, tempName string
 		return nil, fmt.Errorf("seeking to start of file: %w", err)
 	}
 
+	ok = true
 	return &removeOnClose{File: out}, nil
+}
+
+// maxBlobRedirects bounds the redirects followed for a price sheet download.
+const maxBlobRedirects = 5
+
+// checkBlobRedirect is an http.Client.CheckRedirect that only follows redirects to https
+// Azure Blob endpoints, so a download cannot be steered to an arbitrary host.
+func checkBlobRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > maxBlobRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxBlobRedirects)
+	}
+	if _, err := validateBlobServiceURL(req.URL.String()); err != nil {
+		return fmt.Errorf("refusing redirect: %w", err)
+	}
+	return nil
 }
 
 type removeOnClose struct {

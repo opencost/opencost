@@ -25,6 +25,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blockblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/util/fileutil"
 
 	"github.com/pkg/errors"
 	"github.com/prometheus/common/model"
@@ -302,7 +303,7 @@ func (b *AzureStorage) ReadToLocalFile(path, destPath string) error {
 		return errors.Wrap(err, "creating destination directory")
 	}
 
-	f, err := os.Create(destPath)
+	f, err := fileutil.CreatePrivate(destPath)
 	if err != nil {
 		return errors.Wrapf(err, "creating destination file %s", destPath)
 	}

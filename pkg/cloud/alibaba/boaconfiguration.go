@@ -86,10 +86,14 @@ func (bc *BOAConfiguration) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		// the decoder's error excerpts the input, which holds the access key secret
+		return fmt.Errorf("BOAConfiguration: UnmarshalJSON: %w", cloud.RedactJSONError(err))
 	}
 
-	fmap := f.(map[string]interface{})
+	fmap, ok := f.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("BOAConfiguration: UnmarshalJSON: expected a JSON object but found %T", f)
+	}
 
 	account, err := cloud.GetInterfaceValue[string](fmap, "account")
 	if err != nil {

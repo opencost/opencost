@@ -1,4 +1,18 @@
 name: Sonar
+
+# Analyses pushes to develop and pull requests, including pull requests from forks.
+#
+# GitHub withholds SONAR_TOKEN from `pull_request` runs triggered by a fork, so this
+# workflow runs on `workflow_run` after the unprivileged Build/Test workflow. It holds
+# the token, which means it must never execute anything from the pull request:
+#   * the checkout is the trusted default branch; the PR head is fetched afterwards
+#     from this repository's refs/pull/<n>/head and only read by the scanner as data;
+#   * the PR number, base and head SHA come from the GitHub API for the commit under
+#     test, never from the Build/Test artifact or from the PR's own files;
+#   * sonar-project.properties (and any other scanner config) from the PR is replaced
+#     with the copy on the default branch, so the PR cannot redirect the token;
+#   * only coverage.out is taken from the artifact, as a plain text file;
+#   * no PR-controlled value is interpolated into a shell command or scanner argument.
 on:
   workflow_run:
     workflows: ["Build/Test"]
@@ -6,177 +20,213 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: sonar-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
 jobs:
   sonar:
     name: Sonar
     runs-on: ubuntu-latest
-    if: github.event.workflow_run.conclusion == 'success'
+    # Merge queue runs have no PR to analyse; develop is analysed by its push run.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'merge_group'
     permissions:
       statuses: write
       contents: read
       actions: read
+      pull-requests: read
     steps:
+      # Decides what to scan using only data from the GitHub API and the event.
+      - name: Resolve scan target
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          set -euo pipefail
+          skip() {
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Sonar skipped::$1"
+            exit 0
+          }
+          if ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            skip "unexpected head SHA"
+          fi
+
+          if [ "$EVENT" = "push" ]; then
+            # Baseline scan of develop; only a push to this repository's develop branch.
+            if [ "$HEAD_REPO" != "$REPO" ] || [ "$HEAD_BRANCH" != "develop" ]; then
+              skip "push to $HEAD_BRANCH is not a develop baseline"
+            fi
+            {
+              echo "mode=baseline"
+              echo "head_sha=$HEAD_SHA"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$EVENT" != "pull_request" ]; then
+            skip "unsupported triggering event"
+          fi
+
+          # Find the open PR whose head is exactly this commit.
+          pr=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" \
+            --jq '[.[] | select(.state == "open" and .head.sha == env.HEAD_SHA and .base.ref == "develop")][0].number // empty')
+          if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+            # The commit-to-PR lookup can come back empty for a commit that lives on a fork. Fall back to
+            # the open PRs that target develop and pick the one whose head is exactly this commit.
+            pr=$(gh api --paginate "repos/$REPO/pulls?state=open&base=develop&per_page=100" \
+              --jq '.[] | select(.head.sha == env.HEAD_SHA) | .number' | head -n 1 || true)
+          fi
+          if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+            skip "no open pull request targeting develop has head $HEAD_SHA"
+          fi
+
+          # Branch names are attacker-controlled: only use them as a label when they are
+          # plainly safe, otherwise fall back to a fixed label.
+          head_ref=$(gh api "repos/$REPO/pulls/$pr" --jq '.head.ref')
+          if [[ "$head_ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]]; then
+            label="$head_ref"
+          else
+            label="pr-$pr"
+          fi
+          {
+            echo "mode=pr"
+            echo "head_sha=$HEAD_SHA"
+            echo "pr=$pr"
+            echo "branch=$label"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Set Quality Gate status (pending)
-        if: always()
-        uses: guibranco/github-status-action-v2@v1.1.14
+        if: steps.target.outputs.mode != 'skip'
+        uses: guibranco/github-status-action-v2@631f55ea0251f0fb284525ad86c30e9f7a8dd284 # v1.1.14
         with:
           authToken: ${{ secrets.GITHUB_TOKEN }}
           state: 'pending'
           context: 'Quality Gate'
           description: 'Quality Gate check in progress...'
-          sha: ${{ github.event.workflow_run.head_sha }}
+          sha: ${{ steps.target.outputs.head_sha }}
           target_url: 'https://sonarcloud.io/dashboard?id=opencost_opencost'
-      - name: Checkout upstream repository
-        uses: actions/checkout@v6.0.2
+
+      # Trusted checkout: the default branch, full history for new-code detection.
+      - name: Checkout trusted default branch
+        if: steps.target.outputs.mode != 'skip'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          repository: opencost/opencost
-          ref: develop
           fetch-depth: 0
-      - name: Fetch PR branch from fork
-        if: github.event.workflow_run.head_branch != 'develop' || github.event.workflow_run.head_repository.full_name != 'opencost/opencost'
+          persist-credentials: false
+
+      - name: Keep trusted scanner configuration
+        if: steps.target.outputs.mode != 'skip'
+        run: cp sonar-project.properties "$RUNNER_TEMP/sonar-project.properties"
+
+      # The code under analysis is only ever read by the scanner. It is never built or run here.
+      - name: Check out code under analysis (develop baseline)
+        if: steps.target.outputs.mode == 'baseline'
         env:
-          HEAD_REPO_FULL_NAME: ${{ github.event.workflow_run.head_repository.full_name }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
+        run: git checkout --detach "$HEAD_SHA"
+
+      - name: Fetch code under analysis (pull request)
+        if: steps.target.outputs.mode == 'pr'
+        env:
+          PR: ${{ steps.target.outputs.pr }}
+          HEAD_SHA: ${{ steps.target.outputs.head_sha }}
         run: |
-          git remote add fork "https://github.com/$HEAD_REPO_FULL_NAME.git"
-          if [ "$HEAD_BRANCH" = "develop" ]; then
-            # For fork's develop branch, fetch and checkout by SHA to avoid refspec conflict
-            git fetch fork "$HEAD_BRANCH"
-            git checkout "$HEAD_SHA"
-          else
-            # For feature branches, fetch and checkout normally
-            git fetch fork "$HEAD_BRANCH:$HEAD_BRANCH"
-            git checkout "$HEAD_BRANCH"
+          set -euo pipefail
+          git fetch --no-tags origin "refs/pull/$PR/head"
+          fetched=$(git rev-parse FETCH_HEAD)
+          if [ "$fetched" != "$HEAD_SHA" ]; then
+            echo "::error::PR #$PR head moved to $fetched while $HEAD_SHA was being tested; a newer run will analyse it."
+            exit 1
           fi
-      - name: Checkout develop branch at specific SHA
-        if: github.event.workflow_run.head_branch == 'develop' && github.event.workflow_run.head_repository.full_name == 'opencost/opencost'
+          git checkout --detach "$HEAD_SHA"
+
+      # A PR can ship its own scanner config (host URL, extra properties) and stale
+      # scanner output. Remove all of it and restore the default branch's copy.
+      - name: Replace scanner configuration with the trusted copy
+        if: steps.target.outputs.mode != 'skip'
         run: |
-          git checkout ${{ github.event.workflow_run.head_sha }}
-      - name: Download coverage artifacts
-        uses: actions/download-artifact@v8
+          set -euo pipefail
+          find . -path ./.git -prune -o -type f \
+            \( -name 'sonar-project.properties' -o -name '.sonarcloud.properties' \) -print -delete
+          rm -rf .scannerwork .sonar
+          cp "$RUNNER_TEMP/sonar-project.properties" sonar-project.properties
+
+      - name: Download coverage artifact
+        if: steps.target.outputs.mode != 'skip'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: code-coverage
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           path: pr-artifact
-      - name: Validate Coverage Vars
-        id: validate-vars
-        if: github.event.workflow_run.head_branch != 'develop'
-        shell: bash
-        run: | 
-          # check the PR number
-          pr_content=$(cat pr-artifact/pr_num.txt | tr -d '\n' | tr -d ' ')
 
-          # Check if the content matches a single number
-          if [[ "$pr_content" =~ ^[0-9]+$ ]]; then
-            echo "The file 'pr_num.txt' contains a single number: $pr_content"
-          else
-            echo "The file 'pr_num.txt' does not contain a single number."
+      # Only the coverage report is used, and only as a regular file; the other
+      # files in the artifact (PR number, refs) are ignored on purpose.
+      - name: Install coverage report
+        if: steps.target.outputs.mode != 'skip'
+        run: |
+          set -euo pipefail
+          if [ ! -f pr-artifact/coverage.out ] || [ -L pr-artifact/coverage.out ]; then
+            echo "::error::coverage.out is missing or not a regular file"
             exit 1
           fi
-
-          base_content=$(cat pr-artifact/base.txt | tr -d '\n' | tr -d ' ')
-          if git check-ref-format --allow-onelevel "$base_content"; then
-            echo "The file 'base.txt' contains a valid git ref: $base_content"
-          else
-            echo "The file 'base.txt' does not contain a valid git ref: $base_content"
-            exit 1
-          fi
-
-          head_content=$(cat pr-artifact/head.txt | tr -d '\n' | tr -d ' ')
-          if git check-ref-format --allow-onelevel "$head_content"; then
-            echo "The file 'head.txt' contains a valid git ref: $head_content"
-          else
-            echo "The file 'head.txt' does not contain a valid git ref: $head_content"
-            exit 1
-          fi
-
-      - name: set vars 
-        id: set-vars
-        run: | 
-          echo "SONAR_PR_NUM=$(cat pr-artifact/pr_num.txt | tr -d '\n' | tr -d ' ')" >> $GITHUB_OUTPUT
-          echo "SONAR_BASE=$(cat pr-artifact/base.txt | tr -d '\n' | tr -d ' ')" >> $GITHUB_OUTPUT
-          echo "SONAR_HEAD=$(cat pr-artifact/head.txt | tr -d '\n' | tr -d ' ')" >> $GITHUB_OUTPUT
-          # move coverage file to root where sonar properties file is expecting it
           cp pr-artifact/coverage.out coverage.out
-      # on develop branch, only run a baseline scan
+
+      # On develop, only run a baseline scan.
       - name: SonarCloud Scan (Baseline)
-        uses: sonarsource/sonarcloud-github-action@master
-        if: github.event.workflow_run.head_branch == 'develop'
+        if: steps.target.outputs.mode == 'baseline'
+        uses: sonarsource/sonarcloud-github-action@ffc3010689be73b8e5ae0c57ce35968afd7909e8 # v5.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
           args: >
-            -Dsonar.scm.revision=${{ github.event.workflow_run.head_sha }}
+            -Dsonar.scm.revision=${{ steps.target.outputs.head_sha }}
             -Dsonar.projectKey=opencost_opencost
             -Dsonar.organization=opencost
             -Dsonar.branch.name=develop
+
+      # Every value below is a 40-hex SHA, a number, or a label matched against a strict
+      # allowlist in "Resolve scan target"; the base branch is fixed.
       - name: SonarCloud Scan (PR)
-        uses: sonarsource/sonarcloud-github-action@master
-        if: github.event.workflow_run.head_branch != 'develop'
+        if: steps.target.outputs.mode == 'pr'
+        uses: sonarsource/sonarcloud-github-action@ffc3010689be73b8e5ae0c57ce35968afd7909e8 # v5.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
           args: >
-            -Dsonar.scm.revision=${{ github.event.workflow_run.head_sha }}
-            -Dsonar.pullrequest.key=${{ steps.set-vars.outputs.SONAR_PR_NUM }}
-            -Dsonar.pullrequest.branch=${{ steps.set-vars.outputs.SONAR_HEAD }}
-            -Dsonar.pullrequest.base=${{ steps.set-vars.outputs.SONAR_BASE }}
+            -Dsonar.scm.revision=${{ steps.target.outputs.head_sha }}
+            -Dsonar.pullrequest.key=${{ steps.target.outputs.pr }}
+            -Dsonar.pullrequest.branch=${{ steps.target.outputs.branch }}
+            -Dsonar.pullrequest.base=develop
             -Dsonar.projectKey=opencost_opencost
             -Dsonar.organization=opencost
+
       - name: SonarQube Quality Gate check
         id: sonarqube-quality-gate-check
+        if: steps.target.outputs.mode != 'skip'
         continue-on-error: true
-        uses: sonarsource/sonarqube-quality-gate-action@master
+        uses: sonarsource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa # v1.2.1
         # fail step after specific time.
         timeout-minutes: 5
         env:
-             SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-             SONAR_HOST_URL: "https://sonarcloud.io"
-      - name: Set Quality Gate status (failed - PR)
-        id: fail-quality-gate-pr
-        if: steps.sonarqube-quality-gate-check.outputs.quality-gate-status != 'PASSED' && steps.set-vars.outputs.SONAR_PR_NUM != ''
-        uses: guibranco/github-status-action-v2@v1.1.14
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: "https://sonarcloud.io"
+
+      - name: Set Quality Gate status (result)
+        if: ${{ !cancelled() && steps.target.outputs.mode != 'skip' }}
+        uses: guibranco/github-status-action-v2@631f55ea0251f0fb284525ad86c30e9f7a8dd284 # v1.1.14
         with:
           authToken: ${{ secrets.GITHUB_TOKEN }}
-          state: 'failure'
+          state: ${{ steps.sonarqube-quality-gate-check.outputs.quality-gate-status == 'PASSED' && 'success' || 'failure' }}
           context: 'Quality Gate'
-          description: 'Quality Gate failed. Check the SonarCloud Dashboard for PR #${{ steps.set-vars.outputs.SONAR_PR_NUM }}'
-          sha: ${{ github.event.workflow_run.head_sha }}
-          target_url: 'https://sonarcloud.io/dashboard?id=opencost_opencost&pullRequest=${{ steps.set-vars.outputs.SONAR_PR_NUM }}'
-      - name: Set Quality Gate status (failed - develop)
-        id: fail-quality-gate-develop
-        if: steps.sonarqube-quality-gate-check.outputs.quality-gate-status != 'PASSED' && steps.set-vars.outputs.SONAR_PR_NUM == ''
-        uses: guibranco/github-status-action-v2@v1.1.14
-        with:
-          authToken: ${{ secrets.GITHUB_TOKEN }}
-          state: 'failure'
-          context: 'Quality Gate'
-          description: 'Quality Gate failed. Check the SonarCloud Dashboard for more details.'
-          sha: ${{ github.event.workflow_run.head_sha }}
-          target_url: 'https://sonarcloud.io/dashboard?id=opencost_opencost'
-      - name: Set Quality Gate status (passed - PR)
-        id: pass-quality-gate-pr
-        if: steps.sonarqube-quality-gate-check.outputs.quality-gate-status == 'PASSED' && steps.set-vars.outputs.SONAR_PR_NUM != ''
-        uses: guibranco/github-status-action-v2@v1.1.14
-        with:
-          authToken: ${{ secrets.GITHUB_TOKEN }}
-          state: 'success'
-          context: 'Quality Gate'
-          description: 'Quality Gate passed. Check the SonarCloud Dashboard for PR #${{ steps.set-vars.outputs.SONAR_PR_NUM }}'
-          sha: ${{ github.event.workflow_run.head_sha }}
-          target_url: 'https://sonarcloud.io/dashboard?id=opencost_opencost&pullRequest=${{ steps.set-vars.outputs.SONAR_PR_NUM }}'
-      - name: Set Quality Gate status (passed - develop)
-        id: pass-quality-gate-develop
-        if: steps.sonarqube-quality-gate-check.outputs.quality-gate-status == 'PASSED' && steps.set-vars.outputs.SONAR_PR_NUM == ''
-        uses: guibranco/github-status-action-v2@v1.1.14
-        with:
-          authToken: ${{ secrets.GITHUB_TOKEN }}
-          state: 'success'
-          context: 'Quality Gate'
-          description: 'Quality Gate passed. Check the SonarCloud Dashboard for more details.'
-          sha: ${{ github.event.workflow_run.head_sha }}
-          target_url: 'https://sonarcloud.io/dashboard?id=opencost_opencost' 
+          description: ${{ steps.sonarqube-quality-gate-check.outputs.quality-gate-status == 'PASSED' && 'Quality Gate passed. Check the SonarCloud Dashboard for details.' || 'Quality Gate failed. Check the SonarCloud Dashboard for details.' }}
+          sha: ${{ steps.target.outputs.head_sha }}
+          target_url: ${{ steps.target.outputs.pr && format('https://sonarcloud.io/dashboard?id=opencost_opencost&pullRequest={0}', steps.target.outputs.pr) || 'https://sonarcloud.io/dashboard?id=opencost_opencost' }}

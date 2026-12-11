@@ -44,6 +44,12 @@ func (bqc *BigQueryConfiguration) Validate() error {
 		return fmt.Errorf("BigQueryConfig: missing Table")
 	}
 
+	// Dataset and table are spliced into the query text, so they are validated; the project IDs and location only
+	// reach typed client parameters.
+	if _, err := bqc.QuotedBillingTable(); err != nil {
+		return fmt.Errorf("BigQueryConfig: %w", err)
+	}
+
 	return nil
 }
 
@@ -126,10 +132,31 @@ func (bqc *BigQueryConfiguration) GetBillingDataDataset() string {
 	return fmt.Sprintf("%s.%s", bqc.Dataset, bqc.Table)
 }
 
+// QuotedBillingTable returns the billing table reference as a backtick-quoted BigQuery identifier, for use in a
+// FROM clause. Dataset (optionally qualified by its project) and table are checked against the BigQuery naming
+// rules first, so none of them can contain a backtick or any other character that would end the quoted identifier.
+func (bqc *BigQueryConfiguration) QuotedBillingTable() (string, error) {
+	if err := validateQualifiedDataset(bqc.Dataset); err != nil {
+		return "", err
+	}
+	if err := cloud.ValidateIdentifier("Table", bqc.Table, bigQueryTableRx); err != nil {
+		return "", err
+	}
+	return "`" + bqc.GetBillingDataDataset() + "`", nil
+}
+
+// redact removes the service account key, if the Authorizer holds one, from the message of err.
+func (bqc *BigQueryConfiguration) redact(err error) error {
+	if key, ok := bqc.Authorizer.(*ServiceAccountKey); ok {
+		return cloud.RedactSecrets(err, key.secrets()...)
+	}
+	return err
+}
+
 func (bqc *BigQueryConfiguration) GetBigQueryClient(ctx context.Context) (*bigquery.Client, error) {
 	clientOpts, err := bqc.Authorizer.CreateGCPClientOptions()
 	if err != nil {
-		return nil, err
+		return nil, bqc.redact(err)
 	}
 
 	queryProjectID := bqc.QueryProjectID
@@ -139,7 +166,7 @@ func (bqc *BigQueryConfiguration) GetBigQueryClient(ctx context.Context) (*bigqu
 
 	client, err := bigquery.NewClient(ctx, queryProjectID, clientOpts...)
 	if err != nil {
-		return nil, err
+		return nil, bqc.redact(err)
 	}
 
 	client.Location = bqc.Location
@@ -152,7 +179,7 @@ func (bqc *BigQueryConfiguration) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 
 	fmap := f.(map[string]interface{})

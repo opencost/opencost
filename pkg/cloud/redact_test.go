@@ -1,0 +1,279 @@
+package cloud
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestRedactSecrets(t *testing.T) {
+	const apiKey = "AIzaSy-fake/key+with=chars"
+	cause := errors.New("connection reset")
+
+	cases := map[string]struct {
+		err     error
+		secrets []string
+		leaks   []string
+	}{
+		"plain": {
+			err:     fmt.Errorf("Get \"https://example.com/v1?key=%s\": %w", apiKey, cause),
+			secrets: []string{apiKey},
+			leaks:   []string{apiKey},
+		},
+		"query escaped": {
+			err:     fmt.Errorf("Get \"https://example.com/v1?key=%s\": %w", url.QueryEscape(apiKey), cause),
+			secrets: []string{apiKey},
+			leaks:   []string{url.QueryEscape(apiKey)},
+		},
+		"json escaped multi line": {
+			err:     fmt.Errorf("bad credentials: {\"private_key\":\"%s\"}", `-----BEGIN PRIVATE KEY-----\nABCDEF\n-----END PRIVATE KEY-----\n`),
+			secrets: []string{"-----BEGIN PRIVATE KEY-----\nABCDEF\n-----END PRIVATE KEY-----\n"},
+			leaks:   []string{"ABCDEF"},
+		},
+		"several secrets": {
+			err:     errors.New("id key-id-123 and secret s3cr3t-value"),
+			secrets: []string{"key-id-123", "", "s3cr3t-value"},
+			leaks:   []string{"key-id-123", "s3cr3t-value"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := RedactSecrets(tc.err, tc.secrets...)
+			for _, leak := range tc.leaks {
+				if strings.Contains(got.Error(), leak) {
+					t.Errorf("error still contains %q: %s", leak, got)
+				}
+			}
+			if !strings.Contains(got.Error(), Redacted) {
+				t.Errorf("expected %s marker in %s", Redacted, got)
+			}
+			if !errors.Is(got, tc.err) {
+				t.Error("the original error must stay reachable")
+			}
+		})
+	}
+
+	if RedactSecrets(nil, "x") != nil {
+		t.Error("nil must stay nil")
+	}
+	if got := RedactSecrets(cause, apiKey, ""); got != cause {
+		t.Error("an error without secrets must be returned unchanged")
+	}
+	if got := RedactSecrets(cause); got != cause {
+		t.Error("no secrets must return the error unchanged")
+	}
+}
+
+// Fake credentials used across the redaction tests. None is a real secret.
+const (
+	redactFakeSig    = "Zk3%2FfakeSASsignature%2BAbCd1234%3D"
+	redactFakeSecret = "fake~client.secret_0123456789"
+	redactFakeKey    = "ZmFrZS1hY2NvdW50LWtleS0wMTIzNDU2Nzg5"
+)
+
+func TestRedactURL_SAS(t *testing.T) {
+	t.Run("SAS token", func(t *testing.T) {
+		raw := "https://acct.blob.core.windows.net/c/pricesheet.csv?sv=2021-08-06&se=2030-01-01T00%3A00%3A00Z&sr=b&sp=r&sig=" + redactFakeSig
+		got := RedactURL(raw)
+		require.NotContains(t, got, redactFakeSig)
+		require.NotContains(t, got, "Zk3")
+		require.NotContains(t, got, "2030")
+		u, err := url.Parse(got)
+		require.NoError(t, err)
+		require.Equal(t, "acct.blob.core.windows.net", u.Host)
+		require.Equal(t, "/c/pricesheet.csv", u.Path)
+		for _, k := range []string{"sig", "se", "sv", "sr", "sp"} {
+			require.Equal(t, "REDACTED", u.Query().Get(k), k)
+		}
+	})
+	t.Run("mixed case key", func(t *testing.T) {
+		require.NotContains(t, RedactURL("https://h/p?SIG=abc123&Se=def456"), "abc123")
+		require.NotContains(t, RedactURL("https://h/p?SIG=abc123&Se=def456"), "def456")
+	})
+	t.Run("userinfo password", func(t *testing.T) {
+		got := RedactURL("https://user:hunter2@host.example/p")
+		require.NotContains(t, got, "hunter2")
+		require.Contains(t, got, "user")
+	})
+	t.Run("URL without credentials is returned untouched", func(t *testing.T) {
+		raw := "https://prices.azure.com/api/retail/prices?$skip=0&$filter=armRegionName%20eq%20%27eastus%27"
+		require.Equal(t, raw, RedactURL(raw))
+	})
+	t.Run("unparseable URL is scrubbed", func(t *testing.T) {
+		got := RedactURL("https://h/p?sig=abc123&x=%zz")
+		require.NotContains(t, got, "abc123")
+	})
+}
+
+func TestRedactText_Cases(t *testing.T) {
+	cases := map[string]struct {
+		in      string
+		secrets []string
+		absent  []string
+	}{
+		"url in a Go net error": {
+			in:     `Get "https://acct.blob.core.windows.net/c/f.csv?se=2030&sig=` + redactFakeSig + `": dial tcp: lookup failed`,
+			absent: []string{redactFakeSig, "Zk3"},
+		},
+		"url followed by punctuation": {
+			in:     "failed fetching https://acct.blob.core.windows.net/f?sig=abc123XYZ.",
+			absent: []string{"abc123XYZ"},
+		},
+		"json escaped ampersand": {
+			in:     `{"url":"https://h/p?sv=1\u0026sig=abc123XYZ\u0026se=2030"}`,
+			absent: []string{"abc123XYZ"},
+		},
+		"html escaped ampersand": {
+			in:     "download https://h/p?sv=1&amp;sig=abc123XYZ&amp;se=2030 failed",
+			absent: []string{"abc123XYZ"},
+		},
+		"bare query string": {
+			in:     "bad request: sig=abc123XYZ&se=2030-01-01",
+			absent: []string{"abc123XYZ", "2030-01-01"},
+		},
+		"authorization header bearer": {
+			in:     "request headers: Authorization: Bearer abcDEF123456.token-value",
+			absent: []string{"abcDEF123456"},
+		},
+		"authorization header shared key": {
+			in:     "Authorization: SharedKey acct:" + redactFakeKey + "==",
+			absent: []string{redactFakeKey},
+		},
+		"authorization header lower case": {
+			in:     "authorization=Basic dXNlcjpwYXNz",
+			absent: []string{"dXNlcjpwYXNz"},
+		},
+		"authorization json member": {
+			in:     `{"Authorization":"Bearer abcDEF123456"}`,
+			absent: []string{"abcDEF123456"},
+		},
+		"bearer token without header": {
+			in:     "token Bearer abcDEF123456 rejected",
+			absent: []string{"abcDEF123456"},
+		},
+		"jwt": {
+			in:     "access token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl was rejected",
+			absent: []string{"eyJhbGciOiJSUzI1NiJ9", "c2lnbmF0dXJl"},
+		},
+		"json credential members": {
+			in:     `{"client_secret":"` + redactFakeSecret + `","access_token":"tok123456","note":"keep"}`,
+			absent: []string{redactFakeSecret, "tok123456"},
+		},
+		"connection string": {
+			in:     "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=" + redactFakeKey + ";EndpointSuffix=core.windows.net",
+			absent: []string{redactFakeKey},
+		},
+		"exact secret anywhere": {
+			in:      "AADSTS7000215: invalid client secret " + redactFakeSecret + " for app",
+			secrets: []string{redactFakeSecret},
+			absent:  []string{redactFakeSecret},
+		},
+		"exact secret repeated": {
+			in:      redactFakeSecret + " and again " + redactFakeSecret,
+			secrets: []string{redactFakeSecret},
+			absent:  []string{redactFakeSecret},
+		},
+		"userinfo password": {
+			in:     "proxy https://user:hunter2@proxy.example:3128 refused",
+			absent: []string{"hunter2"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := RedactText(tc.in, tc.secrets...)
+			for _, a := range tc.absent {
+				require.NotContains(t, got, a)
+			}
+			require.Contains(t, got, "REDACTED")
+		})
+	}
+
+	t.Run("benign text is unchanged", func(t *testing.T) {
+		in := `unexpected HTTP status 404 from https://prices.azure.com/api/retail/prices?$skip=0 (case=1, design=2, best=3)`
+		require.Equal(t, in, RedactText(in))
+	})
+	t.Run("empty secret is ignored", func(t *testing.T) {
+		require.Equal(t, "plain", RedactText("plain", ""))
+	})
+}
+
+func TestSanitizeError_Chain(t *testing.T) {
+	require.NoError(t, SanitizeError(nil))
+
+	t.Run("clean error is returned as is", func(t *testing.T) {
+		err := errors.New("boom")
+		require.Same(t, err, SanitizeError(err, redactFakeSecret))
+	})
+
+	t.Run("redacts and keeps the chain", func(t *testing.T) {
+		inner := fmt.Errorf("Get \"https://acct.blob.core.windows.net/f?sig=%s\": %w", redactFakeSig, context.Canceled)
+		wrapped := fmt.Errorf("downloading with secret %s: %w", redactFakeSecret, inner)
+		got := SanitizeError(wrapped, redactFakeSecret)
+		require.NotContains(t, got.Error(), redactFakeSig)
+		require.NotContains(t, got.Error(), redactFakeSecret)
+		require.True(t, errors.Is(got, context.Canceled))
+		// wrapping the sanitized error further keeps it clean
+		require.NotContains(t, fmt.Errorf("outer: %w", got).Error(), redactFakeSecret)
+		require.NotContains(t, fmt.Sprintf("%v %+v %s", got, got, got), redactFakeSecret)
+	})
+}
+
+func TestRedactedValuesNeverContainLeakPatterns(t *testing.T) {
+	// Every redacted output must be free of the sensitive substrings, whatever the input shape.
+	for _, in := range []string{
+		"https://a.blob.core.windows.net/x?sig=" + redactFakeSig,
+		"sig=" + redactFakeSig,
+		strings.Repeat("x", 10) + "&sig=" + redactFakeSig + "&se=1",
+	} {
+		out := RedactText(in)
+		require.NotContains(t, out, "Zk3", in)
+	}
+}
+
+// Quoted credential values are removed through their closing quote, and credential names are matched as
+// whole names so ordinary diagnostics are left alone.
+func TestRedactText_KeyValuePairs(t *testing.T) {
+	redactedCases := map[string]struct{ in, secret, keep string }{
+		"double quoted with a space":    {`{"password":"first second"}`, "second", ""},
+		"double quoted with delimiters": {`password="a;b&c d" host=h1`, "c d", "host=h1"},
+		"escaped quote inside":          {`{"client_secret":"abc\"def ghi","tenant":"t"}`, "ghi", `"tenant":"t"`},
+		"single quoted":                 {`secret='two words' next`, "words", "next"},
+		"json inside a string":          {`got {\"password\": \"first second\", \"id\": \"x\"}`, "second", `\"id\": \"x\"`},
+		"prefixed name":                 {"AZURE_CLIENT_SECRET=hunter2-value other=1", "hunter2-value", "other=1"},
+		"bare token key":                {"failed token=abc123 retry=1", "abc123", "retry=1"},
+		"private key id":                {`{"private_key_id":"abcdef0123456789"}`, "abcdef0123456789", ""},
+	}
+	for name, tc := range redactedCases {
+		t.Run(name, func(t *testing.T) {
+			got := RedactText(tc.in)
+			if strings.Contains(got, tc.secret) {
+				t.Errorf("secret %q survived: %q", tc.secret, got)
+			}
+			if tc.keep != "" && !strings.Contains(got, tc.keep) {
+				t.Errorf("%q should survive: %q", tc.keep, got)
+			}
+			if !strings.Contains(got, Redacted) {
+				t.Errorf("expected a %s marker: %q", Redacted, got)
+			}
+			if RedactText(got) != got {
+				t.Errorf("redaction is not idempotent: %q", got)
+			}
+		})
+	}
+
+	for _, benign := range []string{
+		"listing failed: next_page_token=abc123 after 5 pages",
+		"rate limited: tokens: 5, max_tokens=100, token_count=7",
+		"design=2 assigned=3 signal=on",
+		"secret_count: 3",
+	} {
+		if got := RedactText(benign); got != benign {
+			t.Errorf("benign text was changed: %q -> %q", benign, got)
+		}
+	}
+}

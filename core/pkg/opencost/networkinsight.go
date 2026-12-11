@@ -421,12 +421,20 @@ func (ni *NetworkInsight) filterNetworkDetails(networkDetailFilter NetworkInsigh
 // variable in the struct with the value passed to the function.
 func (ni *NetworkInsight) SetWithNetworkInsightProperty(property NetworkInsightProperty, value interface{}) error {
 	switch property {
-	case NetworkInsightsCluster:
-		ni.Cluster = value.(string)
-	case NetworkInsightsNamespace:
-		ni.Namespace = value.(string)
-	case NetworkInsightsPod:
-		ni.Pod = value.(string)
+	case NetworkInsightsCluster, NetworkInsightsNamespace, NetworkInsightsPod:
+		str, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("property %s requires a string value, found %T", string(property), value)
+		}
+		switch property {
+		case NetworkInsightsCluster:
+			ni.Cluster = str
+		case NetworkInsightsNamespace:
+			ni.Namespace = str
+		case NetworkInsightsPod:
+			ni.Pod = str
+		}
+		return nil
 	}
 	return fmt.Errorf("unsupported property: %s", string(property))
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/pkg/cloud"
@@ -515,7 +516,7 @@ func (fcs *FileControllerStorage) load() (Statuses, error) {
 	statuses := Statuses{}
 	err = json.Unmarshal(raw, &statuses)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal config statuses: %s", err.Error())
+		return nil, fmt.Errorf("failed to marshal config statuses: %s", cloud.RedactJSONError(err).Error())
 	}
 
 	return statuses, nil
@@ -528,7 +529,7 @@ func (fcs *FileControllerStorage) save(statuses Statuses) error {
 		return fmt.Errorf("failed to marshal config statuses: %s", err)
 	}
 
-	err = os.WriteFile(fcs.path, raw, 0644)
+	err = fileutil.WriteFilePrivate(fcs.path, raw)
 	if err != nil {
 		return fmt.Errorf("failed to save config statuses to file: %s", err)
 	}
@@ -550,7 +551,7 @@ func (mcs *MemoryControllerStorage) load() (Statuses, error) {
 	statuses := Statuses{}
 	err := json.Unmarshal(mcs.bytes, &statuses)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal config statuses: %s", err.Error())
+		return nil, fmt.Errorf("failed to marshal config statuses: %s", cloud.RedactJSONError(err).Error())
 	}
 
 	return statuses, nil

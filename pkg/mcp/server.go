@@ -515,6 +515,9 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse window '%s': %w", query.Window, err)
 	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window '%s': %w", query.Window, err)
+	}
 
 	// 2. Set default parameters
 	var step time.Duration
@@ -530,6 +533,9 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 			step = query.AllocationParams.Step
 		} else {
 			step = window.Duration()
+		}
+		if err := window.ValidateQueryBounds(step); err != nil {
+			return nil, fmt.Errorf("invalid step %s: %w", step, err)
 		}
 
 		// Parse aggregation properties
@@ -705,6 +711,9 @@ func (s *MCPServer) QueryAssets(ctx context.Context, query *OpenCostQueryRequest
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse window '%s': %w", query.Window, err)
 	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window '%s': %w", query.Window, err)
+	}
 
 	// 2. Set Query Options
 	start := *window.Start()
@@ -857,6 +866,9 @@ func (s *MCPServer) QueryCloudCosts(ctx context.Context, query *OpenCostQueryReq
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0) // 0 offset for UTC
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse window '%s': %w", query.Window, err)
+	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window '%s': %w", query.Window, err)
 	}
 
 	// 3. Build query request
@@ -1173,6 +1185,9 @@ func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryReq
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse window '%s': %w", query.Window, err)
 	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window '%s': %w", query.Window, err)
+	}
 
 	// 2. Set default parameters
 	var aggregateBy []string
@@ -1228,6 +1243,9 @@ func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryReq
 	}
 	if step <= 0 {
 		return nil, fmt.Errorf("invalid query: window has zero or negative duration")
+	}
+	if err := window.ValidateQueryBounds(step); err != nil {
+		return nil, fmt.Errorf("invalid step %s: %w", step, err)
 	}
 
 	accumulateBy := opencost.AccumulateOptionNone

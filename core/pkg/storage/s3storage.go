@@ -30,6 +30,9 @@ import (
 type ctxKey int
 
 const (
+	// credentialsClientTimeout bounds credential lookups (for example against STS) made while building the client.
+	credentialsClientTimeout = 30 * time.Second
+
 	// SSEKMS is the name of the SSE-KMS method for objectstore encryption.
 	SSEKMS = "SSE-KMS"
 
@@ -161,6 +164,7 @@ func NewS3StorageWith(config S3Config) (*S3Storage, error) {
 			wrapCredentialsProvider(&credentials.IAM{
 				Client: &http.Client{
 					Transport: http.DefaultTransport,
+					Timeout:   credentialsClientTimeout,
 				},
 				Endpoint: config.STSEndpoint,
 			}),

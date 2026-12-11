@@ -133,35 +133,35 @@ func ParseConfig(configType string, body io.Reader) (cloud.KeyedConfig, error) {
 		config := &aws.S3Configuration{}
 		err = json.Unmarshal(bytes, config)
 		if err != nil {
-			return nil, fmt.Errorf("error unmarshalling S3 Configuration: %w", err)
+			return nil, fmt.Errorf("error unmarshalling S3 Configuration: %w", cloud.RedactJSONError(err))
 		}
 		return config, nil
 	case AthenaConfigType:
 		config := &aws.AthenaConfiguration{}
 		err = json.Unmarshal(bytes, config)
 		if err != nil {
-			return nil, fmt.Errorf("error unmarshalling Athena Configuration: %w", err)
+			return nil, fmt.Errorf("error unmarshalling Athena Configuration: %w", cloud.RedactJSONError(err))
 		}
 		return config, nil
 	case BigQueryConfigType:
 		config := &gcp.BigQueryConfiguration{}
 		err = json.Unmarshal(bytes, config)
 		if err != nil {
-			return nil, fmt.Errorf("error unmarshalling Big Query Configuration: %w", err)
+			return nil, fmt.Errorf("error unmarshalling Big Query Configuration: %w", cloud.RedactJSONError(err))
 		}
 		return config, nil
 	case AzureStorageConfigType:
 		config := &azure.StorageConfiguration{}
 		err = json.Unmarshal(bytes, config)
 		if err != nil {
-			return nil, fmt.Errorf("error unmarshalling Azure Storage Configuration: %w", err)
+			return nil, fmt.Errorf("error unmarshalling Azure Storage Configuration: %w", cloud.RedactJSONError(err))
 		}
 		return config, nil
 	case IBMUsageConfigType:
 		config := &ibm.UsageConfiguration{}
 		err = json.Unmarshal(bytes, config)
 		if err != nil {
-			return nil, fmt.Errorf("error unmarshalling IBM Usage Configuration: %w", err)
+			return nil, fmt.Errorf("error unmarshalling IBM Usage Configuration: %w", cloud.RedactJSONError(err))
 		}
 		return config, nil
 

@@ -22,6 +22,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/core/pkg/util/stringutil"
+	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloud/utils"
 
@@ -127,6 +128,13 @@ type AlibabaAccessKey struct {
 	AccessKeyID     string `json:"alibaba_access_key_id"`
 	SecretAccessKey string `json:"alibaba_secret_access_key"`
 }
+
+// String and GoString keep the secret out of logs and error messages that format the key with %v or %#v.
+func (ak AlibabaAccessKey) String() string {
+	return fmt.Sprintf("AlibabaAccessKey{AccessKeyID: %s, SecretAccessKey: %s}", ak.AccessKeyID, cloud.Redacted)
+}
+
+func (ak AlibabaAccessKey) GoString() string { return ak.String() }
 
 // Slim Version of k8s disk assigned to a node or PV.
 type SlimK8sDisk struct {
@@ -660,10 +668,9 @@ func (alibaba *Alibaba) loadAlibabaAuthSecretAndSetEnv(force bool) error {
 		return fmt.Errorf("failed to read service account file: %s with err: %w", models.AuthSecretPath, err)
 	}
 
-	var ak *AlibabaAccessKey
-	err = json.Unmarshal(result, &ak)
+	ak, err := parseAlibabaAccessKey(result)
 	if err != nil {
-		return fmt.Errorf("failed to unmarshall access key id and access key secret with err: %w", err)
+		return err
 	}
 
 	err = coreenv.Set(env.AlibabaAccessKeyIDEnvVar, ak.AccessKeyID)
@@ -680,6 +687,19 @@ func (alibaba *Alibaba) loadAlibabaAuthSecretAndSetEnv(force bool) error {
 		AccessKeySecret: ak.SecretAccessKey,
 	}
 	return nil
+}
+
+// parseAlibabaAccessKey decodes the service key file. The decoder's error carries an excerpt of the
+// input, which here is the access key secret, so it is removed before the error is returned.
+func parseAlibabaAccessKey(data []byte) (*AlibabaAccessKey, error) {
+	var ak *AlibabaAccessKey
+	if err := json.Unmarshal(data, &ak); err != nil {
+		return nil, fmt.Errorf("failed to unmarshall access key id and access key secret with err: %w", cloud.RedactJSONError(err))
+	}
+	if ak == nil {
+		return nil, fmt.Errorf("failed to unmarshall access key id and access key secret: the key file is empty")
+	}
+	return ak, nil
 }
 
 // Regions returns a current supported list of Alibaba regions

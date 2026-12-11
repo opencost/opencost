@@ -102,6 +102,17 @@ func TestS3Configuration_Validate(t *testing.T) {
 	}
 }
 
+// The bucket is passed to the S3 API as a typed parameter and never reaches query text, so it is not restricted
+// beyond being set.
+func TestS3Configuration_Validate_BucketNotRestricted(t *testing.T) {
+	for _, bucket := range []string{"my-cur.bucket", "ab", "Legacy_Bucket", "bucket with space", "s3://bucket"} {
+		c := S3Configuration{Bucket: bucket, Region: "region", Account: "account", Authorizer: &ServiceAccount{}}
+		if err := c.Validate(); err != nil {
+			t.Errorf("bucket %q: expected valid, got %s", bucket, err)
+		}
+	}
+}
+
 func TestS3Configuration_Equals(t *testing.T) {
 	testCases := map[string]struct {
 		left     S3Configuration

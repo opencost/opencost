@@ -14,8 +14,14 @@ type LockedFileWriter struct {
 // Creates a new FLocking file writer that will flock a file on open, and unlock when the writer is
 // closed.
 func NewLockedFileWriter(path string) (io.WriteCloser, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0666)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, PrivateFileMode)
 	if err != nil {
+		return nil, err
+	}
+
+	// tighten the mode of a file that already existed with looser permissions
+	if err := restrictMode(f); err != nil {
+		f.Close()
 		return nil, err
 	}
 

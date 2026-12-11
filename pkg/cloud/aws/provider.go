@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aws/smithy-go"
+	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/cloud/httputil"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloud/utils"
@@ -1916,7 +1917,7 @@ func (aws *AWS) loadAWSAuthSecret(force bool) (*AWSAccessKey, error) {
 	var ak AWSAccessKey
 	err = json.Unmarshal(result, &ak)
 	if err != nil {
-		return nil, err
+		return nil, cloud.RedactJSONError(err)
 	}
 
 	awsSecret = &ak

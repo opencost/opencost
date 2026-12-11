@@ -94,3 +94,26 @@ func TestBigQueryIntegration_queryFlexibleCUDTotalCredits(t *testing.T) {
 	_, err := bqi.queryFlexibleCUDTotalCredits(start, end)
 	assert.Error(t, err) // Expect error due to missing credentials
 }
+
+func TestBigQueryIntegration_RejectsInvalidTableBeforeQuerying(t *testing.T) {
+	// Validation runs before a client is created, so these fail without credentials or network.
+	bqi := &BigQueryIntegration{
+		BigQueryQuerier: BigQueryQuerier{
+			BigQueryConfiguration: BigQueryConfiguration{
+				ProjectID: "test-project",
+				Dataset:   "ds`; SELECT 1 --",
+				Table:     "test-table",
+			},
+		},
+	}
+	start := time.Now().Add(-24 * time.Hour)
+	end := time.Now()
+
+	_, err := bqi.queryFlexibleCUDTotalCosts(start, end)
+	assert.ErrorContains(t, err, "invalid Dataset")
+	_, err = bqi.queryFlexibleCUDTotalCredits(start, end)
+	assert.ErrorContains(t, err, "invalid Dataset")
+	_, err = bqi.GetCloudCost(start, end)
+	assert.ErrorContains(t, err, "invalid Dataset")
+	assert.NotContains(t, err.Error(), "SELECT 1")
+}

@@ -33,6 +33,13 @@ type AccessKey struct {
 	AccessKeySecret string `json:"accessKeySecret"`
 }
 
+// String and GoString keep the secret out of logs and error messages that format the key with %v or %#v.
+func (ak AccessKey) String() string {
+	return fmt.Sprintf("AccessKey{AccessKeyID: %s, AccessKeySecret: %s}", ak.AccessKeyID, cloud.Redacted)
+}
+
+func (ak AccessKey) GoString() string { return ak.String() }
+
 // MarshalJSON custom json marshalling functions, sets properties as tagged in struct and sets the authorizer type property
 func (ak *AccessKey) MarshalJSON() ([]byte, error) {
 	fmap := make(map[string]any, 3)

@@ -8,13 +8,18 @@ import (
 	"github.com/opencost/opencost/core/pkg/env"
 )
 
+// MaxRequestBodyBytes caps the body of the small JSON/form requests the API accepts.
+const MaxRequestBodyBytes = 1 << 20
+
+// ApplyContainerDiagnosticEndpoints registers health, log control and (opt-in) pprof routes.
+// Changing the log level or the log exclusion patterns requires the admin token.
 func ApplyContainerDiagnosticEndpoints(router *httprouter.Router) {
 	router.HandlerFunc("GET", "/healthz", healthz)
 
 	router.GET("/logs/level", GetLogLevel)
-	router.POST("/logs/level", SetLogLevel)
+	router.POST("/logs/level", AdminAuth(SetLogLevel))
 	router.GET("/logs/exclude", GetLogExclude)
-	router.POST("/logs/exclude", SetLogExclude)
+	router.POST("/logs/exclude", AdminAuth(SetLogExclude))
 
 	if env.IsPProfEnabled() {
 		router.HandlerFunc(http.MethodGet, "/debug/pprof/", pprof.Index)

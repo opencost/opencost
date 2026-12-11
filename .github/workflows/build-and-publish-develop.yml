@@ -19,16 +19,24 @@ env:
 jobs:
   build-and-publish-opencost:
     runs-on: ubuntu-latest
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    # Publish and sign only for a push to develop in this repository. The
+    # workflow_run `branches` filter matches the head branch NAME, so a fork PR
+    # from a branch called "develop" would otherwise trigger this privileged job.
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_branch == 'develop'
+      && github.event.workflow_run.head_repository.full_name == github.repository }}
     permissions:
       contents: read
       packages: write
       id-token: write
     steps:
       - name: Checkout Repo
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
       - name: Set SHA
         id: sha
         run: |
@@ -51,7 +59,7 @@ jobs:
           release_version: develop-${{ steps.sha.outputs.OC_SHORTHASH }}
       
       - name: Install crane
-        uses: imjasonh/setup-crane@v0.6
+        uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
 
       - name: Tag and push latest image
         env:

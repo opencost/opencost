@@ -169,3 +169,15 @@ func TestParseInferenceCostTimeseriesRequest_Valid(t *testing.T) {
 		t.Errorf("Step = %s, want 1h", req.Step)
 	}
 }
+
+func TestParseInferenceCostRequest_WindowOverLimit(t *testing.T) {
+	t.Setenv("MAX_QUERY_WINDOW", "30d")
+
+	if _, err := ParseInferenceCostRequest(makeQP(map[string]string{"window": validWindowStr()})); err != nil {
+		t.Fatalf("a 1d window must be accepted: %v", err)
+	}
+	_, err := ParseInferenceCostRequest(makeQP(map[string]string{"window": "2020-01-01T00:00:00Z,2024-01-01T00:00:00Z"}))
+	if err == nil {
+		t.Fatal("a multi-year window must be rejected")
+	}
+}

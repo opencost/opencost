@@ -368,6 +368,8 @@ func NewCostModelMetricsEmitter(clusterCache clustercache.ClusterCache, provider
 		EmitKubeStateMetrics:          coreenv.IsEmitKsmV1Metrics(),
 		EmitKubeStateMetricsV1Only:    coreenv.IsEmitKsmV1MetricsOnly(),
 		EmitDeprecatedMetrics:         coreenv.IsEmitDeprecatedMetrics(),
+		EmitDaemonSetAnnotations:      coreenv.IsEmitDaemonSetAnnotationsMetric(),
+		EmitDaemonSetArguments:        coreenv.IsEmitDaemonSetArgumentsMetric(),
 	})
 
 	metrics.InitOpencostTelemetry(metricsConfig)

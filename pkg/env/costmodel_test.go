@@ -101,3 +101,29 @@ func TestIsMCPServerEnabled_True(t *testing.T) {
 		t.Fatalf("expected true when env var set to true, got %v", got)
 	}
 }
+
+func TestGetCORSAllowedOrigins(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  []string
+	}{
+		{"unset means no origins", "", nil},
+		{"single", "https://ui.example.com", []string{"https://ui.example.com"}},
+		{"several, spaces trimmed", "https://a.example.com, https://b.example.com", []string{"https://a.example.com", "https://b.example.com"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(CORSAllowedOriginsEnvVar, tt.value)
+			got := GetCORSAllowedOrigins()
+			if len(got) != len(tt.want) {
+				t.Fatalf("GetCORSAllowedOrigins() = %v, want %v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Errorf("GetCORSAllowedOrigins()[%d] = %q, want %q", i, got[i], tt.want[i])
+				}
+			}
+		})
+	}
+}

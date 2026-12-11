@@ -152,7 +152,7 @@ func (fs *FileStorage) ReadToLocalFile(path, destPath string) error {
 		return fmt.Errorf("creating destination directory: %w", err)
 	}
 
-	out, err := os.Create(destPath)
+	out, err := fileutil.CreatePrivate(destPath)
 	if err != nil {
 		return fmt.Errorf("creating destination file %s: %w", destPath, err)
 	}
@@ -170,7 +170,9 @@ func (fs *FileStorage) ReadToLocalFile(path, destPath string) error {
 // Write uses the relative path of the storage combined with the provided path
 // to write a new file or overwrite an existing file.
 //
-// It takes advantage of flock() based locking to improve safety.
+// It takes advantage of flock() based locking to improve safety, so it coordinates with
+// WriteStream and Read. The file is created with mode 0600 and an existing file with looser
+// permissions is tightened to 0600.
 func (fs *FileStorage) Write(path string, data []byte) error {
 	f, err := fs.prepare(path)
 	if err != nil {

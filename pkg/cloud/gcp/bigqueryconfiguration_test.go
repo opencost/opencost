@@ -18,7 +18,7 @@ func TestBigQueryConfiguration_Validate(t *testing.T) {
 	}{
 		"valid config GCP Key": {
 			config: BigQueryConfiguration{
-				ProjectID: "projectID",
+				ProjectID: "project-id",
 				Dataset:   "dataset",
 				Table:     "table",
 				Authorizer: &ServiceAccountKey{
@@ -32,7 +32,7 @@ func TestBigQueryConfiguration_Validate(t *testing.T) {
 		},
 		"valid config WorkloadIdentity": {
 			config: BigQueryConfiguration{
-				ProjectID:  "projectID",
+				ProjectID:  "project-id",
 				Dataset:    "dataset",
 				Table:      "table",
 				Authorizer: &WorkloadIdentity{},
@@ -869,4 +869,89 @@ func TestBigQueryConfiguration_UnmarshalJSON_InvalidExcludePartitionTime(t *test
 
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "excludePartitionTime")
+}
+
+func TestBigQueryConfiguration_QuotedBillingTable(t *testing.T) {
+	bqc := BigQueryConfiguration{Dataset: "billing_export", Table: "gcp_billing_export_v1_01AB"}
+	got, err := bqc.QuotedBillingTable()
+	require.NoError(t, err)
+	assert.Equal(t, "`billing_export.gcp_billing_export_v1_01AB`", got)
+
+	for name, payload := range injectionPayloads {
+		bad := BigQueryConfiguration{Dataset: payload, Table: "t"}
+		_, err := bad.QuotedBillingTable()
+		assert.Error(t, err, "dataset %s", name)
+
+		bad = BigQueryConfiguration{Dataset: "d", Table: payload}
+		_, err = bad.QuotedBillingTable()
+		assert.Error(t, err, "table %s", name)
+	}
+}
+
+// A billing export owned by another project is configured as "<project>.<dataset>" in Dataset; the
+// project prefix must be kept in the table reference and the config must still validate.
+func TestBigQueryConfiguration_QualifiedDataset(t *testing.T) {
+	bqc := BigQueryConfiguration{
+		ProjectID:  "usage-project",
+		Dataset:    "billing-project.billing_export",
+		Table:      "gcp_billing_export_v1_01AB",
+		Authorizer: &WorkloadIdentity{},
+	}
+	require.NoError(t, bqc.Validate())
+
+	got, err := bqc.QuotedBillingTable()
+	require.NoError(t, err)
+	assert.Equal(t, "`billing-project.billing_export.gcp_billing_export_v1_01AB`", got)
+
+	bqc.Dataset = "billing-project.billing_export`; DROP"
+	assert.Error(t, bqc.Validate())
+	_, err = bqc.QuotedBillingTable()
+	assert.Error(t, err)
+}
+
+func TestBigQueryConfiguration_Validate_Identifiers(t *testing.T) {
+	valid := func() BigQueryConfiguration {
+		return BigQueryConfiguration{
+			ProjectID:      "my-project",
+			QueryProjectID: "query-project",
+			Dataset:        "billing_export",
+			Table:          "gcp_billing_export_v1_01AB",
+			Location:       "US",
+			Authorizer:     &WorkloadIdentity{},
+		}
+	}
+	base := valid()
+	require.NoError(t, base.Validate())
+
+	setters := map[string]func(*BigQueryConfiguration, string){
+		"Dataset": func(c *BigQueryConfiguration, v string) { c.Dataset = v },
+		"Table":   func(c *BigQueryConfiguration, v string) { c.Table = v },
+	}
+	for field, set := range setters {
+		for name, payload := range injectionPayloads {
+			if payload == "" {
+				continue // empty ProjectID/Dataset/Table report "missing"; empty QueryProjectID/Location are optional
+			}
+			c := valid()
+			set(&c, payload)
+			err := c.Validate()
+			require.Error(t, err, "%s %s", field, name)
+			assert.Contains(t, err.Error(), "invalid "+field)
+			assert.NotContains(t, err.Error(), "DROP")
+		}
+	}
+}
+
+// The project IDs and location are passed to the BigQuery client as typed parameters and never reach query text, so
+// a value outside the identifier allowlists must not make an existing configuration invalid.
+func TestBigQueryConfiguration_Validate_ClientParametersNotRestricted(t *testing.T) {
+	bqc := BigQueryConfiguration{
+		ProjectID:      "My_Project",
+		QueryProjectID: "Query Project",
+		Dataset:        "billing_export",
+		Table:          "gcp_billing_export_v1_01AB",
+		Location:       "us central",
+		Authorizer:     &WorkloadIdentity{},
+	}
+	require.NoError(t, bqc.Validate())
 }

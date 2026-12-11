@@ -2,6 +2,7 @@ package alibaba
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
@@ -351,5 +352,20 @@ func TestAccessKey_JSONRoundTrip(t *testing.T) {
 	// Check equality
 	if !original.Equals(&unmarshaled) {
 		t.Errorf("round-trip JSON marshaling failed: original %+v, unmarshaled %+v", original, unmarshaled)
+	}
+}
+
+func TestAccessKey_FormattingRedactsSecret(t *testing.T) {
+	const secret = "s3cr3t-access-key-VALUE"
+	ak := &AccessKey{AccessKeyID: "id", AccessKeySecret: secret}
+	for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+		for _, v := range []any{ak, *ak} {
+			if out := fmt.Sprintf(format, v); strings.Contains(out, secret) {
+				t.Errorf("%s of %T leaks the secret: %s", format, v, out)
+			}
+		}
+	}
+	if out := fmt.Sprintf("%v", ak); !strings.Contains(out, "id") {
+		t.Errorf("the key ID should stay visible for diagnosis: %s", out)
 	}
 }

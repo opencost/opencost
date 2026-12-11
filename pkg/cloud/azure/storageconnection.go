@@ -3,9 +3,13 @@ package azure
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -13,9 +17,57 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/env"
 )
+
+// blobHostSuffixes are the Blob service DNS suffixes of the clouds supported by
+// getBlobURLTemplate (public, US government and China).
+var blobHostSuffixes = []string{
+	".blob.core.windows.net",
+	".blob.core.usgovcloudapi.net",
+	".blob.core.chinacloudapi.cn",
+}
+
+// blobAccountLabelRe matches the single DNS label in front of a blob suffix.
+var blobAccountLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// validateBlobServiceURL checks that rawURL addresses an Azure Blob service
+// endpoint. The URL is parsed and its hostname compared exactly: https only, no
+// userinfo, no port, no backslashes or control characters, and a hostname that
+// is one account label followed by a supported blob suffix. String prefix or
+// contains checks on the raw URL are bypassable (for example
+// "https://x.blob.core.windows.net@evil.com"), so they must not be used.
+// It returns the parsed URL with a lower-cased host.
+func validateBlobServiceURL(rawURL string) (*url.URL, error) {
+	for _, r := range rawURL {
+		if r == '\\' || r <= ' ' || r == 0x7f {
+			return nil, fmt.Errorf("azure blob URL contains an illegal character")
+		}
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("azure blob URL is not valid")
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return nil, fmt.Errorf("azure blob URL must use https")
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("azure blob URL must not contain user information")
+	}
+	if strings.Contains(u.Host, ":") {
+		return nil, fmt.Errorf("azure blob URL must not contain a port")
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, suffix := range blobHostSuffixes {
+		if label, ok := strings.CutSuffix(host, suffix); ok && blobAccountLabelRe.MatchString(label) {
+			u.Host = host
+			return u, nil
+		}
+	}
+	return nil, fmt.Errorf("azure blob URL host is not an Azure Blob endpoint")
+}
 
 // StorageConnection provides access to Azure Storage
 type StorageConnection struct {
@@ -97,6 +149,16 @@ func (sc *StorageConnection) DownloadBlobToFile(localFilePath string, blob conta
 		// file is the most recent version of the blob
 		if blobModTime.Before(fileInfo.ModTime()) {
 			log.Debugf("CloudCost: Azure: DownloadBlobToFile: file %s is more recent than correspondig blob %s", localFilePath, blobName)
+			// Files written by earlier versions may be world-readable; they are kept as the
+			// current copy, so tighten them here rather than leaving billing data exposed.
+			// A file that belongs to another user cannot be chmod'ed; the ingestion that only reads it
+			// should keep working, so that case is a warning.
+			if err := os.Chmod(localFilePath, fileutil.PrivateFileMode); err != nil {
+				if !errors.Is(err, fs.ErrPermission) {
+					return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to restrict permissions of %s: %w", localFilePath, err)
+				}
+				log.Warnf("CloudCost: Azure: DownloadBlobToFile: could not restrict permissions of %s: %s", localFilePath, err)
+			}
 			return nil
 		}
 
@@ -107,7 +169,9 @@ func (sc *StorageConnection) DownloadBlobToFile(localFilePath string, blob conta
 	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 		return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to create directory %w", err)
 	}
-	fp, err := os.Create(localFilePath)
+	// CreatePrivate also tightens the mode of a file that already exists (for example one
+	// written world-readable by an earlier version); the open flag alone only applies to new files.
+	fp, err := fileutil.CreatePrivate(localFilePath)
 	if err != nil {
 		return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to create file %w", err)
 	}

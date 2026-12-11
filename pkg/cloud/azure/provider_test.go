@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/services/compute/mgmt/2021-11-01/compute"
@@ -1244,4 +1245,19 @@ func TestAzureRefreshCustomPricingNilNode(t *testing.T) {
 	if err := az.RefreshCustomPricing(); err != nil {
 		t.Fatalf("RefreshCustomPricing() unexpected error: %v", err)
 	}
+}
+
+func TestBuildAzureRetailPricesURLEscapesInjection(t *testing.T) {
+	got := buildAzureRetailPricesURL("eastus' or 1 eq 1 or 'a' eq 'a", "Standard_D2s_v3' or armSkuName ne '", "USD&$top=5")
+	u, err := url.Parse(got)
+	require.NoError(t, err)
+	filter := u.Query().Get("$filter")
+	require.Contains(t, filter, "armRegionName eq 'eastus'' or 1 eq 1 or ''a'' eq ''a'")
+	require.Contains(t, filter, "armSkuName eq 'Standard_D2s_v3'' or armSkuName ne '''")
+	require.Empty(t, u.Query().Get("$top"), "currency code must not add query parameters")
+}
+
+func TestODataQuote(t *testing.T) {
+	require.Equal(t, "plain", odataQuote("plain"))
+	require.Equal(t, "it''s", odataQuote("it's"))
 }

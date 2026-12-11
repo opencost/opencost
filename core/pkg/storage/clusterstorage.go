@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"gopkg.in/yaml.v2"
@@ -72,8 +73,11 @@ func NewClusterStorageWith(config ClusterConfig) (*ClusterStorage, error) {
 	}
 
 	cs := &ClusterStorage{
-		host:   config.Host,
-		port:   config.Port,
+		host: config.Host,
+		port: config.Port,
+		// No http.Client.Timeout: it covers reading the response body, which would cut off a large
+		// download over a slow link. An unresponsive peer is still bounded by the transport, which
+		// has a dial timeout and the configured response header timeout (2 minutes by default).
 		client: &http.Client{Transport: dt},
 	}
 
@@ -308,7 +312,7 @@ func (c *ClusterStorage) ReadToLocalFile(path, destPath string) error {
 		return fmt.Errorf("ClusterStorage: ReadToLocalFile: creating destination directory: %w", err)
 	}
 
-	if err := os.WriteFile(destPath, data, 0600); err != nil {
+	if err := fileutil.WriteFilePrivate(destPath, data); err != nil {
 		return fmt.Errorf("ClusterStorage: ReadToLocalFile: writing destination file: %w", err)
 	}
 
