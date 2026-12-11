@@ -70,7 +70,7 @@ func ParseAccumulate(acc string) AccumulateOption {
 		opt = AccumulateOptionDay
 	case "hour":
 		opt = AccumulateOptionHour
-	case "true":
+	case "true", "all":
 		opt = AccumulateOptionAll
 	default:
 		opt = AccumulateOptionNone
