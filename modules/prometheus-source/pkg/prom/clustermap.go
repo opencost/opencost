@@ -52,6 +52,15 @@ func newPrometheusClusterMap(contextFactory *ContextFactory, cip clusters.Cluste
 		for {
 			select {
 			case <-ticker.C:
+				// A refresh that outlasts the interval leaves both a tick and
+				// stop ready, and select picks between them at random, so
+				// check stop before starting another refresh.
+				select {
+				case <-stop:
+					log.Infof("ClusterMap refresh stopped.")
+					return
+				default:
+				}
 				cm.refreshClusters()
 			case <-stop:
 				log.Infof("ClusterMap refresh stopped.")
