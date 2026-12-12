@@ -197,3 +197,44 @@ func TestGCP_getAllDisks_DropsNoResultsWarningOnceDisksArrive(t *testing.T) {
 		})
 	}
 }
+
+func TestGCP_getAllDisks_KeepsIncompleteListingWarnings(t *testing.T) {
+	partial := &compute.DiskAggregatedListWarning{Code: "PARTIAL_SUCCESS", Message: "some scopes failed"}
+	unreachable := compute.DisksScopedList{Warning: &compute.DisksScopedListWarning{Code: "UNREACHABLE", Message: "zone down"}}
+
+	tests := []struct {
+		name        string
+		laterScope  compute.DisksScopedList
+		laterWarned *compute.DiskAggregatedListWarning
+	}{
+		{name: "later page has no warnings", laterScope: scopedDisks("disk-1")},
+		{
+			name:        "later page only has no-results warnings",
+			laterScope:  noResults(),
+			laterWarned: &compute.DiskAggregatedListWarning{Code: "NO_RESULTS_ON_PAGE", Message: "no results"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gcp, _ := gcpFromDiskPages(t,
+				&compute.DiskAggregatedList{
+					Items:         map[string]compute.DisksScopedList{"zones/us-west1-a": unreachable},
+					Warning:       partial,
+					NextPageToken: "page2",
+				},
+				&compute.DiskAggregatedList{
+					Items:   map[string]compute.DisksScopedList{"zones/us-west1-a": tt.laterScope},
+					Warning: tt.laterWarned,
+				},
+			)
+
+			list, err := gcp.getAllDisks(context.Background())
+			require.NoError(t, err)
+
+			require.NotNil(t, list.Warning)
+			assert.Equal(t, "PARTIAL_SUCCESS", list.Warning.Code)
+			require.NotNil(t, list.Items["zones/us-west1-a"].Warning)
+			assert.Equal(t, "UNREACHABLE", list.Items["zones/us-west1-a"].Warning.Code)
+		})
+	}
+}

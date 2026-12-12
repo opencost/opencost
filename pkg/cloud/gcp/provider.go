@@ -401,6 +401,9 @@ func (gcp *GCP) getAllDisks(ctx context.Context) (*compute.DiskAggregatedList, e
 		for scope, scoped := range page.Items {
 			if prev, ok := items[scope]; ok {
 				scoped.Disks = append(prev.Disks, scoped.Disks...)
+				if prev.Warning != nil && listingIncomplete(prev.Warning.Code) {
+					scoped.Warning = prev.Warning
+				}
 			}
 			if len(scoped.Disks) > 0 && scoped.Warning != nil && scoped.Warning.Code == "NO_RESULTS_ON_PAGE" {
 				scoped.Warning = nil
@@ -408,7 +411,7 @@ func (gcp *GCP) getAllDisks(ctx context.Context) (*compute.DiskAggregatedList, e
 			items[scope] = scoped
 		}
 		unreachables = append(unreachables, page.Unreachables...)
-		if page.Warning == nil && res != nil {
+		if res != nil && res.Warning != nil && (page.Warning == nil || listingIncomplete(res.Warning.Code)) {
 			page.Warning = res.Warning
 		}
 		res = page
@@ -423,6 +426,12 @@ func (gcp *GCP) getAllDisks(ctx context.Context) (*compute.DiskAggregatedList, e
 	res.Unreachables = slices.Compact(unreachables)
 	res.NextPageToken = ""
 	return res, nil
+}
+
+// listingIncomplete reports whether a disk listing warning means disks may be missing,
+// which a later page must not overwrite.
+func listingIncomplete(code string) bool {
+	return code == "PARTIAL_SUCCESS" || code == "UNREACHABLE"
 }
 
 // GetDisks returns the GCP disks backing PVs. Useful because sometimes k8s will not clean up PVs correctly. Requires a json config in /var/configs with key region.
