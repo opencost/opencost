@@ -25,6 +25,10 @@ jobs:
       packages: write
       id-token: write
     steps:
+      - name: Record build start time
+        id: start
+        run: echo "STARTED_ON=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+
       - name: Checkout Repo
         uses: actions/checkout@v6.0.2
         with:
@@ -53,6 +57,16 @@ jobs:
       - name: Install crane
         uses: imjasonh/setup-crane@v0.6
 
+      # Sign before moving develop-latest, so a signing failure stops the job
+      # before that tag points at an unsigned image. The signature is stored
+      # by digest, so it covers develop-latest too.
+      - name: Sign image and attest SLSA provenance
+        uses: ./.github/actions/sign-image
+        with:
+          image: ${{ steps.tags.outputs.IMAGE_TAG }}
+          workflow-path: .github/workflows/build-and-publish-develop.yml
+          run-started-at: ${{ steps.start.outputs.STARTED_ON }}
+
       - name: Tag and push latest image
         env:
           IMAGE_TAG: ${{ steps.tags.outputs.IMAGE_TAG }}
@@ -63,10 +77,3 @@ jobs:
           NEW_TAG="${REPO}:develop-latest"
           echo "Copying $IMAGE_TAG to ${NEW_TAG}"
           crane copy "$IMAGE_TAG" "${NEW_TAG}"
-
-      - name: Sign image and attest SLSA provenance
-        uses: ./.github/actions/sign-image
-        with:
-          image: ${{ steps.tags.outputs.IMAGE_TAG }}
-          workflow-path: .github/workflows/build-and-publish-develop.yml
-          run-started-at: ${{ github.run_started_at }}
