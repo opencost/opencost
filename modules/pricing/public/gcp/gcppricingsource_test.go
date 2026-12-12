@@ -337,6 +337,7 @@ func TestParsePage(t *testing.T) {
 						PricingInfo: []*PricingInfo{
 							{
 								PricingExpression: &PricingExpression{
+									UsageUnit: "GiBy.mo",
 									TieredRates: []*TieredRates{
 										{
 											UnitPrice: &UnitPriceInfo{
@@ -467,6 +468,7 @@ func TestParseVolumeSKU(t *testing.T) {
 				PricingInfo: []*PricingInfo{
 					{
 						PricingExpression: &PricingExpression{
+							UsageUnit: "GiBy.mo",
 							TieredRates: []*TieredRates{
 								{
 									UnitPrice: &UnitPriceInfo{
@@ -492,11 +494,12 @@ func TestParseVolumeSKU(t *testing.T) {
 				PricingInfo: []*PricingInfo{
 					{
 						PricingExpression: &PricingExpression{
+							UsageUnit: "GiBy.mo",
 							TieredRates: []*TieredRates{
 								{
 									UnitPrice: &UnitPriceInfo{
 										Units: "0",
-										Nanos: 204000000,
+										Nanos: 340000000,
 									},
 								},
 							},
@@ -899,6 +902,7 @@ func TestGetPricing_Integration(t *testing.T) {
 					PricingInfo: []*PricingInfo{
 						{
 							PricingExpression: &PricingExpression{
+								UsageUnit: "GiBy.mo",
 								TieredRates: []*TieredRates{
 									{UnitPrice: &UnitPriceInfo{Units: "0", Nanos: 170000000}},
 								},
@@ -985,37 +989,93 @@ func TestMapGCPVolumeType(t *testing.T) {
 		},
 		{
 			name:          "PD-Balanced",
-			resourceGroup: "PDBalanced",
+			resourceGroup: "SSD",
 			description:   "Balanced PD Capacity",
 			wantType:      pricing.VolumeTypePDBalanced,
 			wantRegional:  false,
 		},
 		{
 			name:          "PD-Extreme",
-			resourceGroup: "PDExtreme",
+			resourceGroup: "SSD",
 			description:   "Extreme PD Capacity",
 			wantType:      pricing.VolumeTypePDExtreme,
 			wantRegional:  false,
 		},
 		{
 			name:          "Hyperdisk Balanced",
-			resourceGroup: "HyperdiskBalanced",
-			description:   "Hyperdisk Balanced",
+			resourceGroup: "SSD",
+			description:   "Hyperdisk Balanced Capacity in Oregon",
 			wantType:      pricing.VolumeTypeHyperdiskBalanced,
 			wantRegional:  false,
 		},
 		{
 			name:          "Hyperdisk Extreme",
-			resourceGroup: "HyperdiskExtreme",
-			description:   "Hyperdisk Extreme",
+			resourceGroup: "SSD",
+			description:   "Hyperdisk Extreme Capacity in Oregon",
 			wantType:      pricing.VolumeTypeHyperdiskExtreme,
 			wantRegional:  false,
 		},
 		{
 			name:          "Hyperdisk Throughput",
-			resourceGroup: "HyperdiskThroughput",
-			description:   "Hyperdisk Throughput",
+			resourceGroup: "SSD",
+			description:   "Hyperdisk Throughput Capacity in Oregon",
 			wantType:      pricing.VolumeTypeHyperdiskThroughput,
+			wantRegional:  false,
+		},
+		{
+			name:          "Hyperdisk Balanced High Availability is its own type",
+			resourceGroup: "SSD",
+			description:   "Hyperdisk Balanced High Availability Capacity in Oregon",
+			wantType:      pricing.VolumeTypeHyperdiskBalancedHighAvailability,
+			wantRegional:  false,
+		},
+		{
+			name:          "Hyperdisk ML",
+			resourceGroup: "SSD",
+			description:   "Hyperdisk ML Capacity in Oregon",
+			wantType:      pricing.VolumeTypeHyperdiskML,
+			wantRegional:  false,
+		},
+		{
+			name:          "IOPS SKU is not capacity",
+			resourceGroup: "SSD",
+			description:   "Hyperdisk Balanced IOPS in Oregon",
+			wantType:      pricing.VolumeTypeNil,
+			wantRegional:  false,
+		},
+		{
+			name:          "Throughput SKU is not capacity",
+			resourceGroup: "SSD",
+			description:   "Hyperdisk Balanced Throughput in Oregon",
+			wantType:      pricing.VolumeTypeNil,
+			wantRegional:  false,
+		},
+		{
+			name:          "Async replication is separately billed",
+			resourceGroup: "SSD",
+			description:   "Asynchronous Replication Protection - Hyperdisk Balanced Capacity in Oregon",
+			wantType:      pricing.VolumeTypeNil,
+			wantRegional:  false,
+		},
+		{
+			name:          "Confidential Mode is separately billed",
+			resourceGroup: "SSD",
+			description:   "Hyperdisk Balanced Capacity Confidential Mode in Oregon",
+			wantType:      pricing.VolumeTypeNil,
+			wantRegional:  false,
+		},
+		{
+			name:          "Storage Pools bill at the pool",
+			resourceGroup: "HDBSP",
+			description:   "Hyperdisk Balanced Storage Pools Standard Capacity - Oregon",
+			wantType:      pricing.VolumeTypeNil,
+			wantRegional:  false,
+		},
+		{
+			name:          "Local SSD is not a disk",
+			resourceGroup: "LocalSSD",
+			description:   "SSD backed Local Storage",
+			wantType:      pricing.VolumeTypeNil,
 			wantRegional:  false,
 		},
 		{
@@ -1286,4 +1346,63 @@ func TestNormalizeGPUProduct(t *testing.T) {
 func contains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(substr) == 0 ||
 		(len(s) > 0 && (s[0:len(substr)] == substr || contains(s[1:], substr))))
+}
+
+// A zonal and a regional disk of the same type in the same region are priced
+// differently, so the built set has to keep them apart.
+func TestBuildVolumePricing_RegionalIsDistinguished(t *testing.T) {
+	g := &GCPPricingSource{}
+	ps := &pricing.PricingSet{}
+
+	const zonal, regional = 0.0001369, 0.0002739
+	g.buildVolumePricing(ps, map[volumeKey]float64{
+		{Region: "us-west1", VolumeType: pricing.VolumeTypePDBalanced}:                 zonal,
+		{Region: "us-west1", VolumeType: pricing.VolumeTypePDBalanced, Regional: true}: regional,
+	})
+
+	if len(ps.PersistentVolumePricing) != 2 {
+		t.Fatalf("expected 2 volume prices, got %d", len(ps.PersistentVolumePricing))
+	}
+
+	byKey := map[string]float64{}
+	for _, vp := range ps.PersistentVolumePricing {
+		byKey[vp.Properties.String()] = vp.Prices[pricing.ResourceStorage].Price
+		want := zonal
+		if vp.Properties.Regional {
+			want = regional
+		}
+		if got := vp.Prices[pricing.ResourceStorage].Price; math.Abs(got-want) > floatTolerance {
+			t.Errorf("regional=%t: expected %f, got %f", vp.Properties.Regional, want, got)
+		}
+	}
+
+	if len(byKey) != 2 {
+		t.Errorf("both rates must survive keying on properties, got %d distinct keys", len(byKey))
+	}
+}
+
+// The caller divides a capacity rate by 730 to make it hourly, so accepting
+// any GiBy unit would divide an already-hourly rate.
+func TestIsCapacitySKU_MatchesTheWholeUnit(t *testing.T) {
+	skuWithUnit := func(unit string) *GCPPricing {
+		return &GCPPricing{PricingInfo: []*PricingInfo{{
+			PricingExpression: &PricingExpression{UsageUnit: unit},
+		}}}
+	}
+
+	for unit, want := range map[string]bool{
+		"GiBy.mo": true,
+		"GiBy.h":  false,
+		"GiBy":    false,
+		"mo":      false,
+		"":        false,
+	} {
+		if got := isCapacitySKU(skuWithUnit(unit)); got != want {
+			t.Errorf("isCapacitySKU(%q) = %v, want %v", unit, got, want)
+		}
+	}
+
+	if isCapacitySKU(&GCPPricing{}) {
+		t.Error("a SKU with no pricing info is not a capacity SKU")
+	}
 }

@@ -22,6 +22,7 @@ type PersistentVolumePricingProperties struct {
 	Provider   cloud.Provider    `json:"provider,omitempty" yaml:"provider,omitempty"`
 	Region     string            `json:"region,omitempty" yaml:"region,omitempty"`
 	VolumeType VolumeType        `json:"volumeType,omitempty" yaml:"volumeType,omitempty"`
+	Regional   bool              `json:"regional,omitempty" yaml:"regional,omitempty"`
 	Cluster    string            `json:"cluster,omitempty" yaml:"cluster,omitempty"`
 	ProviderID string            `json:"providerID,omitempty" yaml:"providerID,omitempty"`
 	Labels     map[string]string `json:"labels,omitempty" yaml:"labels,omitempty"`
@@ -30,10 +31,16 @@ type PersistentVolumePricingProperties struct {
 }
 
 func (vp *PersistentVolumePricingProperties) String() string {
+	// Appended to the type rather than given a field, so that zonal keys, and
+	// the checksums built from them, are unchanged.
+	volumeType := string(vp.VolumeType)
+	if vp.Regional {
+		volumeType += ",regional"
+	}
 	return fmt.Sprintf("%s:%s:%s:%s:%s:%s:%s",
 		vp.Provider,
 		vp.Region,
-		vp.VolumeType,
+		volumeType,
 		vp.Cluster,
 		vp.ProviderID,
 		vp.labelsKey(),
