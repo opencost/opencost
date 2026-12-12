@@ -5,7 +5,59 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/source"
+	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
 )
+
+// TestLocalStorageUsedMaxIsNodeSum guards against the Max collectors taking the
+// largest single container instead of the largest per-timestamp sum over all
+// containers on the node, which made Max smaller than Average.
+func TestLocalStorageUsedMaxIsNodeSum(t *testing.T) {
+	const gib = float64(1 << 30)
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name    string
+		scrapes [][]float64 // container usage in GiB, one slice per scrape
+		wantAvg float64
+		wantMax float64
+	}{
+		{"three equal containers", [][]float64{{10, 10, 10}, {10, 10, 10}}, 30, 30},
+		{"peak in first scrape", [][]float64{{10, 10, 10}, {6, 6, 6}}, 24, 30},
+	}
+
+	for _, c := range cases {
+		for _, km := range []bool{false, true} {
+			avg, max := NewLocalStorageUsedAverageMetricCollector(), NewLocalStorageUsedMaxMetricCollector()
+			if km {
+				avg, max = NewKMLocalStorageUsedAverageMetricCollector(), NewKMLocalStorageUsedMaxMetricCollector()
+			}
+			for i, scrape := range c.scrapes {
+				ts := t0.Add(time.Duration(i) * 30 * time.Second)
+				for j, v := range scrape {
+					labels := map[string]string{
+						source.InstanceLabel:  "node-1",
+						source.DeviceLabel:    "/dev/sda1",
+						source.NodeUIDLabel:   "node-uid-1",
+						source.ContainerLabel: string(rune('a' + j)),
+					}
+					avg.Update(labels, v*gib, ts, nil)
+					max.Update(labels, v*gib, ts, nil)
+				}
+			}
+
+			want := map[string]float64{"avg": c.wantAvg, "max": c.wantMax}
+			for name, got := range map[string]*metric.MetricCollector{"avg": avg, "max": max} {
+				res := got.Get()
+				if len(res) != 1 || len(res[0].Values) != 1 {
+					t.Fatalf("%s km=%v %s: expected one result, got %v", c.name, km, name, res)
+				}
+				if res[0].Values[0].Value != want[name]*gib {
+					t.Errorf("%s km=%v %s: expected %v GiB, got %v GiB", c.name, km, name, want[name], res[0].Values[0].Value/gib)
+				}
+			}
+		}
+	}
+}
 
 // TestNewGPUsRequestedMetricCollectorAcceptsBothResourceLabelForms guards
 // against a regression where the GPUs-requested collector only recognized
