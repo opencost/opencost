@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -237,4 +238,42 @@ func TestGCP_getAllDisks_KeepsIncompleteListingWarnings(t *testing.T) {
 			assert.Equal(t, "UNREACHABLE", list.Items["zones/us-west1-a"].Warning.Code)
 		})
 	}
+}
+
+// eq reads its literal as RE2 and must match the whole field; = compares literally,
+// so `name = "a|b"` matches nothing. Both verified against the live API.
+func TestGCP_diskNameFilter(t *testing.T) {
+	assert.Equal(t, `name eq "(pvc-a|pvc-b)"`, diskNameFilter([]string{"pvc-a", "pvc-b"}))
+	assert.Equal(t, `name eq "(disk\.one|disk\+two)"`, diskNameFilter([]string{"disk.one", "disk+two"}))
+}
+
+func TestGCP_readDiskPerformance_FiltersNamesInBatches(t *testing.T) {
+	var mu sync.Mutex
+	var filters []string
+	gcp := gcpWithComputeHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		filters = append(filters, r.URL.Query().Get("filter"))
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items":{}}`)
+	})
+
+	var ids, names []string
+	for i := range diskFilterBatch + 1 {
+		name := fmt.Sprintf("pvc-%d", i)
+		ids = append(ids, "zones/us-west1-a/"+name)
+		names = append(names, name)
+	}
+	// The same name in another zone is filtered on once.
+	ids = append(ids, "zones/us-west1-b/pvc-0")
+
+	_, err := gcp.readDiskPerformance(context.Background(), ids)
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{
+		diskNameFilter(names[:diskFilterBatch]),
+		diskNameFilter(names[diskFilterBatch:]),
+	}, filters)
 }

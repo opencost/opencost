@@ -17,6 +17,7 @@ import (
 // supported disk type, followed by look-alikes that must not be priced as disk capacity
 // (Confidential Mode, Extreme PD IOPS, storage pools, snapshots, async replication). Each
 // look-alike comes after the SKU it resembles, so a match would overwrite the correct price.
+// Extreme PD IOPS is priced, but per IOPS under its own key.
 func TestParsePage_DiskCapacitySKUs(t *testing.T) {
 	// Monthly list prices per GiB in us-east4, from the fixture.
 	expectedMonthly := map[string]float64{
@@ -32,11 +33,14 @@ func TestParsePage_DiskCapacitySKUs(t *testing.T) {
 		"us-east4,hyperdiskextreme":    0.125,
 		"us-east4,hyperdiskml":         0.080,
 		"us-east4,hyperdiskthroughput": 0.005,
+		"us-east4,pdextreme,iops":      0.072,
 	}
 
 	pvKeys := map[string]models.PVKey{}
 	for k := range expectedMonthly {
-		pvKeys[k] = &pvKey{}
+		if k != "us-east4,pdextreme,iops" {
+			pvKeys[k] = &pvKey{}
+		}
 	}
 	// A requested key in a region the fixture has no SKUs for must stay unpriced.
 	pvKeys["us-central1,pdbalanced"] = &pvKey{}
