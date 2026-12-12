@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 	ec2Types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/opencost/opencost/core/pkg/clustercache"
+	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
 	v1 "k8s.io/api/core/v1"
@@ -302,8 +305,17 @@ func Test_populate_pricing(t *testing.T) {
 		"us-east-2,LoadBalancerUsage":               expectedProdTermsLoadbalancer,
 	}
 
-	if !reflect.DeepEqual(expectedPricing, awsTest.Pricing) {
-		t.Fatalf("expected parsed pricing did not match actual parsed result (us-east-2)")
+	// Checked key by key rather than against the whole map: this fixture also
+	// carries the EBS volume catalogue that the provisioned performance tests
+	// parse, so it holds more than the SKUs this case is about.
+	for key, expected := range expectedPricing {
+		actual, ok := awsTest.Pricing[key]
+		if !ok {
+			t.Fatalf("no parsed pricing for %s (us-east-2)", key)
+		}
+		if !reflect.DeepEqual(expected, actual) {
+			t.Fatalf("expected parsed pricing did not match actual parsed result for %s (us-east-2)", key)
+		}
 	}
 
 	lbPricing, _ := awsTest.LoadBalancerPricing()
@@ -1553,6 +1565,62 @@ func TestAWS_findCostForDisk(t *testing.T) {
 			t.Fatalf("expected parsing float error, got %q", err.Error())
 		}
 	})
+}
+
+func TestAWS_GetPVKey_DefaultTypeFromTheVolumesProvisioner(t *testing.T) {
+	csi := &clustercache.PersistentVolume{Spec: v1.PersistentVolumeSpec{PersistentVolumeSource: v1.PersistentVolumeSource{
+		CSI: &v1.CSIPersistentVolumeSource{Driver: "ebs.csi.aws.com", VolumeHandle: "vol-1"},
+	}}}
+	inTree := &clustercache.PersistentVolume{Spec: v1.PersistentVolumeSpec{PersistentVolumeSource: v1.PersistentVolumeSource{
+		AWSElasticBlockStore: &v1.AWSElasticBlockStoreVolumeSource{VolumeID: "vol-2"},
+	}}}
+
+	tests := []struct {
+		name       string
+		pv         *clustercache.PersistentVolume
+		parameters map[string]string
+		want       string
+	}{
+		{"CSI with no type", csi, map[string]string{"encrypted": "true"}, "us-east-2,EBS:VolumeUsage.gp3"},
+		{"CSI with no parameters", csi, nil, "us-east-2,EBS:VolumeUsage.gp3"},
+		{"in-tree with no type", inTree, map[string]string{}, "us-east-2,EBS:VolumeUsage.gp2"},
+		{"a named type wins", csi, map[string]string{"type": "io2"}, "us-east-2,EBS:VolumeUsage.io2"},
+		// The CSI driver reads parameter names case-insensitively.
+		{"a mixed-case type", csi, map[string]string{"Type": "io2", "IOPS": "10000"}, "us-east-2,EBS:VolumeUsage.io2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := maps.Clone(tt.parameters)
+
+			key := (&AWS{}).GetPVKey(tt.pv, tt.parameters, "us-east-2")
+
+			if got := key.Features(); got != tt.want {
+				t.Errorf("Features() = %q, want %q", got, tt.want)
+			}
+			if awsKey := key.(*awsPVKey); !strings.HasSuffix(tt.want, "."+awsKey.volumeType()) {
+				t.Errorf("volumeType() = %q, which does not match the capacity key %q", awsKey.volumeType(), tt.want)
+			}
+			if !maps.Equal(before, tt.parameters) {
+				t.Errorf("the caller's parameters changed: %v, was %v", tt.parameters, before)
+			}
+		})
+	}
+}
+
+// With no live volume, a class that says "Type: io2" must bill every
+// provisioned IOPS at io2's rate, not the excess over gp3's free 3,000.
+func TestAWS_MixedCaseTypeBillsPerformanceAsThatType(t *testing.T) {
+	aws := awsFromFixture(t)
+	pv := &clustercache.PersistentVolume{Spec: v1.PersistentVolumeSpec{PersistentVolumeSource: v1.PersistentVolumeSource{
+		CSI: &v1.CSIPersistentVolumeSource{Driver: "ebs.csi.aws.com", VolumeHandle: "vol-1"},
+	}}}
+	key := aws.GetPVKey(pv, map[string]string{"Type": "io2", "Iops": "10000"}, ebsFixtureRegion).(*awsPVKey)
+	key.SizeGiB = 500
+
+	want := 10000 * monthlyRate(t, aws, "EBS:VolumeP-IOPS.io2") / timeutil.HoursPerMonth
+	if got := performanceCost(aws, key); math.Abs(got-want) > 1e-9 {
+		t.Errorf("performance cost = %v per hour, want %v", got, want)
+	}
 }
 
 // A product in the public price list can have no OnDemand term (for example, a newly launched instance type).
