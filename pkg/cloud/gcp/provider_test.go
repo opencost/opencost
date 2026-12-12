@@ -1564,7 +1564,12 @@ func TestParsePage_MachineFamilies(t *testing.T) {
 		{"n4a-highcpu-8", false, 0.02646, 0.00301},
 		{"n4d-highmem-8", false, 0.02911, 0.00331},
 		{"custom-4-8192", false, 0.03319155, 0.004446},
+		{"n2-custom-8-16384", false, 0.03319155, 0.00444885},
 		{"n2d-custom-8-16384", false, 0.0288771, 0.0038703},
+		{"n4-custom-8-16384", false, 0.03275, 0.003717},
+		{"n4a-custom-8-16384", false, 0.027783, 0.003161},
+		{"n4d-custom-8-16384", false, 0.030566, 0.003476},
+		{"g2-custom-8-32768", false, 0.02623762, 0.003073821},
 		{"e2-custom-4-8192", false, 0.02290217, 0.003069707},
 		{"e2-standard-4", false, 0.02181159, 0.00292353},
 	}
@@ -1587,6 +1592,8 @@ func TestParsePage_MachineFamilies(t *testing.T) {
 		k := &gcpKey{Labels: map[string]string{"node.kubernetes.io/instance-type": it, "topology.kubernetes.io/region": "us-west3"}}
 		inputKeys[k.Features()] = k
 	}
+	n2dDallas := &gcpKey{Labels: map[string]string{"node.kubernetes.io/instance-type": "n2d-custom-8-16384", "topology.kubernetes.io/region": "us-south1"}}
+	inputKeys[n2dDallas.Features()] = n2dDallas
 
 	prices, _, err := (&GCP{}).parsePage(bytes.NewReader(fileBytes), inputKeys, nil)
 	if err != nil {
@@ -1616,8 +1623,19 @@ func TestParsePage_MachineFamilies(t *testing.T) {
 	assert.Equal(t, "0.560040239", prices[g2.Features()].Node.GPUCost)
 	// C3 and C3D share a prefix but not a price
 	assert.NotEqual(t, rate("us-central1,c3standard,ondemand", false), rate("us-central1,c3dstandard,ondemand", false))
-	// the Extended RAM SKU, listed after the base one, is kept on its own key
-	assert.InDelta(t, 0.008309, rate("us-central1,n2dcustom,ondemand,extended", true), 1e-12)
+	// Extended RAM SKUs are kept on their own key, one per family
+	for key, want := range map[string]float64{
+		"us-central1,n1custom,ondemand,extended":  0.00955,
+		"us-central1,n2custom,ondemand,extended":  0.00955,
+		"us-central1,n2dcustom,ondemand,extended": 0.008309,
+		"us-central1,n4custom,ondemand,extended":  0.008745975,
+		"us-central1,n4acustom,ondemand,extended": 0.00677,
+		"us-central1,n4dcustom,ondemand,extended": 0.00745,
+		// newer regions spell it "N2D AMD Custom Extended Instance Ram"
+		"us-south1,n2dcustom,ondemand,extended": 0.00980462,
+	} {
+		assert.InDelta(t, want, rate(key, true), 1e-12, key)
+	}
 	// Sole Tenancy SKUs neither replace the base N2 price nor price N2D on their own
 	assert.InDelta(t, 0.03797, rate("us-west3,n2standard,ondemand", false), 1e-12)
 	assert.InDelta(t, 0.005089, rate("us-west3,n2standard,ondemand", true), 1e-12)
