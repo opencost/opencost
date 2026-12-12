@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/source"
+	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
 )
 
 // TestNewGPUsRequestedMetricCollectorAcceptsBothResourceLabelForms guards
@@ -85,5 +86,58 @@ func TestNewGPUsRequestedMetricCollectorAcceptsBothResourceLabelForms(t *testing
 				t.Errorf("labels %v: expected recorded=%v, got %v", c.labels, c.expected, got)
 			}
 		})
+	}
+}
+
+// TestPVUsedMetricCollectorsKeepOneSeriesPerPVC guards against a PVC's usage being split by
+// pod. The stat summary scraper reports each PVC once per scrape and labels it with the uid of
+// the first pod it finds mounting it. The kubelet lists pods in map order, so when two pods
+// share a PVC that uid changes from scrape to scrape. The average and max must still cover
+// every sample of the PVC.
+func TestPVUsedMetricCollectorsKeepOneSeriesPerPVC(t *testing.T) {
+	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+	// used bytes of one PVC over three scrapes, each labelled with a different first pod
+	samples := []struct {
+		podUID string
+		used   float64
+	}{
+		{podUID: "pod-a", used: 10},
+		{podUID: "pod-b", used: 30},
+		{podUID: "pod-a", used: 20},
+	}
+
+	avg := NewPVUsedAverageMetricCollector()
+	mx := NewPVUsedMaxMetricCollector()
+	for i, s := range samples {
+		labels := map[string]string{
+			source.PVCLabel:       "shared",
+			source.NamespaceLabel: "ns",
+			source.UIDLabel:       s.podUID,
+			source.NodeUIDLabel:   "node-uid",
+			source.PVCUIDLabel:    "pvc-uid",
+		}
+		ts := start.Add(time.Duration(i) * 30 * time.Second)
+		avg.Update(labels, s.used, ts, nil)
+		mx.Update(labels, s.used, ts, nil)
+	}
+
+	for _, c := range []struct {
+		name string
+		mc   interface {
+			Get() []*aggregator.MetricResult
+		}
+		want float64
+	}{
+		{name: "average", mc: avg, want: 20},
+		{name: "max", mc: mx, want: 30},
+	} {
+		results := c.mc.Get()
+		if len(results) != 1 {
+			t.Fatalf("%s: expected 1 result for the PVC, got %d", c.name, len(results))
+		}
+		if got := results[0].Values[0].Value; got != c.want {
+			t.Errorf("%s: expected %v, got %v", c.name, c.want, got)
+		}
 	}
 }
