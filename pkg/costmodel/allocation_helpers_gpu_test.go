@@ -1010,7 +1010,7 @@ func TestApplyGPUHelpers_MultipleContainersSameGPU(t *testing.T) {
 		// Both containers should have GPU allocations
 		for containerName, alloc := range allocs {
 			if alloc.GPUAllocation == nil {
-				t.Errorf("container %s missing GPU allocation", containerName)
+				t.Fatalf("container %s missing GPU allocation", containerName)
 			}
 			// Each gets 0.5 GPU allocation
 			assertFloatPtr(t, containerName+" GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, 0.5)
