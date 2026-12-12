@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/pkg/cloud/aws"
+	"github.com/opencost/opencost/pkg/cloud/diskperf"
 	"github.com/opencost/opencost/pkg/cloud/httputil"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloud/utils"
@@ -35,6 +37,8 @@ import (
 	"cloud.google.com/go/compute/metadata"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/compute/v1"
+	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 const GKE_GPU_TAG = "cloud.google.com/gke-accelerator"
@@ -43,6 +47,9 @@ const BillingAPIURL = "https://cloudbilling.googleapis.com/v1/services/6F81-5844
 const GCPCloudOAuthScope = "https://www.googleapis.com/auth/cloud-platform"
 
 const (
+	bytesPerGiB = 1024 * 1024 * 1024
+	bytesPerMiB = 1024 * 1024
+
 	GCPHourlyPublicIPCost = 0.01
 
 	GCPMonthlyBasicDiskCost = 0.04
@@ -107,6 +114,8 @@ var (
 // GCP implements a provider interface for GCP
 type GCP struct {
 	Pricing                 map[string]*GCPPricing
+	diskPerfSnapshot        *diskperf.Snapshot[diskperf.Performance]
+	diskPerfOnce            sync.Once
 	Clientset               clustercache.ClusterCache
 	APIKey                  string
 	BaseCPUPrice            string
@@ -123,6 +132,7 @@ type GCP struct {
 	ClusterAccountID        string
 	ClusterProjectID        string
 	clusterProvisioner      string
+	computeService          *compute.Service
 }
 
 type gcpAllocation struct {
@@ -368,35 +378,84 @@ func (gcp *GCP) isAddressOrphaned(address *compute.Address) bool {
 	return len(address.Users) == 0
 }
 
-func (gcp *GCP) getAllDisks() (*compute.DiskAggregatedList, error) {
-	projID, err := gcp.MetadataClient.ProjectID()
+func (gcp *GCP) diskService(ctx context.Context) (*compute.Service, error) {
+	if gcp.computeService != nil {
+		return gcp.computeService, nil
+	}
+
+	client, err := google.DefaultClient(ctx, compute.ComputeReadonlyScope)
+	if err != nil {
+		return nil, err
+	}
+	return compute.New(client)
+}
+
+func (gcp *GCP) getAllDisks(ctx context.Context) (*compute.DiskAggregatedList, error) {
+	return gcp.listDisks(ctx, "")
+}
+
+func (gcp *GCP) listDisks(ctx context.Context, filter string) (*compute.DiskAggregatedList, error) {
+	projID, err := gcp.MetadataClient.ProjectIDWithContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	client, err := google.DefaultClient(context.TODO(),
-		"https://www.googleapis.com/auth/compute.readonly")
+	svc, err := gcp.diskService(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	svc, err := compute.New(client)
+	// A scope can span pages, so its disks are accumulated rather than replaced.
+	var res *compute.DiskAggregatedList
+	items := map[string]compute.DisksScopedList{}
+	var unreachables []string
+	call := svc.Disks.AggregatedList(projID)
+	if filter != "" {
+		call = call.Filter(filter)
+	}
+	err = call.Pages(ctx, func(page *compute.DiskAggregatedList) error {
+		for scope, scoped := range page.Items {
+			if prev, ok := items[scope]; ok {
+				scoped.Disks = append(prev.Disks, scoped.Disks...)
+				if prev.Warning != nil && listingIncomplete(prev.Warning.Code) {
+					scoped.Warning = prev.Warning
+				}
+			}
+			if len(scoped.Disks) > 0 && scoped.Warning != nil && scoped.Warning.Code == "NO_RESULTS_ON_PAGE" {
+				scoped.Warning = nil
+			}
+			items[scope] = scoped
+		}
+		unreachables = append(unreachables, page.Unreachables...)
+		if res != nil && res.Warning != nil && (page.Warning == nil || listingIncomplete(res.Warning.Code)) {
+			page.Warning = res.Warning
+		}
+		res = page
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing GCP disks: %w", err)
 	}
 
-	res, err := svc.Disks.AggregatedList(projID).Do()
-
-	if err != nil {
-		return nil, err
-	}
-
+	slices.Sort(unreachables)
+	res.Items = items
+	res.Unreachables = slices.Compact(unreachables)
+	res.NextPageToken = ""
 	return res, nil
+}
+
+// listingIncomplete reports whether a disk listing warning means disks may be missing,
+// which a later page must not overwrite.
+func listingIncomplete(code string) bool {
+	return code == "PARTIAL_SUCCESS" || code == "UNREACHABLE"
 }
 
 // GetDisks returns the GCP disks backing PVs. Useful because sometimes k8s will not clean up PVs correctly. Requires a json config in /var/configs with key region.
 func (gcp *GCP) GetDisks() ([]byte, error) {
-	res, err := gcp.getAllDisks()
+	ctx, cancel := context.WithTimeout(context.Background(), env.GetDiskListingTimeout())
+	defer cancel()
+
+	res, err := gcp.getAllDisks(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +485,10 @@ func (gcp *GCP) isDiskOrphaned(disk *compute.Disk) (bool, error) {
 }
 
 func (gcp *GCP) GetOrphanedResources() ([]models.OrphanedResource, error) {
-	disks, err := gcp.getAllDisks()
+	ctx, cancel := context.WithTimeout(context.Background(), env.GetDiskListingTimeout())
+	defer cancel()
+
+	disks, err := gcp.getAllDisks(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -519,30 +581,56 @@ func (gcp *GCP) GetOrphanedResources() ([]models.OrphanedResource, error) {
 }
 
 func (gcp *GCP) findCostForDisk(disk *compute.Disk) (*float64, error) {
-	//todo: use GCP pricing struct
+	diskType := path.Base(disk.Type)
+	region := gcpDiskRegion(disk)
+	dt, known := gcpDiskTypeFor(diskType)
+
+	gcp.DownloadPricingDataLock.RLock()
+	defer gcp.DownloadPricingDataLock.RUnlock()
+
+	// An orphaned disk still owes its provisioned performance.
+	monthlyPerformance := 0.0
+	if known {
+		performance := diskperf.Performance{
+			IOPS:            float64(disk.ProvisionedIops),
+			ThroughputMiBps: float64(disk.ProvisionedThroughput),
+		}
+		monthlyPerformance = gcp.performanceHourlyCost(region, dt, disk.Name, performance) * timeutil.HoursPerMonth
+
+		key := region + "," + dt.keyToken
+		if disk.Region != "" && dt.hasRegional {
+			key += regionalDiskKeySuffix
+		}
+		if hourlyPrice, ok := gcp.pricedRate(key); ok {
+			cost := hourlyPrice*timeutil.HoursPerMonth*float64(disk.SizeGb) + monthlyPerformance
+			return &cost, nil
+		}
+	}
+
 	price := GCPMonthlyBasicDiskCost
-	if strings.Contains(disk.Type, "ssd") {
+	if strings.Contains(diskType, "ssd") {
 		price = GCPMonthlySSDDiskCost
 	}
-	if strings.Contains(disk.Type, "gp2") {
+	if strings.Contains(diskType, "gp2") {
 		price = GCPMonthlyGP2DiskCost
 	}
-	cost := price * float64(disk.SizeGb)
-
-	// This isn't much use but I (Nick) think its could be going down the
-	// right path. Disk region isnt returning anything (and if it did its
-	// a url, same with type). Currently the only region stored in the
-	// Pricing struct is uscentral-1, so that would need to be fixed
-	// key := disk.Region + "," + disk.Type
-
-	// priceStr := gcp.Pricing[key].PV.Cost
-	// price, err := strconv.ParseFloat(priceStr, 64)
-	// if err != nil {
-	// 	return nil, err
-	// }
-
-	// cost := price * timeutil.HoursPerMonth * float64(disk.SizeGb)
+	cost := price*float64(disk.SizeGb) + monthlyPerformance
 	return &cost, nil
+}
+
+// gcpDiskRegion resolves the region a disk is billed in; a zonal disk reports only its zone.
+func gcpDiskRegion(disk *compute.Disk) string {
+	if disk.Region != "" {
+		return path.Base(disk.Region)
+	}
+	return zoneRegion(path.Base(disk.Zone))
+}
+
+func zoneRegion(zone string) string {
+	if i := strings.LastIndex(zone, "-"); i > 0 {
+		return zone[:i]
+	}
+	return zone
 }
 
 // GCPPricing represents GCP pricing data for a SKU
@@ -634,92 +722,39 @@ func (gcp *GCP) parsePage(r io.Reader, inputKeys map[string]models.Key, pvKeys m
 				usageType := strings.ToLower(product.Category.UsageType)
 				instanceType := strings.ToLower(product.Category.ResourceGroup)
 
-				if instanceType == "ssd" && strings.Contains(product.Description, "SSD backed") && !strings.Contains(product.Description, "Regional") { // TODO: support regional
-					lastRateIndex := len(product.PricingInfo[0].PricingExpression.TieredRates) - 1
-					var nanos float64
-					if lastRateIndex > -1 && len(product.PricingInfo) > 0 {
-						nanos = product.PricingInfo[0].PricingExpression.TieredRates[lastRateIndex].UnitPrice.Nanos
-					} else {
-						continue
-					}
-					hourlyPrice := (nanos * math.Pow10(-9)) / 730
-
-					for _, sr := range product.ServiceRegions {
-						region := sr
-						candidateKey := region + "," + "ssd"
-						if _, ok := pvKeys[candidateKey]; ok {
-							product.PV = &models.PV{
-								Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
-							}
-							gcpPricingList[candidateKey] = product
+				// Persistent disk capacity SKUs (all disk types, zonal and regional).
+				if product.Category != nil && product.Category.ResourceFamily == "Storage" {
+					if keyToken, ok := diskKeyTokenFromSKU(product.Description); ok {
+						hourlyPrice, ok := skuHourlyPricePerGiB(product)
+						if !ok {
 							continue
 						}
-					}
-					continue
-				} else if instanceType == "ssd" && strings.Contains(product.Description, "SSD backed") && strings.Contains(product.Description, "Regional") { // TODO: support regional
-					lastRateIndex := len(product.PricingInfo[0].PricingExpression.TieredRates) - 1
-					var nanos float64
-					if lastRateIndex > -1 && len(product.PricingInfo) > 0 {
-						nanos = product.PricingInfo[0].PricingExpression.TieredRates[lastRateIndex].UnitPrice.Nanos
-					} else {
+						for _, region := range product.ServiceRegions {
+							candidateKey := region + "," + keyToken
+							if _, ok := pvKeys[candidateKey]; ok {
+								product.PV = &models.PV{
+									Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
+								}
+								gcpPricingList[candidateKey] = product
+							}
+						}
 						continue
 					}
-					hourlyPrice := (nanos * math.Pow10(-9)) / 730
-
-					for _, sr := range product.ServiceRegions {
-						region := sr
-						candidateKey := region + "," + "ssd" + "," + "regional"
-						if _, ok := pvKeys[candidateKey]; ok {
-							product.PV = &models.PV{
-								Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
-							}
-							gcpPricingList[candidateKey] = product
+					if perfKeySuffix, keyToken, ok := diskPerformanceKeyFromSKU(product.Description); ok {
+						hourlyPrice, ok := skuHourlyPricePerUnit(product, performanceUsageUnit)
+						if !ok {
 							continue
 						}
-					}
-					continue
-				} else if instanceType == "pdstandard" && !strings.Contains(product.Description, "Regional") { // TODO: support regional
-					lastRateIndex := len(product.PricingInfo[0].PricingExpression.TieredRates) - 1
-					var nanos float64
-					if lastRateIndex > -1 && len(product.PricingInfo) > 0 {
-						nanos = product.PricingInfo[0].PricingExpression.TieredRates[lastRateIndex].UnitPrice.Nanos
-					} else {
+						for _, region := range product.ServiceRegions {
+							if _, ok := pvKeys[region+","+keyToken]; ok {
+								product.PV = &models.PV{
+									Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
+								}
+								gcpPricingList[region+","+keyToken+perfKeySuffix] = product
+							}
+						}
 						continue
 					}
-					hourlyPrice := (nanos * math.Pow10(-9)) / 730
-					for _, sr := range product.ServiceRegions {
-						region := sr
-						candidateKey := region + "," + "pdstandard"
-						if _, ok := pvKeys[candidateKey]; ok {
-							product.PV = &models.PV{
-								Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
-							}
-							gcpPricingList[candidateKey] = product
-							continue
-						}
-					}
-					continue
-				} else if instanceType == "pdstandard" && strings.Contains(product.Description, "Regional") { // TODO: support regional
-					lastRateIndex := len(product.PricingInfo[0].PricingExpression.TieredRates) - 1
-					var nanos float64
-					if lastRateIndex > -1 && len(product.PricingInfo) > 0 {
-						nanos = product.PricingInfo[0].PricingExpression.TieredRates[lastRateIndex].UnitPrice.Nanos
-					} else {
-						continue
-					}
-					hourlyPrice := (nanos * math.Pow10(-9)) / 730
-					for _, sr := range product.ServiceRegions {
-						region := sr
-						candidateKey := region + "," + "pdstandard" + "," + "regional"
-						if _, ok := pvKeys[candidateKey]; ok {
-							product.PV = &models.PV{
-								Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
-							}
-							gcpPricingList[candidateKey] = product
-							continue
-						}
-					}
-					continue
 				}
 
 				if (instanceType == "ram" || instanceType == "cpu") && strings.Contains(strings.ToUpper(product.Description), "CUSTOM") {
@@ -1102,6 +1137,15 @@ func (gcp *GCP) parsePagesWithClient(httpClient *http.Client, url string, inputK
 
 // DownloadPricingData fetches data from the GCP Pricing API. Requires a key-- a kubecost key is provided for quickstart, but should be replaced by a users.
 func (gcp *GCP) DownloadPricingData() error {
+	if err := gcp.downloadPricingData(); err != nil {
+		return err
+	}
+	// Outside the pricing lock, so a slow Compute API doesn't block pricing reads.
+	gcp.diskPerformance().Refresh(context.Background())
+	return nil
+}
+
+func (gcp *GCP) downloadPricingData() error {
 	gcp.DownloadPricingDataLock.Lock()
 	defer gcp.DownloadPricingDataLock.Unlock()
 	c, err := gcp.Config.GetCustomPricingData()
@@ -1119,6 +1163,7 @@ func (gcp *GCP) DownloadPricingData() error {
 	inputkeys := make(map[string]models.Key)
 
 	defaultRegion := "" // Sometimes, PVs may be missing the region label. In that case assume that they are in the same region as the nodes
+	nodeRegions := make(map[string]struct{})
 	for _, n := range nodeList {
 		labels := n.Labels
 		if _, ok := labels["cloud.google.com/gke-nodepool"]; ok { // The node is part of a GKE nodepool, so you're paying a cluster management cost
@@ -1128,33 +1173,13 @@ func (gcp *GCP) DownloadPricingData() error {
 		r, _ := util.GetRegion(labels)
 		if r != "" {
 			defaultRegion = r
+			nodeRegions[r] = struct{}{}
 		}
 		key := gcp.GetKey(labels, n)
 		inputkeys[key.Features()] = key
 	}
 
-	pvList := gcp.Clientset.GetAllPersistentVolumes()
-	storageClasses := gcp.Clientset.GetAllStorageClasses()
-	storageClassMap := make(map[string]map[string]string)
-	for _, storageClass := range storageClasses {
-		params := storageClass.Parameters
-		storageClassMap[storageClass.Name] = params
-		if storageClass.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" || storageClass.Annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true" {
-			storageClassMap["default"] = params
-			storageClassMap[""] = params
-		}
-	}
-
-	pvkeys := make(map[string]models.PVKey)
-	for _, pv := range pvList {
-		params, ok := storageClassMap[pv.Spec.StorageClassName]
-		if !ok {
-			log.DedupedWarningf(5, "Unable to find params for storageClassName %s", pv.Name)
-			continue
-		}
-		key := gcp.GetPVKey(pv, params, defaultRegion)
-		pvkeys[key.Features()] = key
-	}
+	pvkeys := gcp.pvPricingKeys(nodeRegions, defaultRegion)
 
 	reserved, err := gcp.getReservedInstances()
 	if err != nil {
@@ -1186,12 +1211,275 @@ func (gcp *GCP) GpuPricing(nodeLabels map[string]string) (string, error) {
 func (gcp *GCP) PVPricing(pvk models.PVKey) (*models.PV, error) {
 	gcp.DownloadPricingDataLock.RLock()
 	defer gcp.DownloadPricingDataLock.RUnlock()
-	pricing, ok := gcp.Pricing[pvk.Features()]
-	if !ok {
+	capacity := &models.PV{}
+	if pricing, ok := gcp.Pricing[pvk.Features()]; ok && pricing.PV != nil {
+		capacity = pricing.PV
+	} else {
 		log.Debugf("Persistent Volume pricing not found for %s: %s", pvk.GetStorageClass(), pvk.Features())
-		return &models.PV{}, nil
 	}
-	return pricing.PV, nil
+
+	key, ok := pvk.(*pvKey)
+	if !ok {
+		return capacity, nil
+	}
+	performanceCost := gcp.provisionedPerformanceHourlyCost(key)
+	if performanceCost == 0 {
+		return capacity, nil
+	}
+
+	rate := capacity.Cost
+	if rate == "" {
+		// GetPVCost would replace an empty price with the configured default and drop
+		// the performance charge, so it is added to that default here.
+		cfg, err := gcp.GetConfig()
+		if err != nil {
+			return capacity, nil
+		}
+		rate = cfg.Storage
+	}
+	capacityRate, err := strconv.ParseFloat(rate, 64)
+	if err != nil {
+		log.DedupedWarningf(5, "GCP: capacity price %q for %s is unparseable, reporting it without provisioned performance: %s", rate, pvk.Features(), err)
+		return capacity, nil
+	}
+
+	amortized := *capacity
+	amortized.Cost = strconv.FormatFloat(diskperf.AmortizedHourlyRate(capacityRate, performanceCost, key.SizeGiB), 'f', -1, 64)
+	return &amortized, nil
+}
+
+// provisionedPerformanceHourlyCost returns the hourly cost of the IOPS and throughput a
+// PV's disk provisions, read from the live disk when the Compute API lists it and from
+// its StorageClass otherwise.
+func (gcp *GCP) provisionedPerformanceHourlyCost(key *pvKey) float64 {
+	dt, ok := gcpDiskTypeFor(key.StorageClassParameters["type"])
+	if !ok || !dt.provisionsPerformance() || key.SizeGiB <= 0 {
+		return 0
+	}
+
+	performance := parseProvisionedPerformance(key.StorageClassParameters, "storage class "+key.StorageClass)
+	if key.diskID == "" {
+		log.DedupedWarningf(5, "GCP: disk %s has no zone or region in its volume source, so its provisioned performance falls back to storage class parameters", key.ProviderID)
+	} else if live, known, covered := gcp.diskPerformance().Lookup(key.diskID); known {
+		performance = live
+	} else if covered {
+		log.DedupedWarningf(5, "GCP: disk %s is absent from the Compute API listing, so its provisioned performance falls back to storage class parameters", key.ProviderID)
+	}
+
+	if performance.IsZero() {
+		log.DedupedWarningf(5, "GCP: %s is a %s disk, which always provisions performance, but none was found for it; its cost may exclude the provisioned IOPS and throughput charges",
+			key.ProviderID, dt.storageClassType)
+		return 0
+	}
+	return gcp.performanceHourlyCost(key.region(), dt, key.ProviderID, performance)
+}
+
+// performanceHourlyCost prices the IOPS and throughput a disk provisions above its type's
+// baseline. The caller holds the pricing read lock.
+func (gcp *GCP) performanceHourlyCost(region string, dt gcpDiskType, diskName string, performance diskperf.Performance) float64 {
+	billable := performance.Billable(dt.baseline)
+	cost := 0.0
+	for _, charge := range []struct {
+		suffix string
+		units  float64
+	}{
+		{iopsDiskKeySuffix, billable.IOPS},
+		{throughputDiskKeySuffix, billable.ThroughputMiBps},
+	} {
+		if charge.units == 0 {
+			continue
+		}
+		pricingKey := region + "," + dt.keyToken + charge.suffix
+		rate, ok := gcp.pricedRate(pricingKey)
+		if !ok {
+			log.DedupedWarningf(5, "GCP: no SKU found for pricing key %s (disk %s); its cost excludes that charge", pricingKey, diskName)
+			continue
+		}
+		cost += rate * charge.units
+	}
+	return cost
+}
+
+// pricedRate returns the hourly rate stored under a disk pricing key. The caller holds
+// the pricing read lock.
+func (gcp *GCP) pricedRate(pricingKey string) (float64, bool) {
+	pricing, ok := gcp.Pricing[pricingKey]
+	if !ok || pricing.PV == nil {
+		return 0, false
+	}
+	rate, err := strconv.ParseFloat(pricing.PV.Cost, 64)
+	if err != nil {
+		log.DedupedWarningf(5, "GCP: price %q for %s is unparseable: %s", pricing.PV.Cost, pricingKey, err)
+		return 0, false
+	}
+	return rate, true
+}
+
+const (
+	provisionedIOPSParam       = "provisioned-iops-on-create"
+	provisionedThroughputParam = "provisioned-throughput-on-create"
+)
+
+// parseProvisionedPerformance reads the GCE PD CSI driver's provisioned performance
+// parameters. Throughput is a quantity in bytes per second, e.g. "2400Mi".
+func parseProvisionedPerformance(parameters map[string]string, source string) diskperf.Performance {
+	var performance diskperf.Performance
+	if raw, ok := parameters[provisionedIOPSParam]; ok {
+		if iops, err := strconv.ParseFloat(raw, 64); err == nil {
+			performance.IOPS = iops
+		} else {
+			log.DedupedWarningf(5, "GCP: %s has an unparseable %s %q: %s", source, provisionedIOPSParam, raw, err)
+		}
+	}
+	if raw, ok := parameters[provisionedThroughputParam]; ok {
+		if quantity, err := resource.ParseQuantity(raw); err == nil {
+			performance.ThroughputMiBps = float64(quantity.Value()) / bytesPerMiB
+		} else {
+			log.DedupedWarningf(5, "GCP: %s has an unparseable %s %q: %s", source, provisionedThroughputParam, raw, err)
+		}
+	}
+	return performance
+}
+
+func (gcp *GCP) diskPerformance() *diskperf.Snapshot[diskperf.Performance] {
+	gcp.diskPerfOnce.Do(func() {
+		gcp.diskPerfSnapshot = diskperf.NewSnapshot(
+			"GCP",
+			gcp.clusterDiskIDs,
+			gcp.readDiskPerformance,
+			env.GetDiskPerformanceRefreshInterval(),
+			env.GetDiskListingTimeout(),
+		)
+	})
+	return gcp.diskPerfSnapshot
+}
+
+func (gcp *GCP) clusterDiskIDs() []string {
+	if gcp.Clientset == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	ids := []string{}
+	for _, pv := range gcp.Clientset.GetAllPersistentVolumes() {
+		id := diskID(pv)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// diskFilterBatch bounds the number of names in one Compute API filter.
+const diskFilterBatch = 50
+
+// diskNameFilter matches any of names: eq takes an RE2 expression that must match the
+// whole field, where = compares literally.
+func diskNameFilter(names []string) string {
+	quoted := make([]string, 0, len(names))
+	for _, name := range names {
+		quoted = append(quoted, regexp.QuoteMeta(name))
+	}
+	return `name eq "(` + strings.Join(quoted, "|") + `)"`
+}
+
+// readDiskPerformance reads the provisioned performance of the disks with the given
+// IDs (see diskID). It needs compute.disks.list, which GetDisks already uses. A listing
+// that may be incomplete fails the read rather than reporting its disks as gone.
+func (gcp *GCP) readDiskPerformance(ctx context.Context, ids []string) (map[string]diskperf.Performance, error) {
+	projID, err := gcp.MetadataClient.ProjectIDWithContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	projectPrefix := "projects/" + projID + "/"
+
+	requested := make(map[string]bool, len(ids))
+	seen := map[string]bool{}
+	names := make([]string, 0, len(ids))
+	for _, id := range ids {
+		// Only the cluster's project is listed, so a disk in another project could only
+		// match a same-named disk that isn't it.
+		if strings.HasPrefix(id, "projects/") && !strings.HasPrefix(id, projectPrefix) {
+			log.DedupedWarningf(5, "GCP: disk %s is not in the cluster's project %s, so its provisioned performance falls back to storage class parameters", id, projID)
+			continue
+		}
+		requested[id] = true
+		name := id[strings.LastIndex(id, "/")+1:]
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+
+	performance := make(map[string]diskperf.Performance, len(ids))
+	for start := 0; start < len(names); start += diskFilterBatch {
+		disks, err := gcp.listDisks(ctx, diskNameFilter(names[start:min(start+diskFilterBatch, len(names))]))
+		if err != nil {
+			return nil, err
+		}
+		if len(disks.Unreachables) > 0 {
+			return nil, fmt.Errorf("listing disks could not reach %s", strings.Join(disks.Unreachables, ", "))
+		}
+		if disks.Warning != nil && listingIncomplete(disks.Warning.Code) {
+			return nil, fmt.Errorf("listing disks warned %s: %s", disks.Warning.Code, disks.Warning.Message)
+		}
+		for scope, scoped := range disks.Items {
+			if scoped.Warning != nil && listingIncomplete(scoped.Warning.Code) {
+				return nil, fmt.Errorf("listing disks in %s warned %s: %s", scope, scoped.Warning.Code, scoped.Warning.Message)
+			}
+			for _, disk := range scoped.Disks {
+				// The filter matches names, so same-named disks elsewhere are listed too.
+				// In-tree IDs carry no project; CSI IDs carry the cluster's.
+				for _, id := range []string{scope + "/" + disk.Name, projectPrefix + scope + "/" + disk.Name} {
+					if requested[id] {
+						performance[id] = diskperf.Performance{
+							IOPS:            float64(disk.ProvisionedIops),
+							ThroughputMiBps: float64(disk.ProvisionedThroughput),
+						}
+					}
+				}
+			}
+		}
+	}
+	return performance, nil
+}
+
+var gcpDiskHandleRegex = regexp.MustCompile(`(projects/[^/]+/)((?:zones|regions)/[^/]+)/disks/([^/]+)$`)
+
+// diskID is a disk's name qualified by the zone or region the Compute API lists it
+// under, since names are only unique within one, and for a CSI volume by its project.
+// Empty when the PV doesn't say which zone or region.
+func diskID(pv *clustercache.PersistentVolume) string {
+	if pv.Spec.CSI != nil {
+		if match := gcpDiskHandleRegex.FindStringSubmatch(pv.Spec.CSI.VolumeHandle); match != nil {
+			return match[1] + match[2] + "/" + match[3]
+		}
+		return ""
+	}
+	if pv.Spec.GCEPersistentDisk != nil {
+		// A regional in-tree disk is labelled with both of its zones joined by "__".
+		if zone, ok := util.GetZone(pv.Labels); ok && zone != "" && !strings.Contains(zone, "__") {
+			return "zones/" + zone + "/" + pv.Spec.GCEPersistentDisk.PDName
+		}
+	}
+	return ""
+}
+
+// diskIDRegion is the region of a diskID's zone or region, or "" when it has neither.
+func diskIDRegion(id string) string {
+	if strings.HasPrefix(id, "projects/") {
+		_, id, _ = strings.Cut(strings.TrimPrefix(id, "projects/"), "/")
+	}
+	scope, rest, _ := strings.Cut(id, "/")
+	location, _, _ := strings.Cut(rest, "/")
+	switch scope {
+	case "regions":
+		return location
+	case "zones":
+		return zoneRegion(location)
+	}
+	return ""
 }
 
 // Stubbed NetworkPricing for GCP. Pull directly from gcp.json for now
@@ -1484,12 +1772,197 @@ func (gcp *GCP) getReservedInstances() ([]*GCPReservedInstance, error) {
 	return results, nil
 }
 
+// pvPricingKeys returns the PV pricing keys to request from the billing catalog: one for
+// each persistent volume in the cluster, plus every supported disk type in each of the
+// given regions. Pricing is downloaded again only for an unknown node type or on
+// /refreshPricing, so without the latter a PV whose disk type first appears after the
+// download would keep the default storage price until then.
+func (gcp *GCP) pvPricingKeys(regions map[string]struct{}, defaultRegion string) map[string]models.PVKey {
+	pvList := gcp.Clientset.GetAllPersistentVolumes()
+	storageClasses := gcp.Clientset.GetAllStorageClasses()
+	storageClassMap := make(map[string]map[string]string)
+	for _, storageClass := range storageClasses {
+		params := storageClass.Parameters
+		storageClassMap[storageClass.Name] = params
+		if storageClass.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" || storageClass.Annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true" {
+			storageClassMap["default"] = params
+			storageClassMap[""] = params
+		}
+	}
+
+	pvkeys := make(map[string]models.PVKey)
+	for _, pv := range pvList {
+		params, ok := storageClassMap[pv.Spec.StorageClassName]
+		if !ok {
+			log.DedupedWarningf(5, "Unable to find params for storageClassName %s", pv.Name)
+			continue
+		}
+		key := gcp.GetPVKey(pv, params, defaultRegion)
+		pvkeys[key.Features()] = key
+	}
+
+	for region := range regions {
+		for _, dt := range gcpDiskTypes {
+			replicationTypes := []string{"none"}
+			if dt.hasRegional {
+				replicationTypes = append(replicationTypes, "regional-pd")
+			}
+			for _, rt := range replicationTypes {
+				key := &pvKey{
+					StorageClass:           dt.storageClassType,
+					StorageClassParameters: map[string]string{"type": dt.storageClassType, "replication-type": rt},
+					DefaultRegion:          region,
+				}
+				if _, ok := pvkeys[key.Features()]; !ok {
+					pvkeys[key.Features()] = key
+				}
+			}
+		}
+	}
+	return pvkeys
+}
+
+// gcpDiskType describes a Compute Engine disk type: the StorageClass "type" parameter
+// that provisions it, the token that represents it in PV pricing keys, and the
+// Cloud Billing Catalog descriptions of its SKUs.
+type gcpDiskType struct {
+	storageClassType string // StorageClass parameter "type", e.g. "pd-balanced"
+	keyToken         string // token in PV pricing keys, e.g. "pdbalanced"
+	skuDescription   string // capacity SKU description, without the " in <location>" suffix
+	hasRegional      bool   // also sold as a regional disk, described as "Regional " + skuDescription
+
+	iopsSKUDescription       string // provisioned IOPS SKU description, if the type bills IOPS
+	throughputSKUDescription string // provisioned throughput SKU description, if the type bills throughput
+	// Performance included at no charge. Neither the catalog nor the Compute API
+	// publishes it, so it comes from GCP's Hyperdisk documentation.
+	baseline diskperf.Performance
+}
+
+// provisionsPerformance reports whether GCP always provisions performance for this type,
+// defaulting it from the disk's size when the StorageClass names none.
+func (dt gcpDiskType) provisionsPerformance() bool {
+	return dt.iopsSKUDescription != "" || dt.throughputSKUDescription != ""
+}
+
+// gcpDiskTypes lists the disk types priced from the billing catalog.
+// Note that the catalog files most of these under resourceGroup "SSD", so they are matched by
+// description, not by resource group.
+var gcpDiskTypes = []gcpDiskType{
+	{storageClassType: "pd-standard", keyToken: "pdstandard", skuDescription: "Storage PD Capacity", hasRegional: true},
+	{storageClassType: "pd-balanced", keyToken: "pdbalanced", skuDescription: "Balanced PD Capacity", hasRegional: true},
+	{storageClassType: "pd-ssd", keyToken: "ssd", skuDescription: "SSD backed PD Capacity", hasRegional: true},
+	{storageClassType: "pd-extreme", keyToken: "pdextreme", skuDescription: "Extreme PD Capacity",
+		iopsSKUDescription: "Extreme PD IOPS"},
+	{storageClassType: "hyperdisk-balanced", keyToken: "hyperdiskbalanced", skuDescription: "Hyperdisk Balanced Capacity",
+		iopsSKUDescription: "Hyperdisk Balanced IOPS", throughputSKUDescription: "Hyperdisk Balanced Throughput",
+		baseline: diskperf.Performance{IOPS: 3000, ThroughputMiBps: 140}},
+	// The catalog spells this type's IOPS SKU "Iops".
+	{storageClassType: "hyperdisk-balanced-high-availability", keyToken: "hyperdiskbalancedha", skuDescription: "Hyperdisk Balanced High Availability Capacity",
+		iopsSKUDescription: "Hyperdisk Balanced High Availability Iops", throughputSKUDescription: "Hyperdisk Balanced High Availability Throughput",
+		baseline: diskperf.Performance{IOPS: 3000, ThroughputMiBps: 140}},
+	{storageClassType: "hyperdisk-extreme", keyToken: "hyperdiskextreme", skuDescription: "Hyperdisk Extreme Capacity",
+		iopsSKUDescription: "Hyperdisk Extreme IOPS"},
+	{storageClassType: "hyperdisk-ml", keyToken: "hyperdiskml", skuDescription: "Hyperdisk ML Capacity",
+		throughputSKUDescription: "Hyperdisk ML Throughput"},
+	{storageClassType: "hyperdisk-throughput", keyToken: "hyperdiskthroughput", skuDescription: "Hyperdisk Throughput Capacity",
+		throughputSKUDescription: "Hyperdisk Throughput Throughput"},
+}
+
+const (
+	regionalDiskKeySuffix   = ",regional"
+	iopsDiskKeySuffix       = ",iops"
+	throughputDiskKeySuffix = ",throughput"
+
+	// Provisioned IOPS and throughput are priced per unit per month.
+	performanceUsageUnit = "mo"
+)
+
+func gcpDiskTypeFor(storageClassType string) (gcpDiskType, bool) {
+	for _, dt := range gcpDiskTypes {
+		if dt.storageClassType == storageClassType {
+			return dt, true
+		}
+	}
+	return gcpDiskType{}, false
+}
+
+func skuDescriptionMatches(description, base string) bool {
+	return base != "" && (description == base || strings.HasPrefix(description, base+" in "))
+}
+
+// diskPerformanceKeyFromSKU returns the pricing key suffix and disk type token for a
+// provisioned IOPS or throughput SKU description, or false if it is neither.
+func diskPerformanceKeyFromSKU(description string) (suffix, keyToken string, ok bool) {
+	for _, dt := range gcpDiskTypes {
+		if skuDescriptionMatches(description, dt.iopsSKUDescription) {
+			return iopsDiskKeySuffix, dt.keyToken, true
+		}
+		if skuDescriptionMatches(description, dt.throughputSKUDescription) {
+			return throughputDiskKeySuffix, dt.keyToken, true
+		}
+	}
+	return "", "", false
+}
+
+// diskKeyTokenFromSKU returns the PV pricing key token for a disk capacity SKU description,
+// with ",regional" appended for regional disks, or false if the SKU is not disk capacity.
+// Descriptions are matched exactly, apart from a " in <location>" suffix, so that look-alikes
+// such as "Hyperdisk Balanced Capacity Confidential Mode" or "Extreme PD IOPS" don't match.
+func diskKeyTokenFromSKU(description string) (string, bool) {
+	matches := func(base string) bool {
+		return skuDescriptionMatches(description, base)
+	}
+	for _, dt := range gcpDiskTypes {
+		if matches(dt.skuDescription) {
+			return dt.keyToken, true
+		}
+		if dt.hasRegional && matches("Regional "+dt.skuDescription) {
+			return dt.keyToken + regionalDiskKeySuffix, true
+		}
+	}
+	return "", false
+}
+
+// skuHourlyPricePerUnit is skuHourlyPricePerGiB for a SKU priced in usageUnit, which is
+// checked so a SKU in another unit can't be misread as this one.
+func skuHourlyPricePerUnit(product *GCPPricing, usageUnit string) (float64, bool) {
+	if len(product.PricingInfo) == 0 || product.PricingInfo[0] == nil || product.PricingInfo[0].PricingExpression == nil ||
+		product.PricingInfo[0].PricingExpression.UsageUnit != usageUnit {
+		return 0, false
+	}
+	return skuHourlyPricePerGiB(product)
+}
+
+// skuHourlyPricePerGiB converts a capacity SKU's monthly price per GiB (its last pricing tier)
+// to a price per GiB-hour.
+func skuHourlyPricePerGiB(product *GCPPricing) (float64, bool) {
+	if len(product.PricingInfo) == 0 || product.PricingInfo[0] == nil || product.PricingInfo[0].PricingExpression == nil {
+		return 0, false
+	}
+	rates := product.PricingInfo[0].PricingExpression.TieredRates
+	if len(rates) == 0 || rates[len(rates)-1] == nil || rates[len(rates)-1].UnitPrice == nil {
+		return 0, false
+	}
+	unitPrice := rates[len(rates)-1].UnitPrice
+	units := 0.0
+	if unitPrice.Units != "" {
+		var err error
+		units, err = strconv.ParseFloat(unitPrice.Units, 64)
+		if err != nil {
+			return 0, false
+		}
+	}
+	return (units + unitPrice.Nanos*1e-9) / 730, true
+}
+
 type pvKey struct {
 	ProviderID             string
 	Labels                 map[string]string
 	StorageClass           string
 	StorageClassParameters map[string]string
 	DefaultRegion          string
+	SizeGiB                float64
+	diskID                 string
 }
 
 func (key *pvKey) ID() string {
@@ -1501,38 +1974,49 @@ func (key *pvKey) GetStorageClass() string {
 }
 
 func (gcp *GCP) GetPVKey(pv *clustercache.PersistentVolume, parameters map[string]string, defaultRegion string) models.PVKey {
-	providerID := ""
-	if pv.Spec.GCEPersistentDisk != nil {
-		providerID = pv.Spec.GCEPersistentDisk.PDName
+	sizeGiB := 0.0
+	if capacity, ok := pv.Spec.Capacity[v1.ResourceStorage]; ok {
+		sizeGiB = float64(capacity.Value()) / bytesPerGiB
 	}
 	return &pvKey{
-		ProviderID:             providerID,
+		ProviderID:             clustercache.GetPVProviderID(pv),
 		Labels:                 pv.Labels,
 		StorageClass:           pv.Spec.StorageClassName,
 		StorageClassParameters: parameters,
 		DefaultRegion:          defaultRegion,
+		SizeGiB:                sizeGiB,
+		diskID:                 diskID(pv),
 	}
+}
+
+// region falls back to the disk's own zone or region before the cluster's, since a PV
+// can be missing its region label.
+func (key *pvKey) region() string {
+	region, _ := util.GetRegion(key.Labels)
+	if region == "" {
+		region = diskIDRegion(key.diskID)
+	}
+	if region == "" {
+		region = key.DefaultRegion
+	}
+	return region
 }
 
 func (key *pvKey) Features() string {
 	// TODO: regional cluster pricing.
 	storageClass := key.StorageClassParameters["type"]
-	if storageClass == "pd-ssd" {
-		storageClass = "ssd"
-	} else if storageClass == "pd-standard" {
-		storageClass = "pdstandard"
+	hasRegional := true // unknown types keep the previous behavior
+	if dt, ok := gcpDiskTypeFor(storageClass); ok {
+		storageClass = dt.keyToken
+		hasRegional = dt.hasRegional
 	}
 	replicationType := ""
 	if rt, ok := key.StorageClassParameters["replication-type"]; ok {
-		if rt == "regional-pd" {
-			replicationType = ",regional"
+		if rt == "regional-pd" && hasRegional {
+			replicationType = regionalDiskKeySuffix
 		}
 	}
-	region, _ := util.GetRegion(key.Labels)
-	if region == "" {
-		region = key.DefaultRegion
-	}
-	return region + "," + storageClass + replicationType
+	return key.region() + "," + storageClass + replicationType
 }
 
 type gcpKey struct {
