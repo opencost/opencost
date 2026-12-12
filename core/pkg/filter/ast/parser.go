@@ -558,6 +558,15 @@ func (dfp *defaultFilterParser) Parse(filter string) (FilterNode, error) {
 		return nil, fmt.Errorf("parsing filter: %w", err)
 	}
 
+	// A filter with no top-level group operator stops after its first comparison
+	// and would drop the rest of the input, so require the whole string to be
+	// consumed. Otherwise `namespace:"a" cluster:"b"` (an unencoded `+` arrives
+	// as a space) parses as `namespace:"a"` with no error.
+	if !p.atEnd() {
+		leftover := parseError(p.peek(), "unexpected token after a complete filter")
+		return nil, fmt.Errorf("parsing filter: %w", multierror.Append(nil, leftover).ErrorOrNil())
+	}
+
 	return parsedFilter, nil
 }
 
