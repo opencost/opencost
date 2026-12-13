@@ -54,7 +54,11 @@ jobs:
       working-directory: ./opencost
       if: steps.check-existing-prs.outputs.skip_update == 'false'
       run: |
-        CURRENT_VERSION=$(grep '^go ' go.mod | awk '{print $2}')
+        # The toolchain line pins the Go release that CI and releases build with.
+        CURRENT_VERSION=$(awk '/^toolchain /{print $2}' go.mod)
+        if [ -z "$CURRENT_VERSION" ]; then
+          CURRENT_VERSION=$(grep '^go ' go.mod | awk '{print $2}')
+        fi
         echo "current_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
         echo "Current Go version: $CURRENT_VERSION"
 
@@ -122,14 +126,10 @@ jobs:
         RAW_NEW_VERSION: ${{ steps.version-check.outputs.new_version }}
       run: |
         NEW_VERSION="$(echo "$RAW_NEW_VERSION" | tr -d 'go')"
-        echo "Updating all go.mod files under $(pwd) to use Go version: $NEW_VERSION"
-
-        # Recursively update every go.mod we find under the working directory.
-        # (Skip vendor directories to avoid accidental edits of vendored content.)
-        while IFS= read -r go_mod_file; do
-          echo "Updating: $go_mod_file"
-          sed -i -E "s/^go[[:space:]].*/go ${NEW_VERSION}/" "$go_mod_file"
-        done < <(find . -name go.mod -type f -not -path "*/vendor/*")
+        # Only the toolchain line moves; the go lines stay at the minimum Go version
+        # each module needs.
+        echo "Updating the toolchain line in go.mod to go${NEW_VERSION}"
+        go mod edit -toolchain="go${NEW_VERSION}"
         
 
     - name: Run go mod tidy

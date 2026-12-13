@@ -2,10 +2,7 @@ module github.com/opencost/opencost/modules/prometheus-source
 
 go 1.27.3
 
-replace (
-	github.com/golang/lint => golang.org/x/lint v0.0.0-20180702182130-06c8688daad7
-	github.com/opencost/opencost/core => ./../../core
-)
+replace github.com/opencost/opencost/core => ./../../core
 
 require (
 	github.com/Masterminds/semver/v3 v3.4.0

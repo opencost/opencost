@@ -2,9 +2,10 @@ module github.com/opencost/opencost/modules/pricing/basic
 
 replace github.com/opencost/opencost/core => ../../../core
 
-require github.com/opencost/opencost/core v0.0.0 // return to v1.120.2-0.20260514205745-aa41c03dc67a
-
-require github.com/stretchr/testify v1.11.1
+require (
+	github.com/opencost/opencost/core v0.0.0 // return to v1.120.2-0.20260514205745-aa41c03dc67a
+	github.com/stretchr/testify v1.11.1
+)
 
 require (
 	cel.dev/expr v0.25.1 // indirect

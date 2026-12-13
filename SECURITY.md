@@ -10,6 +10,12 @@ Application code is version controlled using GitHub. All code changes are tracke
 
 OpenCost has [Dependabot](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/about-supply-chain-security#what-is-dependabot) enabled for assessing dependencies in the project.
 
+### Go toolchain
+
+The Go release that builds OpenCost is pinned by the `toolchain` line in `go.mod`, and CI and release builds install that version. A scheduled workflow (`.github/workflows/update-go-version.yaml`) checks weekly for a newer Go release and opens a pull request that moves the pin.
+
+TODO(maintainer): confirm this target. Go security point releases are adopted on `develop` within 7 days of their release, and ship in the next OpenCost release.
+
 ## Image Signing and Verification
 
 OpenCost container images published from this repository by the tag-triggered
