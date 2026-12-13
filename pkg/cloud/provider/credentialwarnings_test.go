@@ -110,6 +110,30 @@ func TestProviderConfigWarnsOnConfigFileCredentials(t *testing.T) {
 	assert.NotContains(t, logs, secret, "the value must never be logged")
 }
 
+func TestProviderConfigWarnsOnImageDefaultCredentials(t *testing.T) {
+	buf := captureCredentialWarnings(t)
+	t.Setenv(coreenv.ConfigPathEnvVar, t.TempDir())
+	// With no config file in the config path, loadConfig reads models/<file> relative to the
+	// working directory.
+	t.Chdir(t.TempDir())
+
+	const secret = "models-secret-value"
+	path := filepath.Join(closedSourceConfigMount, "alibaba.json")
+	require.NoError(t, os.Mkdir(closedSourceConfigMount, 0o700))
+	contents := []byte(`{"provider":"alibaba","alibabaServiceKeySecret":"` + secret + `"}`)
+	require.NoError(t, os.WriteFile(path, contents, 0o600))
+
+	pc := NewProviderConfig(config.NewConfigFileManager(nil), "alibaba.json")
+	pricing, err := pc.GetCustomPricingData()
+	require.NoError(t, err)
+	assert.Equal(t, secret, pricing.AlibabaServiceKeySecret, "the value is still accepted")
+
+	logs := buf.String()
+	assert.Equal(t, 1, strings.Count(logs, "alibabaServiceKeySecret is set in the pricing config file"), logs)
+	assert.Contains(t, logs, path)
+	assert.NotContains(t, logs, secret, "the value must never be logged")
+}
+
 func TestProviderConfigNoCredentialWarningWithoutCredentials(t *testing.T) {
 	buf := captureCredentialWarnings(t)
 	dir := t.TempDir()
