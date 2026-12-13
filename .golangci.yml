@@ -1,0 +1,16 @@
+# golangci-lint configuration (schema v2). CI runs it on pull requests and in
+# the merge queue (.github/workflows/golangci-lint.yaml), and reports only
+# issues in the lines that a change touches.
+version: "2"
+
+linters:
+  # The standard set: errcheck, govet, ineffassign, staticcheck and unused.
+  default: standard
+  enable:
+    - gosec
+    - staticcheck
+  exclusions:
+    generated: lax
+    presets:
+      - common-false-positives
+      - std-error-handling
