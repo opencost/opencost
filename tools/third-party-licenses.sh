@@ -7,14 +7,20 @@
 #   ./tools/third-party-licenses.sh [output file]
 #
 # The output file defaults to THIRD_PARTY_LICENSES.txt in the repository root.
+# A relative output path is resolved from the directory the script is run from.
 # Build go-licenses with the same Go toolchain that builds this module, or it
 # cannot tell standard library packages apart from dependencies.
 set -o errexit
 set -o nounset
 set -o pipefail
 
+out="${1:-}"
+case "$out" in
+  "" | /*) ;;
+  *) out="$PWD/$out" ;;
+esac
 cd "$(dirname "$0")/.."
-out="${1:-THIRD_PARTY_LICENSES.txt}"
+out="${out:-THIRD_PARTY_LICENSES.txt}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -35,15 +41,6 @@ path=""
 licenses=()
 
 emit() {
-  printf '%s\n\n' "$separator"
-  printf '== Dependency\n%s\n\n' "$name"
-  if [ -n "$version" ]; then
-    printf '== Version\n%s\n\n' "$version"
-  fi
-  printf '== License Type\n'
-  printf 'SPDX:%s\n' "${licenses[@]}"
-  printf '\n'
-
   # go-licenses reports the path as "Unknown" when it cannot classify the
   # licence; fall back to the licence file at the root of the library's module.
   local file="$path"
@@ -58,6 +55,22 @@ emit() {
       fi
     done
   fi
+
+  # go-licenses could not classify the fallback file, so its text is written
+  # below under an SPDX LicenseRef instead of the name "Unknown".
+  if [ "${licenses[*]}" = "Unknown" ] && [ -n "$file" ]; then
+    licenses=("LicenseRef-unclassified")
+  fi
+  printf '%s\n' "${licenses[@]}" >> "$tmp/types.txt"
+
+  printf '%s\n\n' "$separator"
+  printf '== Dependency\n%s\n\n' "$name"
+  if [ -n "$version" ]; then
+    printf '== Version\n%s\n\n' "$version"
+  fi
+  printf '== License Type\n'
+  printf 'SPDX:%s\n' "${licenses[@]}"
+  printf '\n'
 
   if [ -n "$file" ] && [ -f "$file" ]; then
     printf '== License Text\n'
@@ -74,16 +87,10 @@ emit() {
   fi
 }
 
+# Write the dependency sections first, so that the licence list below shows the
+# labels they use.
+: > "$tmp/types.txt"
 {
-  printf -- '------------------------------ Top-Level License -------------------------------\n'
-  printf 'SPDX:Apache-2.0\n\n'
-  printf -- '----------------------------------- Notices ------------------------------------\n'
-  cat NOTICE
-  printf '\n'
-  printf -- '----------------------------------- Licenses -----------------------------------\n'
-  cut -d "$sep" -f3 "$tmp/sorted.tsv" | LC_ALL=C sort -u | sed 's/^/-  /'
-  printf '\n'
-
   while IFS="$sep" read -r lib_name lib_version lib_license lib_path; do
     if [ "$lib_name" != "$name" ]; then
       if [ -n "$name" ]; then
@@ -99,4 +106,16 @@ emit() {
   if [ -n "$name" ]; then
     emit
   fi
+} > "$tmp/dependencies.txt"
+
+{
+  printf -- '------------------------------ Top-Level License -------------------------------\n'
+  printf 'SPDX:Apache-2.0\n\n'
+  printf -- '----------------------------------- Notices ------------------------------------\n'
+  cat NOTICE
+  printf '\n'
+  printf -- '----------------------------------- Licenses -----------------------------------\n'
+  LC_ALL=C sort -u "$tmp/types.txt" | sed 's/^/-  /'
+  printf '\n'
+  cat "$tmp/dependencies.txt"
 } > "$out"
