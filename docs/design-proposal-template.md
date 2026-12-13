@@ -1,4 +1,4 @@
-# Design proposal: <title>
+# Design proposal: [title]
 
 <!--
 Copy this file to docs/<short-name>.md, fill it in, and open a pull request.
@@ -9,9 +9,9 @@ The "Security considerations" section is required: a proposal is not ready for r
 | | |
 |---|---|
 | **Status** | Draft / Under review / Accepted / Rejected / Implemented |
-| **Authors** | <GitHub handles> |
-| **Created** | <YYYY-MM-DD> |
-| **Related issues** | <#123> |
+| **Authors** | [GitHub handles] |
+| **Created** | [YYYY-MM-DD] |
+| **Related issues** | [#123] |
 
 ## Summary
 
