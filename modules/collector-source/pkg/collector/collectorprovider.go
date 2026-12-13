@@ -101,12 +101,20 @@ func (r *repoStoreProvider) GetDailyDataCoverage(limitDays int) (time.Time, time
 			end = window
 		}
 	}
-	limit := time.Now().UTC().Truncate(timeutil.Day).Add(-timeutil.Day * time.Duration(limitDays))
+	// Coverage keys are bucket starts, and the returned end is exclusive, so a
+	// completed bucket ends at the next midnight. Cap that end at the current
+	// UTC midnight: CSV export will not replace a date already written, so an
+	// incomplete day must stay outside the range. One clock reading keeps this
+	// cap and the retention limit on the same day.
+	now := time.Now().UTC()
+	today := now.Truncate(timeutil.Day)
+	limit := today.Add(-timeutil.Day * time.Duration(limitDays))
 	if start.Before(limit) {
 		start = limit
 	}
-	// since all times that we have been looking at are window start times,
-	// add a day to end time to create the actual coverage
 	end = end.Add(timeutil.Day)
+	if end.After(today) {
+		end = today
+	}
 	return start, end, nil
 }
