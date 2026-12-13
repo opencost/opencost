@@ -14,6 +14,11 @@ inputs:
     GITHUB_TOKEN:
         required: true
         type: string
+    third_party_licenses_file:
+        description: 'Optional file that replaces THIRD_PARTY_LICENSES.txt in the image'
+        required: false
+        default: ''
+        type: string
 
 runs:
     using: "composite"
@@ -57,5 +62,6 @@ runs:
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
           RELEASE_VERSION: ${{ inputs.release_version }}
+          THIRD_PARTY_LICENSES_FILE: ${{ inputs.third_party_licenses_file }}
         run: |
           just build '$IMAGE_TAG' '$RELEASE_VERSION'

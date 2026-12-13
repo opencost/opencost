@@ -98,8 +98,11 @@ jobs:
           go-version-file: go.mod
 
       # The image ships THIRD_PARTY_LICENSES.txt, so regenerate it from the
-      # dependencies of the tagged commit before the image is built.
+      # dependencies of the tagged commit. It is written outside the checkout,
+      # which must stay unmodified until the binaries are built; `just build`
+      # copies it in before it builds the image.
       - name: Regenerate THIRD_PARTY_LICENSES.txt
+        id: licenses
         env:
           GO_LICENSES_VERSION: v2.0.1
         run: |
@@ -108,7 +111,8 @@ jobs:
             exit 0
           fi
           go install "github.com/google/go-licenses/v2@${GO_LICENSES_VERSION}"
-          ./tools/third-party-licenses.sh THIRD_PARTY_LICENSES.txt
+          ./tools/third-party-licenses.sh "${RUNNER_TEMP}/THIRD_PARTY_LICENSES.txt"
+          echo "file=${RUNNER_TEMP}/THIRD_PARTY_LICENSES.txt" >> "$GITHUB_OUTPUT"
 
       - name: Build and publish container
         uses: ./.github/actions/build-container 
@@ -117,6 +121,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           image_tag: ${{ steps.tags.outputs.IMAGE_TAG }}
           release_version: ${{ steps.version_number.outputs.RELEASE_VERSION }}
+          third_party_licenses_file: ${{ steps.licenses.outputs.file }}
 
       - name: Log into registry ${{ env.REGISTRY }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
