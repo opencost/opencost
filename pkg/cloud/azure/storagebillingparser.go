@@ -1,7 +1,6 @@
 package azure
 
 import (
-	"compress/gzip"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -14,7 +13,9 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/util/gziputil"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/env"
@@ -37,7 +38,7 @@ func (asbp *AzureStorageBillingParser) Equals(config cloud.Config) bool {
 // the file is gzip compressed. Returns the original reader if not compressed.
 func decompressIfGzipped(r io.Reader, blobName string) (io.ReadCloser, error) {
 	if strings.HasSuffix(strings.ToLower(blobName), ".gz") {
-		gr, err := gzip.NewReader(r)
+		gr, err := gziputil.NewReader(r, coreenv.GetMaxDecompressedBytes())
 		if err != nil {
 			return nil, fmt.Errorf("failed to create gzip reader for %s: %w", blobName, err)
 		}

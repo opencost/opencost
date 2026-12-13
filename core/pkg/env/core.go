@@ -32,6 +32,8 @@ const (
 
 	MaxQueryWindowEnvVar = "MAX_QUERY_WINDOW" // duration: longest window an API query may span
 	MaxQueryStepsEnvVar  = "MAX_QUERY_STEPS"  // int: most steps (window / step) an API query may produce
+
+	MaxDecompressedBytesEnvVar = "MAX_DECOMPRESSED_BYTES" // int: most bytes one gzip input may decompress to
 )
 
 const (
@@ -40,6 +42,9 @@ const (
 	// DefaultMaxQuerySteps is the most steps an API query may produce unless MAX_QUERY_STEPS says otherwise.
 	// It admits one year of hourly steps (8784).
 	DefaultMaxQuerySteps = 9000
+	// DefaultMaxDecompressedBytes is the most bytes one gzip-compressed input (billing export, spot
+	// data feed, exported data file) may decompress to unless MAX_DECOMPRESSED_BYTES says otherwise.
+	DefaultMaxDecompressedBytes int64 = 8 << 30 // 8 GiB
 )
 
 // GetAPIPort returns the environment variable value for APIPortEnvVar which
@@ -120,6 +125,17 @@ func GetMaxQuerySteps() int {
 	n := GetInt(MaxQueryStepsEnvVar, DefaultMaxQuerySteps)
 	if n <= 0 {
 		return DefaultMaxQuerySteps
+	}
+	return n
+}
+
+// GetMaxDecompressedBytes returns the most bytes one gzip-compressed input may decompress to. A
+// value that is unset or not positive falls back to DefaultMaxDecompressedBytes, so the limit
+// cannot be disabled by a typo.
+func GetMaxDecompressedBytes() int64 {
+	n := GetInt64(MaxDecompressedBytesEnvVar, DefaultMaxDecompressedBytes)
+	if n <= 0 {
+		return DefaultMaxDecompressedBytes
 	}
 	return n
 }

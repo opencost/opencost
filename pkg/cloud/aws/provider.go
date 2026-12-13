@@ -2,7 +2,6 @@ package aws
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -30,6 +29,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util"
 	"github.com/opencost/opencost/core/pkg/util/fileutil"
+	"github.com/opencost/opencost/core/pkg/util/gziputil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/pkg/env"
@@ -2711,7 +2711,7 @@ func (aws *AWS) parseSpotData(bucket string, prefix string, projectID string, re
 
 		r := bytes.NewReader(buf.Bytes())
 
-		gr, err := gzip.NewReader(r)
+		gr, err := gziputil.NewReader(r, coreenv.GetMaxDecompressedBytes())
 		if err != nil {
 			return nil, err
 		}
@@ -2726,6 +2726,7 @@ func (aws *AWS) parseSpotData(bucket string, prefix string, projectID string, re
 		}
 
 		var foundVersion string
+		var limitErr *gziputil.LimitError
 		for {
 			spot := spotInfo{}
 			err := dec.Decode(&spot)
@@ -2760,6 +2761,9 @@ func (aws *AWS) parseSpotData(bucket string, prefix string, projectID string, re
 					log.Infof("skipping non-TSV line: %s", rec)
 					continue
 				}
+			} else if errors.As(err, &limitErr) {
+				gr.Close()
+				return nil, fmt.Errorf("reading spot data feed file %s: %w", awsSDK.ToString(key), err)
 			} else if err != nil {
 				log.Warnf("Error during spot info decode: %+v", err)
 				continue
