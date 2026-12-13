@@ -178,7 +178,10 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
         resources: ["pods"]
+  # The bare name, a tag and a digest. Kyverno matches these against the image
+  # string as written in the pod spec, so the bare name needs its own entry.
   matchImageReferences:
+    - glob: "ghcr.io/opencost/opencost"
     - glob: "ghcr.io/opencost/opencost:*"
     - glob: "ghcr.io/opencost/opencost@*"
   attestors:
@@ -196,7 +199,8 @@ spec:
       expression: >-
         (images.?containers.orValue([]) + images.?initContainers.orValue([])
         + images.?ephemeralContainers.orValue([]))
-        .filter(image, image.startsWith('ghcr.io/opencost/opencost:')
+        .filter(image, image == 'ghcr.io/opencost/opencost'
+        || image.startsWith('ghcr.io/opencost/opencost:')
         || image.startsWith('ghcr.io/opencost/opencost@'))
   validations:
     - expression: >-
