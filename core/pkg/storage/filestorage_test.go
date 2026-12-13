@@ -203,3 +203,115 @@ func TestFileStorage_WriteLeavesOnlyTheTarget(t *testing.T) {
 		t.Errorf("unexpected listing: %+v", files)
 	}
 }
+
+func requireNoEntries(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		t.Errorf("%s was written outside the storage directory", filepath.Join(dir, e.Name()))
+	}
+}
+
+// Writes and removals are confined to the storage directory: a path that leaves it with ".." or
+// through a symbolic link fails, and nothing is written or removed outside.
+func TestFileStorage_StaysInBaseDir(t *testing.T) {
+	parent := t.TempDir()
+	base := filepath.Join(parent, "base")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := NewFileStorage(base)
+
+	for _, path := range []string{"../escaped.json", "sub/../../escaped.json"} {
+		if err := store.Write(path, []byte("x")); err == nil {
+			t.Errorf("Write(%q): expected an error", path)
+		}
+		if w, err := store.WriteStream(path); err == nil {
+			w.Close()
+			t.Errorf("WriteStream(%q): expected an error", path)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(parent, "escaped.json")); !os.IsNotExist(err) {
+		t.Errorf("a file was written next to the storage directory: %v", err)
+	}
+
+	victim := filepath.Join(parent, "victim.json")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Remove("../victim.json"); err == nil {
+		t.Error("Remove: expected an error")
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("a file outside the storage directory was removed: %v", err)
+	}
+
+	// An absolute path is resolved inside the storage directory, as before.
+	if err := store.Write("/abs/inside.json", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "abs", "inside.json")); err != nil {
+		t.Error(err)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "target.json"), filepath.Join(base, "leaf.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"link/escaped.json", "link/sub/escaped.json", "leaf.json"} {
+		if err := store.Write(path, []byte("x")); err == nil {
+			t.Errorf("Write(%q): expected an error", path)
+		}
+		if w, err := store.WriteStream(path); err == nil {
+			w.Close()
+			t.Errorf("WriteStream(%q): expected an error", path)
+		}
+	}
+	requireNoEntries(t, outside)
+
+	// Reading through the link still works.
+	if err := os.WriteFile(filepath.Join(outside, "readable.json"), []byte("r"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Read("link/readable.json"); err != nil || string(got) != "r" {
+		t.Errorf("Read through a link: %q, %v", got, err)
+	}
+}
+
+func TestFileStorageWithin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses absolute POSIX paths")
+	}
+	root := t.TempDir()
+	store := NewFileStorageWithin("/", root)
+
+	inside := filepath.Join(root, "sub", "inside.json")
+	if err := store.Write(inside, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Read(inside); err != nil || string(got) != "x" {
+		t.Errorf("read back %q, %v", got, err)
+	}
+	if err := store.Remove(inside); err != nil {
+		t.Errorf("Remove inside the root: %v", err)
+	}
+
+	outside := t.TempDir()
+	if err := store.Write(filepath.Join(outside, "escaped.json"), []byte("x")); err == nil {
+		t.Error("Write outside the root: expected an error")
+	}
+	if w, err := store.WriteStream(filepath.Join(outside, "escaped.json")); err == nil {
+		w.Close()
+		t.Error("WriteStream outside the root: expected an error")
+	}
+	requireNoEntries(t, outside)
+}

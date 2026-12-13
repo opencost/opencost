@@ -18,7 +18,12 @@ func NewLockedFileWriter(path string) (io.WriteCloser, error) {
 	if err != nil {
 		return nil, err
 	}
+	return lockForWriting(f)
+}
 
+// lockForWriting tightens the mode of f, takes its flock and truncates it, and returns it as a
+// LockedFileWriter. f is closed on error.
+func lockForWriting(f *os.File) (io.WriteCloser, error) {
 	// tighten the mode of a file that already existed with looser permissions
 	if err := restrictMode(f); err != nil {
 		f.Close()

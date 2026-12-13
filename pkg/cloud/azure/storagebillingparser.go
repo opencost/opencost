@@ -126,7 +126,7 @@ func (asbp *AzureStorageBillingParser) ParseBillingData(start, end time.Time, re
 			// Use entire blob name to prevent collision with other files from previous months or other integrations (ex "part_0_0001.csv")
 			localFilePath := filepath.Join(localPath, strings.ReplaceAll(blobName, "/", "_"))
 
-			err := asbp.DownloadBlobToFile(localFilePath, blob, client, ctx)
+			err := asbp.DownloadBlobToFile(localPath, localFilePath, blob, client, ctx)
 			if err != nil {
 				asbp.ConnectionStatus = cloud.FailedConnection
 				return err

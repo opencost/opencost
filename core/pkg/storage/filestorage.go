@@ -14,13 +14,25 @@ import (
 )
 
 // FileStorage leverages the file system to write data to disk.
+//
+// Writes and removals go through an os.Root opened at rootDir, so they cannot leave that directory,
+// whether by "..", or through a symbolic link that points out of it.
 type FileStorage struct {
 	baseDir string
+	rootDir string
 }
 
-// NewFileStorage returns a new storage API which leverages the file system.
+// NewFileStorage returns a new storage API which leverages the file system. Paths are relative to
+// baseDir, and writes are confined to it.
 func NewFileStorage(baseDir string) Storage {
-	return &FileStorage{baseDir}
+	return &FileStorage{baseDir: baseDir, rootDir: baseDir}
+}
+
+// NewFileStorageWithin returns a FileStorage that resolves paths against baseDir, like
+// NewFileStorage, but writes and removes files only inside rootDir. This lets callers that address
+// files by absolute path (baseDir "/") confine writes to one directory.
+func NewFileStorageWithin(baseDir, rootDir string) Storage {
+	return &FileStorage{baseDir: baseDir, rootDir: rootDir}
 }
 
 // String returns the base directory for the file storage.
@@ -174,13 +186,14 @@ func (fs *FileStorage) ReadToLocalFile(path, destPath string) error {
 // WriteStream and Read. The file is created with mode 0600 and an existing file with looser
 // permissions is tightened to 0600.
 func (fs *FileStorage) Write(path string, data []byte) error {
-	f, err := fs.prepare(path)
+	root, name, err := fs.prepare(path)
 	if err != nil {
 		return errors.Wrap(err, "Failed to prepare path")
 	}
+	defer root.Close()
 
-	if _, err := fileutil.WriteLocked(f, data); err != nil {
-		return fmt.Errorf("writing %s: %w", f, err)
+	if _, err := fileutil.WriteLockedInRoot(root, name, data); err != nil {
+		return fmt.Errorf("writing %s: %w", fs.FullPath(path), err)
 	}
 
 	return nil
@@ -192,14 +205,16 @@ func (fs *FileStorage) Write(path string, data []byte) error {
 // It takes advantage of flock() based locking to improve safety. The returned `io.WriteCloser`
 // must be closed.
 func (fs *FileStorage) WriteStream(path string) (io.WriteCloser, error) {
-	f, err := fs.prepare(path)
+	root, name, err := fs.prepare(path)
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to prepare path")
 	}
+	// The file opened through root stays usable after root is closed.
+	defer root.Close()
 
-	w, err := fileutil.NewLockedFileWriter(f)
+	w, err := fileutil.NewLockedFileWriterInRoot(root, name)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load file writer for: %s - %w", f, err)
+		return nil, fmt.Errorf("failed to load file writer for: %s - %w", fs.FullPath(path), err)
 	}
 
 	return w, nil
@@ -208,9 +223,16 @@ func (fs *FileStorage) WriteStream(path string) (io.WriteCloser, error) {
 // Remove uses the relative path of the storage combined with the provided path to
 // remove a file from storage permanently.
 func (fs *FileStorage) Remove(path string) error {
-	f := gopath.Join(fs.baseDir, path)
+	name, err := fs.rootName(path)
+	if err != nil {
+		return errors.Wrap(err, "Failed to remove file")
+	}
 
-	err := os.Remove(f)
+	root, err := os.OpenRoot(fs.root())
+	if err == nil {
+		err = root.Remove(name)
+		root.Close()
+	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			return DoesNotExistError
@@ -229,19 +251,49 @@ func (fs *FileStorage) Exists(path string) (bool, error) {
 	return fileutil.FileExists(f)
 }
 
-// prepare checks to see if the directory being written to should be created before writing
-// the file, and then returns the correct full path.
-func (fs *FileStorage) prepare(path string) (string, error) {
-	f := gopath.Join(fs.baseDir, path)
-	dir := filepath.Dir(f)
-	if _, e := os.Stat(dir); e != nil && os.IsNotExist(e) {
-		err := os.MkdirAll(dir, os.ModePerm)
-		if err != nil {
-			return "", err
+// root returns the directory that writes are confined to: rootDir, or baseDir when rootDir is
+// not set.
+func (fs *FileStorage) root() string {
+	dir := fs.rootDir
+	if dir == "" {
+		dir = fs.baseDir
+	}
+	if dir == "" {
+		dir = "."
+	}
+	return dir
+}
+
+// rootName returns the name, relative to the root directory, of the file at path.
+func (fs *FileStorage) rootName(path string) (string, error) {
+	return fileutil.NameInRoot(fs.root(), gopath.Join(fs.baseDir, path))
+}
+
+// prepare opens the root directory, creating it if needed, creates the directory being written to
+// inside it if needed, and returns the root and the name of path inside it. The caller closes the
+// root.
+func (fs *FileStorage) prepare(path string) (*os.Root, string, error) {
+	name, err := fs.rootName(path)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if err := os.MkdirAll(fs.root(), os.ModePerm); err != nil {
+		return nil, "", err
+	}
+	root, err := os.OpenRoot(fs.root())
+	if err != nil {
+		return nil, "", err
+	}
+
+	if dir := filepath.Dir(name); dir != "." {
+		if err := root.MkdirAll(dir, os.ModePerm); err != nil {
+			root.Close()
+			return nil, "", err
 		}
 	}
 
-	return f, nil
+	return root, name, nil
 }
 
 // FilesToStorageInfo maps a []fs.FileInfo to []*storage.StorageInfo
