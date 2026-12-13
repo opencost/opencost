@@ -96,13 +96,13 @@ func TestIsMCPServerEnabled_DefaultFalse(t *testing.T) {
 }
 
 func TestIsProductAnalyticsEnabled_DefaultFalse(t *testing.T) {
-	old, hadOld := os.LookupEnv("PRODUCT_ANALYTICS_ENABLED")
-	os.Unsetenv("PRODUCT_ANALYTICS_ENABLED")
+	old, hadOld := os.LookupEnv(ProductAnalyticsEnabledEnvVar)
+	os.Unsetenv(ProductAnalyticsEnabledEnvVar)
 	t.Cleanup(func() {
 		if hadOld {
-			os.Setenv("PRODUCT_ANALYTICS_ENABLED", old)
+			os.Setenv(ProductAnalyticsEnabledEnvVar, old)
 		} else {
-			os.Unsetenv("PRODUCT_ANALYTICS_ENABLED")
+			os.Unsetenv(ProductAnalyticsEnabledEnvVar)
 		}
 	})
 	if got := IsProductAnalyticsEnabled(); got {
@@ -111,7 +111,7 @@ func TestIsProductAnalyticsEnabled_DefaultFalse(t *testing.T) {
 }
 
 func TestIsProductAnalyticsEnabled_True(t *testing.T) {
-	t.Setenv("PRODUCT_ANALYTICS_ENABLED", "true")
+	t.Setenv(ProductAnalyticsEnabledEnvVar, "true")
 	if got := IsProductAnalyticsEnabled(); !got {
 		t.Fatalf("expected true when env var set to true, got %v", got)
 	}
