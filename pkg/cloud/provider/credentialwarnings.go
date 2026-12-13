@@ -1,11 +1,11 @@
 package provider
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/pkg/cloud/models"
-	"github.com/opencost/opencost/pkg/cloud/utils"
 )
 
 // credentialFields lists the CustomPricing fields that hold cloud credentials, by the key used
@@ -37,6 +37,15 @@ func warnCredentialOnce(sourceKind, field, format string, args ...any) {
 	log.Warnf(format, args...)
 }
 
+// configMapKeyMatches reports whether a pricing ConfigMap key sets the given field. UpdateFromMap
+// upper-cases the first letter of a key and then needs the exact field name, so only the first
+// letter may differ in case. strings.EqualFold is used instead of a shared cases.Caser, which is
+// not safe for concurrent use.
+func configMapKeyMatches(key, field string) bool {
+	return len(key) == len(field) && len(key) > 0 &&
+		strings.EqualFold(key[:1], field[:1]) && key[1:] == field[1:]
+}
+
 // warnOnConfigMapCredentials logs a warning for each credential field set in the pricing
 // ConfigMap data. Keys are matched the same way UpdateFromMap matches them to fields.
 func warnOnConfigMapCredentials(configMapName string, data map[string]string) {
@@ -45,7 +54,7 @@ func warnOnConfigMapCredentials(configMapName string, data map[string]string) {
 			continue
 		}
 		for _, field := range credentialFields {
-			if utils.ToTitle.String(key) == utils.ToTitle.String(field.key) {
+			if configMapKeyMatches(key, field.key) {
 				warnCredentialOnce(credentialSourceConfigMap, field.key,
 					"%s is set in the pricing ConfigMap %q. Cloud credentials in ConfigMaps are deprecated and a later release will stop reading them; store them in a Kubernetes Secret or use workload identity instead",
 					field.key, configMapName)

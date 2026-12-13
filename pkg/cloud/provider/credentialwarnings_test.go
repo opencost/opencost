@@ -62,6 +62,29 @@ func TestConfigWatcherForWarnsOnConfigMapCredentials(t *testing.T) {
 	assert.Equal(t, secret, pricing.AwsServiceKeySecret)
 }
 
+// TestConfigMapKeyMatchesUpdateFromMap checks that a ConfigMap key is matched to a credential
+// field exactly when UpdateFromMap applies the key to that field.
+func TestConfigMapKeyMatchesUpdateFromMap(t *testing.T) {
+	for _, field := range credentialFields {
+		keys := []string{
+			field.key,
+			strings.ToUpper(field.key[:1]) + field.key[1:],
+			strings.ToLower(field.key),
+			strings.ToUpper(field.key),
+			field.key + "s",
+			" " + field.key,
+			"",
+		}
+		for _, key := range keys {
+			t.Setenv(coreenv.ConfigPathEnvVar, t.TempDir())
+			pc := NewProviderConfig(config.NewConfigFileManager(nil), "default.json")
+			pricing, err := pc.UpdateFromMap(map[string]string{key: "value"})
+			applied := err == nil && field.value(pricing) == "value"
+			assert.Equal(t, applied, configMapKeyMatches(key, field.key), "key %q, field %s", key, field.key)
+		}
+	}
+}
+
 func TestProviderConfigWarnsOnConfigFileCredentials(t *testing.T) {
 	buf := captureCredentialWarnings(t)
 	dir := t.TempDir()
