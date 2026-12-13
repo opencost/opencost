@@ -14,7 +14,7 @@ OpenCost has [Dependabot](https://docs.github.com/en/code-security/supply-chain-
 
 The Go release that builds OpenCost is pinned by the `toolchain` line in `go.mod`, and CI and release builds install that version. A scheduled workflow (`.github/workflows/update-go-version.yaml`) checks weekly for a newer Go release and opens a pull request that moves the pin.
 
-TODO(maintainer): confirm this target. Go security point releases are adopted on `develop` within 7 days of their release, and ship in the next OpenCost release.
+Go security point releases are adopted on `develop` within 7 days of their release, and ship in the next OpenCost release.
 
 ## Image Signing and Verification
 
