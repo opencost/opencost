@@ -4195,3 +4195,40 @@ func TestAllocation_Add_MultiGPU(t *testing.T) {
 	checkOperand("fourGPUs", fourGPUs, 4, 0.5, 48)
 	checkOperand("oneGPU", oneGPU, 1, 0.25, 18)
 }
+
+func TestAllocationSet_AggregateByPartiallyDistributedIdle(t *testing.T) {
+	start := time.Unix(0, 0).UTC()
+	end := start.Add(time.Hour)
+	for _, idleByNode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("idleByNode=%t", idleByNode), func(t *testing.T) {
+			workload := &Allocation{
+				Name:       "cluster1/node1/namespace1/pod1/container1",
+				Properties: &AllocationProperties{Cluster: "cluster1", Node: "node1", Namespace: "namespace1"},
+				Window:     NewClosedWindow(start, end), Start: start, End: end,
+				CPUCoreHours: 1, CPUCost: 1, RAMByteHours: 1, RAMCost: 1,
+			}
+			idle := &Allocation{
+				Name:       "cluster1/node1/" + IdleSuffix,
+				Properties: &AllocationProperties{Cluster: "cluster1", Node: "node1"},
+				Window:     NewClosedWindow(start, end), Start: start, End: end,
+				CPUCoreHours: 2, CPUCost: 2, RAMByteHours: 2, RAMCost: 2, GPUHours: 4, GPUCost: 4,
+			}
+			set := NewAllocationSet(start, end, workload, idle)
+			if err := set.AggregateBy([]string{"namespace"}, &AllocationAggregationOptions{ShareIdle: ShareWeighted, IdleByNode: idleByNode}); err != nil {
+				t.Fatal(err)
+			}
+			remaining := set.Allocations[IdleSuffix]
+			if remaining == nil {
+				t.Fatal("expected an allocation for undistributed GPU idle")
+			}
+			if remaining.CPUCoreHours != 0 || remaining.RAMByteHours != 0 || remaining.GPUHours != 4 || remaining.GPUCost != 4 {
+				t.Errorf("remaining idle: CPU hours = %v, RAM byte hours = %v, GPU hours = %v, GPU cost = %v",
+					remaining.CPUCoreHours, remaining.RAMByteHours, remaining.GPUHours, remaining.GPUCost)
+			}
+			allocated := set.Allocations["namespace1"]
+			if allocated == nil || allocated.CPUCoreHours != 3 || allocated.RAMByteHours != 3 {
+				t.Errorf("expected workload to have 3 CPU core hours and 3 RAM byte hours, got %+v", allocated)
+			}
+		})
+	}
+}
