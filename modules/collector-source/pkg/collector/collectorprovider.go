@@ -73,6 +73,10 @@ func (r *repoStoreProvider) getStoreKeys(start, end time.Time) (string, time.Tim
 	return minKey, minStart
 }
 
+// coverageNow is the clock for daily coverage. Tests replace it so the
+// expectation and the call share one UTC day; production uses the wall clock.
+var coverageNow = time.Now
+
 // GetDailyDataCoverage this is a bit of a hacky add-on to help fulfill the metricsquerier interface
 func (r *repoStoreProvider) GetDailyDataCoverage(limitDays int) (time.Time, time.Time, error) {
 	coverage := r.repo.Coverage()
@@ -86,7 +90,7 @@ func (r *repoStoreProvider) GetDailyDataCoverage(limitDays int) (time.Time, time
 		log.Warnf("GetDailyDataCoverage: daily coverage not available, using fallback time range")
 
 		// Use a reasonable fallback: start from 1 day ago to account for metric collection delay
-		fallbackEnd := time.Now().UTC().Truncate(timeutil.Day)
+		fallbackEnd := coverageNow().UTC().Truncate(timeutil.Day)
 		fallbackStart := fallbackEnd.AddDate(0, 0, -1) // 1 day ago
 
 		return fallbackStart, fallbackEnd, nil
@@ -106,7 +110,7 @@ func (r *repoStoreProvider) GetDailyDataCoverage(limitDays int) (time.Time, time
 	// UTC midnight: CSV export will not replace a date already written, so an
 	// incomplete day must stay outside the range. One clock reading keeps this
 	// cap and the retention limit on the same day.
-	now := time.Now().UTC()
+	now := coverageNow().UTC()
 	today := now.Truncate(timeutil.Day)
 	limit := today.Add(-timeutil.Day * time.Duration(limitDays))
 	if start.Before(limit) {

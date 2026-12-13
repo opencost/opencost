@@ -14,8 +14,14 @@ import (
 // through the next midnight. CSV export treats that end as exclusive and
 // will not replace a date already written.
 func TestGetDailyDataCoverageExcludesIncompleteUTCDay(t *testing.T) {
-	today := time.Now().UTC().Truncate(timeutil.Day)
+	// Pin the clock to the UTC day when an incomplete row was exported, so a
+	// midnight between this expectation and the call cannot fail a correct result.
+	now := time.Date(2026, 12, 13, 1, 10, 0, 0, time.UTC)
+	today := now.Truncate(timeutil.Day)
 	yesterday := today.Add(-timeutil.Day)
+	previous := coverageNow
+	coverageNow = func() time.Time { return now }
+	t.Cleanup(func() { coverageNow = previous })
 	res, err := util.NewResolution(util.ResolutionConfiguration{Interval: "1d", Retention: 3})
 	if err != nil {
 		t.Fatalf("resolution: %v", err)
