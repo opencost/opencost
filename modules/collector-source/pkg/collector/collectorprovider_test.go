@@ -247,6 +247,52 @@ func TestCollectorMetricsQuerier_WindowsSpanningSeveralBlocks(t *testing.T) {
 	}
 }
 
+// The shipped resolutions divide one another, but the provider accepts any. With 3-hour and 2-hour blocks, taking the
+// 3-hour block at midnight leaves an hour that no block covers, while two 2-hour blocks cover midnight to 04:00
+// exactly, so the query must use them rather than fall back to the 3-hour block alone.
+func TestCollectorMetricsQuerier_WindowTiledOnlyByShorterBlocks(t *testing.T) {
+	resConfs := []util.ResolutionConfiguration{{Interval: "3h", Retention: 48}, {Interval: "2h", Retention: 48}}
+	var resolutions []*util.Resolution
+	for _, resConf := range resConfs {
+		resolution, err := util.NewResolution(resConf)
+		if err != nil {
+			t.Fatalf("NewResolution(%v): %s", resConf, err)
+		}
+		resolutions = append(resolutions, resolution)
+	}
+	repo := metric.NewMetricRepository(resolutions, NewOpenCostMetricStore)
+	querier := newCollectorMetricsQuerier(repo, resConfs)
+
+	// Every block of yesterday is retained at both resolutions.
+	yesterday := time.Now().UTC().Truncate(timeutil.Day).Add(-timeutil.Day)
+	start, end := yesterday, yesterday.Add(4*time.Hour)
+	podLabels := map[string]string{
+		source.NamespaceLabel: "default",
+		source.PodLabel:       "web-0",
+		source.UIDLabel:       "1f0c6f5e-8d0b-4f53-9a53-2f6e1c3b7a10",
+		source.ContainerLabel: "web",
+		source.NodeLabel:      "node-1",
+		source.InstanceLabel:  "node-1",
+	}
+	for ts := start; !ts.After(yesterday.Add(6 * time.Hour)); ts = ts.Add(5 * time.Minute) {
+		repo.Update(&metric.UpdateSet{
+			Timestamp: ts,
+			Updates:   []metric.Update{{Name: metric.KubePodContainerStatusRunning, Labels: podLabels, Value: 1}},
+		})
+	}
+
+	pods, err := querier.QueryPods(start, end).Await()
+	if err != nil || len(pods) != 1 || len(pods[0].Data) != 2 {
+		t.Fatalf("QueryPods(%s, %s) = %v, %v; want one pod with a start and an end", start, end, pods, err)
+	}
+	podStart := time.Unix(int64(pods[0].Data[0].Timestamp), 0).UTC()
+	podEnd := time.Unix(int64(pods[0].Data[1].Timestamp), 0).UTC()
+	if !podStart.Equal(start) || !podEnd.Equal(end) {
+		t.Errorf("QueryPods(%s, %s) ran the pod from %s to %s; want the window, which it ran throughout",
+			start, end, podStart, podEnd)
+	}
+}
+
 func usageNear[T any](got, want T) bool {
 	gotValue, wantValue := reflect.ValueOf(got), reflect.ValueOf(want)
 	for i := range gotValue.NumField() {

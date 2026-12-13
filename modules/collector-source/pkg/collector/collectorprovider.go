@@ -76,41 +76,58 @@ func (r *repoStoreProvider) GetStore(start, end time.Time) metric.MetricStore {
 	return store
 }
 
-// getTilingStores returns the stores of the retained blocks that cover the window exactly, using the longest blocks
-// that fit. It returns false when no retained blocks can cover the window, such as when its edges are not on block
-// boundaries.
+// getTilingStores returns the stores of the retained blocks that cover the window exactly, preferring the longest
+// blocks that fit. It returns false when no retained blocks can cover the window, such as when its edges are not on
+// block boundaries.
 func (r *repoStoreProvider) getTilingStores(start, end time.Time) ([]metric.MetricStore, bool) {
 	if !start.Before(end) {
 		return nil, false
 	}
+	blocks, ok := r.tile(start, end, map[int64]bool{})
+	if !ok {
+		return nil, false
+	}
 	var stores []metric.MetricStore
-	for blockStart := start; blockStart.Before(end); {
-		resolution, blockEnd, ok := r.longestBlock(blockStart, end)
-		if !ok {
-			return nil, false
-		}
+	for _, b := range blocks {
 		// A retained block without a store recorded nothing, so it adds nothing to the window.
-		if store, err := r.repo.GetCollector(resolution.Interval(), blockStart); err == nil {
+		if store, err := r.repo.GetCollector(b.resolution.Interval(), b.start); err == nil {
 			stores = append(stores, store)
 		}
-		blockStart = blockEnd
 	}
 	return stores, true
 }
 
-// longestBlock returns the resolution of the longest retained block that starts at blockStart and ends no later than
-// end, and the time that block ends.
-func (r *repoStoreProvider) longestBlock(blockStart, end time.Time) (*util.Resolution, time.Time, bool) {
+type block struct {
+	resolution *util.Resolution
+	start      time.Time
+}
+
+// tile returns retained blocks, in order, that cover the time from blockStart to end exactly, trying longer blocks
+// first. The longest block that fits can leave a remainder that no block covers when the intervals do not divide one
+// another, such as 3h and 2h, so each shorter block is tried in turn. untileable records, by Unix nanoseconds, the
+// starts already found to have no tiling, so that each is searched once.
+func (r *repoStoreProvider) tile(blockStart, end time.Time, untileable map[int64]bool) ([]block, bool) {
+	if blockStart.Equal(end) {
+		return nil, true
+	}
+	if untileable[blockStart.UnixNano()] {
+		return nil, false
+	}
 	for _, resolution := range r.resolutions {
 		interval := r.intervals[resolution.Interval()]
 		if !interval.Truncate(blockStart).Equal(blockStart) || blockStart.Before(resolution.Limit()) {
 			continue
 		}
-		if blockEnd := interval.Add(blockStart, 1); !blockEnd.After(end) {
-			return resolution, blockEnd, true
+		blockEnd := interval.Add(blockStart, 1)
+		if blockEnd.After(end) {
+			continue
+		}
+		if rest, ok := r.tile(blockEnd, end, untileable); ok {
+			return append([]block{{resolution: resolution, start: blockStart}}, rest...), true
 		}
 	}
-	return nil, time.Time{}, false
+	untileable[blockStart.UnixNano()] = true
+	return nil, false
 }
 
 // getStoreKeys compares the given start and end against each resolution by truncating the start time and
