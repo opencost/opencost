@@ -23,10 +23,15 @@ env:
 jobs:
   build-and-publish-opencost:
     runs-on: ubuntu-latest
+    outputs:
+      release_version: ${{ steps.version_number.outputs.RELEASE_VERSION }}
+      image_repo: ${{ steps.digest.outputs.IMAGE_REPO }}
+      digest: ${{ steps.digest.outputs.DIGEST }}
     permissions:
       contents: read
       packages: write
       id-token: write
+      attestations: write
     steps:
       - name: Get Version From Tag
         id: tag
@@ -110,15 +115,20 @@ jobs:
       - name: Install crane
         uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
 
-      - name: Copy tags
+      - name: Resolve image digest
+        id: digest
         env:
           IMAGE_TAG: ${{ steps.tags.outputs.IMAGE_TAG }}
-          IMAGE_TAG_LATEST: ${{ steps.tags.outputs.IMAGE_TAG_LATEST }}
-          IMAGE_TAG_VERSION: ${{ steps.tags.outputs.IMAGE_TAG_VERSION }}
         run: |
-          crane copy "$IMAGE_TAG" "$IMAGE_TAG_LATEST"
-          crane copy "$IMAGE_TAG" "$IMAGE_TAG_VERSION"
+          set -euo pipefail
+          digest="$(crane digest "${IMAGE_TAG}")"
+          echo "Built ${IMAGE_TAG} -> ${digest}"
+          echo "IMAGE_REPO=${IMAGE_TAG%:*}" >> "$GITHUB_OUTPUT"
+          echo "DIGEST=${digest}" >> "$GITHUB_OUTPUT"
 
+      # The image is signed and attested by digest before the version and
+      # latest tags are moved to it, so that every tag that resolves to it
+      # already verifies.
       - name: Sign image and attest SLSA provenance
         # Only sign tag-triggered releases; workflow_dispatch runs produce a
         # non-tag GITHUB_REF, so the Fulcio certificate identity would not
@@ -126,6 +136,186 @@ jobs:
         if: github.event_name == 'push'
         uses: ./.github/actions/sign-image
         with:
-          image: ${{ steps.tags.outputs.IMAGE_TAG_VERSION }}
+          image: ${{ steps.tags.outputs.IMAGE_TAG }}
           workflow-path: .github/workflows/build-and-publish-release.yml
           run-started-at: ${{ github.run_started_at }}
+
+      - name: Attest build provenance for the image
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.digest.outputs.IMAGE_REPO }}
+          subject-digest: ${{ steps.digest.outputs.DIGEST }}
+          # Kept in GitHub only. With a Sigstore bundle attached to the image,
+          # cosign v3 looks for the image signature among the bundles only,
+          # and the image signature is in the .sig format.
+          push-to-registry: false
+
+      - name: Attest build provenance for the binaries
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            cmd/costmodel/costmodel-amd64
+            cmd/costmodel/costmodel-arm64
+
+      - name: Copy tags
+        env:
+          IMAGE_REPO: ${{ steps.digest.outputs.IMAGE_REPO }}
+          DIGEST: ${{ steps.digest.outputs.DIGEST }}
+          IMAGE_TAG_LATEST: ${{ steps.tags.outputs.IMAGE_TAG_LATEST }}
+          IMAGE_TAG_VERSION: ${{ steps.tags.outputs.IMAGE_TAG_VERSION }}
+        run: |
+          crane copy "${IMAGE_REPO}@${DIGEST}" "$IMAGE_TAG_LATEST"
+          crane copy "${IMAGE_REPO}@${DIGEST}" "$IMAGE_TAG_VERSION"
+
+  # Runs the verification commands documented in SECURITY.md against the
+  # release that was just published.
+  verify-release:
+    needs: build-and-publish-opencost
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      RELEASE_VERSION: ${{ needs.build-and-publish-opencost.outputs.release_version }}
+      IMAGE_REPO: ${{ needs.build-and-publish-opencost.outputs.image_repo }}
+      DIGEST: ${{ needs.build-and-publish-opencost.outputs.digest }}
+      OIDC_ISSUER: https://token.actions.githubusercontent.com
+      SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/build-and-publish-release.yml
+    steps:
+      - name: Harden the runner (audit outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+
+      - name: Install crane
+        uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
+
+      - name: Check that the release tags point at the signed digest
+        run: |
+          set -euo pipefail
+          for tag in "${RELEASE_VERSION}" latest; do
+            have="$(crane digest "${IMAGE_REPO}:${tag}")"
+            if [ "${have}" != "${DIGEST}" ]; then
+              echo "::error::${IMAGE_REPO}:${tag} is ${have}, expected ${DIGEST}"
+              exit 1
+            fi
+          done
+
+      - name: Verify the image signature
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-identity "${GITHUB_SERVER_URL}/${SIGNER_WORKFLOW}@refs/tags/v${RELEASE_VERSION}" \
+            --certificate-oidc-issuer "${OIDC_ISSUER}" \
+            "${IMAGE_REPO}:${RELEASE_VERSION}" > /dev/null
+
+      - name: Verify the SLSA provenance attestation
+        run: |
+          set -euo pipefail
+          cosign verify-attestation --type slsaprovenance1 \
+            --certificate-identity "${GITHUB_SERVER_URL}/${SIGNER_WORKFLOW}@refs/tags/v${RELEASE_VERSION}" \
+            --certificate-oidc-issuer "${OIDC_ISSUER}" \
+            "${IMAGE_REPO}:${RELEASE_VERSION}" > /dev/null
+
+      - name: Verify the build provenance of the image and binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "oci://${IMAGE_REPO}:${RELEASE_VERSION}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${SIGNER_WORKFLOW}" \
+            --source-ref "refs/tags/v${RELEASE_VERSION}"
+          for arch in amd64 arm64; do
+            binary="${RUNNER_TEMP}/costmodel-${arch}"
+            crane export --platform "linux/${arch}" "${IMAGE_REPO}@${DIGEST}" - \
+              | tar -xOf - --wildcards '*go/bin/app' > "${binary}"
+            gh attestation verify "${binary}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${SIGNER_WORKFLOW}" \
+              --source-ref "refs/tags/v${RELEASE_VERSION}"
+          done
+
+  # Publishes the OpenVEX statements kept in .vex/ with the release.
+  publish-vex:
+    needs: build-and-publish-opencost
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.build-and-publish-opencost.outputs.release_version }}
+      IMAGE_REPO: ${{ needs.build-and-publish-opencost.outputs.image_repo }}
+      DIGEST: ${{ needs.build-and-publish-opencost.outputs.digest }}
+    steps:
+      - name: Harden the runner (audit outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout Repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: 'refs/tags/v${{ needs.build-and-publish-opencost.outputs.release_version }}'
+          persist-credentials: false
+
+      - name: Install crane
+        uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
+
+      - name: Build the release OpenVEX document
+        id: vex
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(.vex/*.openvex.json)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No OpenVEX statements in .vex/; nothing to publish"
+            echo "FILE=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Each statement is published for this release's image: the
+          # multi-arch index and each platform image, by digest. The
+          # statement's subcomponents (e.g. the affected Go module) are kept.
+          name="${IMAGE_REPO##*/}"
+          repo_url="${IMAGE_REPO}"
+          products="$(crane manifest "${IMAGE_REPO}@${DIGEST}" | jq -c \
+            --arg name "${name}" --arg repo "${repo_url}" --arg index "${DIGEST}" '
+              def purl($d; $arch):
+                "pkg:oci/\($name)@\($d | sub(":"; "%3A"))?" +
+                (if $arch == "" then "" else "arch=\($arch)&" end) +
+                "repository_url=\($repo)";
+              [{"@id": purl($index; "")}] +
+              [.manifests[] | select(.platform.os == "linux")
+                | {"@id": purl(.digest; .platform.architecture)}]')"
+          out="opencost-${RELEASE_VERSION}.openvex.json"
+          jq -n \
+            --arg id "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/v${RELEASE_VERSION}/${out}" \
+            --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson products "${products}" '
+              {
+                "@context": "https://openvex.dev/ns/v0.2.0",
+                "@id": $id,
+                "author": "OpenCost",
+                "timestamp": $timestamp,
+                "version": 1,
+                "statements": [inputs | .statements[]
+                  | ([.products[]?.subcomponents[]?] | unique) as $subs
+                  | .products = [$products[]
+                      | if ($subs | length) > 0 then . + {"subcomponents": $subs} else . end]]
+              }' "${files[@]}" > "${out}"
+          jq -r '.statements[] | "\(.vulnerability.name): \(.status)"' "${out}"
+          echo "FILE=${out}" >> "$GITHUB_OUTPUT"
+
+      - name: Attach the OpenVEX document to the GitHub release
+        if: steps.vex.outputs.FILE != ''
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: 'v${{ needs.build-and-publish-opencost.outputs.release_version }}'
+          files: ${{ steps.vex.outputs.FILE }}
+          fail_on_unmatched_files: true

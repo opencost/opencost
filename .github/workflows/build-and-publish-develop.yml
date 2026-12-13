@@ -58,6 +58,14 @@ jobs:
           image_tag: ${{ steps.tags.outputs.IMAGE_TAG }}
           release_version: develop-${{ steps.sha.outputs.OC_SHORTHASH }}
       
+      # Sign before develop-latest is moved to the new image.
+      - name: Sign image and attest SLSA provenance
+        uses: ./.github/actions/sign-image
+        with:
+          image: ${{ steps.tags.outputs.IMAGE_TAG }}
+          workflow-path: .github/workflows/build-and-publish-develop.yml
+          run-started-at: ${{ github.run_started_at }}
+
       - name: Install crane
         uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
 
@@ -71,10 +79,3 @@ jobs:
           NEW_TAG="${REPO}:develop-latest"
           echo "Copying $IMAGE_TAG to ${NEW_TAG}"
           crane copy "$IMAGE_TAG" "${NEW_TAG}"
-
-      - name: Sign image and attest SLSA provenance
-        uses: ./.github/actions/sign-image
-        with:
-          image: ${{ steps.tags.outputs.IMAGE_TAG }}
-          workflow-path: .github/workflows/build-and-publish-develop.yml
-          run-started-at: ${{ github.run_started_at }}
