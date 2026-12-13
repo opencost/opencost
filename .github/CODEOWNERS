@@ -1,0 +1,31 @@
+# TODO(maintainer): replace @opencost/TODO-maintainers with the GitHub team or people who
+# should review changes to the paths below. GitHub reports the placeholder as an unknown
+# owner until it is replaced.
+#
+# Syntax: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+/.github/**                                         @opencost/TODO-maintainers
+/justfile                                           @opencost/TODO-maintainers
+Dockerfile*                                         @opencost/TODO-maintainers
+
+/core/pkg/util/apiutil/                             @opencost/TODO-maintainers
+/pkg/util/httpserver/                               @opencost/TODO-maintainers
+/pkg/mcp/server.go                                  @opencost/TODO-maintainers
+
+/pkg/cloud/authorizer.go                            @opencost/TODO-maintainers
+/pkg/cloud/*/authorizer.go                          @opencost/TODO-maintainers
+/pkg/cloud/aws/webidentity.go                       @opencost/TODO-maintainers
+/pkg/cloud/azure/storageauthorizer.go               @opencost/TODO-maintainers
+/pkg/cloud/config/                                  @opencost/TODO-maintainers
+
+/core/pkg/storage/http.go                           @opencost/TODO-maintainers
+/core/pkg/storage/s3storage.go                      @opencost/TODO-maintainers
+/core/pkg/storage/gcsstorage.go                     @opencost/TODO-maintainers
+/core/pkg/storage/azurestorage.go                   @opencost/TODO-maintainers
+
+/core/pkg/nodestats/                                @opencost/TODO-maintainers
+/pkg/costmodel/nodeclientconfig.go                  @opencost/TODO-maintainers
+
+/modules/prometheus-source/pkg/prom/config.go       @opencost/TODO-maintainers
+/modules/prometheus-source/pkg/prom/prom.go         @opencost/TODO-maintainers
+/modules/prometheus-source/pkg/env/promenv.go       @opencost/TODO-maintainers
