@@ -87,6 +87,25 @@ func (m *InMemoryMetricStore) Query(collectorID MetricCollectorID) ([]*aggregato
 	return m.byCollectorID[collectorID].Get(), nil
 }
 
+// mergeInto folds this store's series for the given collector into dst and returns it, starting from an empty copy
+// of the registered collector when dst is nil.
+func (m *InMemoryMetricStore) mergeInto(collectorID MetricCollectorID, dst *MetricCollector) (*MetricCollector, error) {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+
+	collector, ok := m.byCollectorID[collectorID]
+	if !ok {
+		return nil, fmt.Errorf("metric with ID: %s does not exist", collectorID)
+	}
+	if dst == nil {
+		dst = collector.emptyCopy()
+	}
+	if err := dst.merge(collector); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
 func (m *InMemoryMetricStore) Update(
 	metricName string,
 	labels map[string]string,
@@ -100,4 +119,53 @@ func (m *InMemoryMetricStore) Update(
 	for _, collector := range m.byMetricName[metricName] {
 		collector.Update(labels, value, timestamp, additionalInformation)
 	}
+}
+
+// mergedMetricStore answers queries for a window of time that spans several adjacent blocks, each held by its own
+// store, as a single store covering the whole window would. It is read-only: its blocks receive their updates
+// directly, so Register, Unregister and Update change nothing.
+type mergedMetricStore struct {
+	stores []MetricStore
+}
+
+// NewMergedMetricStore returns a MetricStore that reports the given stores as one. The stores must hold adjacent
+// blocks of time in chronological order and be created by NewInMemoryMetricStore with the same collectors registered.
+func NewMergedMetricStore(stores []MetricStore) MetricStore {
+	return &mergedMetricStore{stores: stores}
+}
+
+func (m *mergedMetricStore) Register(collector *MetricCollector) error {
+	return fmt.Errorf("cannot register metric %s with a merged store", collector.id)
+}
+
+func (m *mergedMetricStore) Unregister(collectorID MetricCollectorID) bool {
+	return false
+}
+
+func (m *mergedMetricStore) Query(collectorID MetricCollectorID) ([]*aggregator.MetricResult, error) {
+	var merged *MetricCollector
+	for _, store := range m.stores {
+		memStore, ok := store.(*InMemoryMetricStore)
+		if !ok {
+			return nil, fmt.Errorf("cannot merge a %T", store)
+		}
+		var err error
+		merged, err = memStore.mergeInto(collectorID, merged)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if merged == nil {
+		return nil, fmt.Errorf("metric with ID: %s does not exist", collectorID)
+	}
+	return merged.Get(), nil
+}
+
+func (m *mergedMetricStore) Update(
+	metricName string,
+	labels map[string]string,
+	value float64,
+	timestamp time.Time,
+	additionalInformation map[string]string,
+) {
 }

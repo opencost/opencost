@@ -1,6 +1,7 @@
 package aggregator
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
@@ -61,6 +62,32 @@ func (a *rateAggregator) Update(value float64, timestamp time.Time, additionalIn
 		a.current = 0
 	}
 	a.current += value
+}
+
+func (a *rateAggregator) Merge(next MetricAggregator) error {
+	n, ok := next.(*rateAggregator)
+	if !ok {
+		return fmt.Errorf("cannot merge %T into %T", next, a)
+	}
+	n.lock.Lock()
+	nextAvg, nextSeconds := n.getRunningAvgSeconds()
+	current, currentTime := n.current, n.currentTime
+	n.lock.Unlock()
+
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	if currentTime.IsZero() {
+		return nil
+	}
+	avg, seconds := a.getRunningAvgSeconds()
+	if seconds+nextSeconds > 0 {
+		a.runningAvg = (avg*seconds + nextAvg*nextSeconds) / (seconds + nextSeconds)
+	}
+	a.seconds = seconds + nextSeconds
+	// Both averages are folded into a.runningAvg, so no interval between samples is left pending.
+	a.previous, a.previousTime = 0, time.Time{}
+	a.current, a.currentTime = current, currentTime
+	return nil
 }
 
 func (a *rateAggregator) Value() []MetricValue {

@@ -2,6 +2,7 @@ package collector
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -22,30 +23,89 @@ type StoreProvider interface {
 type repoStoreProvider struct {
 	repo      *metric.MetricRepository
 	intervals map[string]util.Interval
+	// resolutions is ordered from the longest interval to the shortest.
+	resolutions []*util.Resolution
 }
 
 func newRepoStoreProvider(repo *metric.MetricRepository, resoluationConfigs []util.ResolutionConfiguration) *repoStoreProvider {
 	intervals := make(map[string]util.Interval)
+	var resolutions []*util.Resolution
 	for _, resConf := range resoluationConfigs {
 		interval, err := util.NewInterval(resConf.Interval)
 		if err != nil {
 			continue
 		}
 		intervals[resConf.Interval] = interval
+		resolution, err := util.NewResolution(resConf)
+		if err != nil {
+			continue
+		}
+		resolutions = append(resolutions, resolution)
 	}
+	// Any fixed time works for comparing interval lengths.
+	var reference time.Time
+	slices.SortFunc(resolutions, func(a, b *util.Resolution) int {
+		aEnd := intervals[a.Interval()].Add(reference, 1)
+		bEnd := intervals[b.Interval()].Add(reference, 1)
+		return bEnd.Compare(aEnd)
+	})
 	return &repoStoreProvider{
-		repo:      repo,
-		intervals: intervals,
+		repo:        repo,
+		intervals:   intervals,
+		resolutions: resolutions,
 	}
 }
 
 func (r *repoStoreProvider) GetStore(start, end time.Time) metric.MetricStore {
+	if stores, ok := r.getTilingStores(start, end); ok {
+		switch len(stores) {
+		case 0:
+			return nil
+		case 1:
+			return stores[0]
+		default:
+			return metric.NewMergedMetricStore(stores)
+		}
+	}
+
 	resKey, start := r.getStoreKeys(start, end)
 	store, err := r.repo.GetCollector(resKey, start)
 	if err != nil {
 		log.Debugf("failed to get Store for window '%s - %s': %s", start, end, err)
 	}
 	return store
+}
+
+// getTilingStores returns the stores of the retained blocks that cover the window exactly, using the longest blocks
+// that fit. It returns false when no retained blocks can cover the window, such as when its edges are not on block
+// boundaries.
+func (r *repoStoreProvider) getTilingStores(start, end time.Time) ([]metric.MetricStore, bool) {
+	if !start.Before(end) {
+		return nil, false
+	}
+	var stores []metric.MetricStore
+	for blockStart := start; blockStart.Before(end); {
+		var blockEnd time.Time
+		for _, resolution := range r.resolutions {
+			interval := r.intervals[resolution.Interval()]
+			if !interval.Truncate(blockStart).Equal(blockStart) || blockStart.Before(resolution.Limit()) {
+				continue
+			}
+			if next := interval.Add(blockStart, 1); !next.After(end) {
+				// A retained block without a store recorded nothing, so it adds nothing to the window.
+				if store, err := r.repo.GetCollector(resolution.Interval(), blockStart); err == nil {
+					stores = append(stores, store)
+				}
+				blockEnd = next
+				break
+			}
+		}
+		if blockEnd.IsZero() {
+			return nil, false
+		}
+		blockStart = blockEnd
+	}
+	return stores, true
 }
 
 // getStoreKeys compares the given start and end against each resolution by truncating the start time and

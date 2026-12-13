@@ -1,6 +1,7 @@
 package aggregator
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
@@ -51,6 +52,27 @@ func (a *increaseAggregator) Update(value float64, timestamp time.Time, addition
 		a.current = 0
 	}
 	a.current += value
+}
+
+func (a *increaseAggregator) Merge(next MetricAggregator) error {
+	n, ok := next.(*increaseAggregator)
+	if !ok {
+		return fmt.Errorf("cannot merge %T into %T", next, a)
+	}
+	n.lock.Lock()
+	increase, current, currentTime := n.getIncrease(), n.current, n.currentTime
+	n.lock.Unlock()
+
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	if currentTime.IsZero() {
+		return nil
+	}
+	a.increase = a.getIncrease() + increase
+	// Both increases are folded into a.increase, so no interval between samples is left pending.
+	a.previous, a.previousTime = 0, time.Time{}
+	a.current, a.currentTime = current, currentTime
+	return nil
 }
 
 func (a *increaseAggregator) Value() []MetricValue {

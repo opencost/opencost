@@ -1,6 +1,7 @@
 package aggregator
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
@@ -59,6 +60,27 @@ func (a *iRateMaxAggregator) Update(value float64, timestamp time.Time, addition
 	if irate > a.max {
 		a.max = irate
 	}
+}
+
+func (a *iRateMaxAggregator) Merge(next MetricAggregator) error {
+	n, ok := next.(*iRateMaxAggregator)
+	if !ok {
+		return fmt.Errorf("cannot merge %T into %T", next, a)
+	}
+	n.lock.Lock()
+	nextMax, initialized := n.max, n.initialized
+	previousTime, currentTime, previous, current := n.previousTime, n.currentTime, n.previous, n.current
+	n.lock.Unlock()
+
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	if !initialized {
+		return nil
+	}
+	a.max = max(a.max, nextMax)
+	a.initialized = true
+	a.previousTime, a.currentTime, a.previous, a.current = previousTime, currentTime, previous, current
+	return nil
 }
 
 func (a *iRateMaxAggregator) Value() []MetricValue {
