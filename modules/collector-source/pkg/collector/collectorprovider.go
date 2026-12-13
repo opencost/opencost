@@ -76,22 +76,14 @@ func (r *repoStoreProvider) GetStore(start, end time.Time) metric.MetricStore {
 	return store
 }
 
-// getTilingStores returns the stores of the retained blocks that cover the window exactly, preferring the longest
-// blocks that fit. It returns false when no retained blocks can cover the window, such as when its edges are not on
-// block boundaries.
+// getTilingStores returns the stores of the retained blocks that cover the window exactly, or as far as stored data
+// reaches, preferring the longest blocks that fit. It returns false when no retained blocks can cover it, such as
+// when its edges are not on block boundaries.
 func (r *repoStoreProvider) getTilingStores(start, end time.Time) ([]metric.MetricStore, bool) {
 	if !start.Before(end) {
 		return nil, false
 	}
-	// No block past the latest stored one holds data, so a window that reaches beyond it, even years into the future,
-	// is searched only up to there.
-	if coverageEnd := r.coverageEnd(); end.After(coverageEnd) {
-		end = coverageEnd
-	}
-	if !start.Before(end) {
-		return nil, true
-	}
-	blocks, ok := r.tile(start, end, nil, map[int64]bool{})
+	blocks, ok := r.tile(start, end, r.coverageEnd(), nil, map[int64]bool{})
 	if !ok {
 		return nil, false
 	}
@@ -131,8 +123,10 @@ type block struct {
 // longer blocks first. The longest block that fits can leave a remainder that no block covers when the intervals do
 // not divide one another, such as 3h and 2h, so each shorter block is tried in turn. untileable records, by Unix
 // nanoseconds, the starts already found to have no tiling, so that each is searched once.
-func (r *repoStoreProvider) tile(blockStart, end time.Time, path []block, untileable map[int64]bool) ([]block, bool) {
-	if blockStart.Equal(end) {
+func (r *repoStoreProvider) tile(blockStart, end, dataEnd time.Time, path []block, untileable map[int64]bool) ([]block, bool) {
+	// No block from dataEnd on holds data, so the rest of the window needs no blocks. Stopping there keeps a window
+	// that reaches years into the future from being searched block by block.
+	if blockStart.Equal(end) || !blockStart.Before(dataEnd) {
 		return path, true
 	}
 	if untileable[blockStart.UnixNano()] {
@@ -148,7 +142,7 @@ func (r *repoStoreProvider) tile(blockStart, end time.Time, path []block, untile
 			continue
 		}
 		// A failed attempt's blocks are overwritten by the next attempt's, so the path is built once, in place.
-		if tiled, ok := r.tile(blockEnd, end, append(path, block{resolution: resolution, start: blockStart}), untileable); ok {
+		if tiled, ok := r.tile(blockEnd, end, dataEnd, append(path, block{resolution: resolution, start: blockStart}), untileable); ok {
 			return tiled, true
 		}
 	}

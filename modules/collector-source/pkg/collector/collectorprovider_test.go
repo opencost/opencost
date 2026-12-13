@@ -338,6 +338,52 @@ func TestCollectorMetricsQuerier_WindowEndingFarInTheFuture(t *testing.T) {
 	}
 }
 
+// Stored data can end on a boundary of one resolution that the other cannot reach. With 5-hour and 3-hour blocks and
+// history to 8 hours past a boundary they share, the latest stored block ends at +10h. A query from +6h to +12h is
+// still covered by two 3-hour blocks, so it must use them rather than fall back to the 5-hour block from +5h.
+func TestCollectorMetricsQuerier_WindowPastStoredDataOnAnotherBoundary(t *testing.T) {
+	resConfs := []util.ResolutionConfiguration{{Interval: "5h", Retention: 48}, {Interval: "3h", Retention: 48}}
+	var resolutions []*util.Resolution
+	for _, resConf := range resConfs {
+		resolution, err := util.NewResolution(resConf)
+		if err != nil {
+			t.Fatalf("NewResolution(%v): %s", resConf, err)
+		}
+		resolutions = append(resolutions, resolution)
+	}
+	repo := metric.NewMetricRepository(resolutions, NewOpenCostMetricStore)
+	querier := newCollectorMetricsQuerier(repo, resConfs)
+
+	// Both intervals divide 15 hours, and every block from two days ago on is retained at both resolutions.
+	shared := time.Now().UTC().Add(-48 * time.Hour).Truncate(15 * time.Hour)
+	podLabels := map[string]string{
+		source.NamespaceLabel: "default",
+		source.PodLabel:       "web-0",
+		source.UIDLabel:       "1f0c6f5e-8d0b-4f53-9a53-2f6e1c3b7a10",
+		source.ContainerLabel: "web",
+		source.NodeLabel:      "node-1",
+		source.InstanceLabel:  "node-1",
+	}
+	for ts := shared; !ts.After(shared.Add(8 * time.Hour)); ts = ts.Add(5 * time.Minute) {
+		repo.Update(&metric.UpdateSet{
+			Timestamp: ts,
+			Updates:   []metric.Update{{Name: metric.KubePodContainerStatusRunning, Labels: podLabels, Value: 1}},
+		})
+	}
+
+	start, end := shared.Add(6*time.Hour), shared.Add(12*time.Hour)
+	pods, err := querier.QueryPods(start, end).Await()
+	if err != nil || len(pods) != 1 || len(pods[0].Data) != 2 {
+		t.Fatalf("QueryPods(%s, %s) = %v, %v; want one pod with a start and an end", start, end, pods, err)
+	}
+	podStart := time.Unix(int64(pods[0].Data[0].Timestamp), 0).UTC()
+	podEnd := time.Unix(int64(pods[0].Data[1].Timestamp), 0).UTC()
+	if wantEnd := shared.Add(8 * time.Hour); !podStart.Equal(start) || !podEnd.Equal(wantEnd) {
+		t.Errorf("QueryPods(%s, %s) ran the pod from %s to %s; want its samples in the window, from %s to %s",
+			start, end, podStart, podEnd, start, wantEnd)
+	}
+}
+
 func usageNear[T any](got, want T) bool {
 	gotValue, wantValue := reflect.ValueOf(got), reflect.ValueOf(want)
 	for i := range gotValue.NumField() {
