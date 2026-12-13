@@ -100,6 +100,37 @@ jobs:
           image_tag: ${{ steps.tags.outputs.IMAGE_TAG }}
           release_version: ${{ steps.version_number.outputs.RELEASE_VERSION }}
 
+      - name: Install syft
+        env:
+          SYFT_VERSION: 1.57.2
+          # sha256 of syft_1.57.2_linux_amd64.tar.gz in the v1.57.2 release
+          SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/syft"
+          mkdir -p "${dir}"
+          curl -sSfL -o "${dir}/syft.tar.gz" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "${SYFT_SHA256}  ${dir}/syft.tar.gz" | sha256sum --check --strict
+          tar -xzf "${dir}/syft.tar.gz" -C "${dir}" syft
+          echo "${dir}" >> "$GITHUB_PATH"
+
+      - name: Generate SBOMs for the release binaries
+        env:
+          RELEASE_VERSION: ${{ steps.version_number.outputs.RELEASE_VERSION }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            python3 -I tools/binary-sbom "cmd/costmodel/costmodel-${arch}" "${RELEASE_VERSION}" "${arch}" "${RUNNER_TEMP}/sbom"
+          done
+
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-sboms
+          path: ${{ runner.temp }}/sbom/
+          if-no-files-found: error
+
       - name: Log into registry ${{ env.REGISTRY }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
