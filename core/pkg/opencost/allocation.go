@@ -1937,6 +1937,9 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 				alloc.CPUCost += idleCPUCost
 				alloc.GPUCost += idleGPUCost
 				alloc.RAMCost += idleRAMCost
+				alloc.CPUCostIdle += idleCPUCost
+				alloc.GPUCostIdle += idleGPUCost
+				alloc.RAMCostIdle += idleRAMCost
 			}
 		}
 
