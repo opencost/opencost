@@ -67,6 +67,7 @@ func (pc *ProviderConfig) onConfigFileUpdated(changeType config.ChangeType, data
 			customPricing = DefaultPricing()
 		}
 
+		warnOnConfigFileCredentials(pc.configFile.Path(), customPricing)
 		pc.customPricing = updateDefaultsOnEmpty(customPricing)
 	}
 }
@@ -130,6 +131,7 @@ func (pc *ProviderConfig) loadConfig(writeIfNotExists bool) (*models.CustomPrici
 		return DefaultPricing(), err
 	}
 
+	warnOnConfigFileCredentials(pc.configFile.Path(), &customPricing)
 	pc.customPricing = updateDefaultsOnEmpty(&customPricing)
 
 	return pc.customPricing, nil

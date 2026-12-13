@@ -57,6 +57,7 @@ func ConfigWatcherFor(p models.Provider) *watcher.ConfigMapWatcher {
 	return &watcher.ConfigMapWatcher{
 		ConfigMapName: env.GetPricingConfigmapName(),
 		WatchFunc: func(name string, data map[string]string) error {
+			warnOnConfigMapCredentials(name, data)
 			_, err := p.UpdateConfigFromConfigMap(data)
 			return err
 		},

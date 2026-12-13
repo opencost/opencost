@@ -1,0 +1,104 @@
+package provider
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	coreenv "github.com/opencost/opencost/core/pkg/env"
+	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/pkg/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// captureCredentialWarnings redirects log output to a buffer and resets the once-per-process
+// warning state for the duration of the test.
+func captureCredentialWarnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := *log.GetLogger()
+	logger := prev.Output(&buf)
+	log.SetLogger(&logger)
+	credentialWarnings = sync.Map{}
+	t.Cleanup(func() {
+		log.SetLogger(&prev)
+		credentialWarnings = sync.Map{}
+	})
+	return &buf
+}
+
+func TestConfigWatcherForWarnsOnConfigMapCredentials(t *testing.T) {
+	buf := captureCredentialWarnings(t)
+	t.Setenv(coreenv.ConfigPathEnvVar, t.TempDir())
+
+	cp := &CustomProvider{Config: NewProviderConfig(config.NewConfigFileManager(nil), "default.json")}
+	watcher := ConfigWatcherFor(cp)
+
+	const secret = "configmap-secret-value"
+	data := map[string]string{
+		"awsServiceKeySecret":     secret,
+		"AlibabaServiceKeySecret": secret,
+		"azureClientSecret":       "",
+		"CPU":                     "0.5",
+	}
+	for range 3 {
+		require.NoError(t, watcher.WatchFunc(watcher.ConfigMapName, data))
+	}
+
+	logs := buf.String()
+	assert.Equal(t, 1, strings.Count(logs, "awsServiceKeySecret is set in the pricing ConfigMap"), logs)
+	assert.Equal(t, 1, strings.Count(logs, "alibabaServiceKeySecret is set in the pricing ConfigMap"), logs)
+	assert.Contains(t, logs, watcher.ConfigMapName)
+	assert.NotContains(t, logs, "azureClientSecret is set", "an empty value must not warn")
+	assert.NotContains(t, logs, secret, "the value must never be logged")
+
+	// The value is still accepted.
+	pricing, err := cp.GetConfig()
+	require.NoError(t, err)
+	assert.Equal(t, secret, pricing.AwsServiceKeySecret)
+}
+
+func TestProviderConfigWarnsOnConfigFileCredentials(t *testing.T) {
+	buf := captureCredentialWarnings(t)
+	dir := t.TempDir()
+	t.Setenv(coreenv.ConfigPathEnvVar, dir)
+
+	const secret = "file-secret-value"
+	path := filepath.Join(dir, "azure.json")
+	contents := []byte(`{"provider":"azure","azureClientSecret":"` + secret + `","alibabaServiceKeySecret":""}`)
+	require.NoError(t, os.WriteFile(path, contents, 0o600))
+
+	pc := NewProviderConfig(config.NewConfigFileManager(nil), "azure.json")
+	pricing, err := pc.GetCustomPricingData()
+	require.NoError(t, err)
+	assert.Equal(t, secret, pricing.AzureClientSecret, "the value is still accepted")
+
+	// A later change event re-reads the file; the warning is not repeated.
+	pc.onConfigFileUpdated(config.ChangeTypeModified, contents)
+
+	logs := buf.String()
+	assert.Equal(t, 1, strings.Count(logs, "azureClientSecret is set in the pricing config file"), logs)
+	assert.Contains(t, logs, path)
+	assert.NotContains(t, logs, "alibabaServiceKeySecret is set", "an empty value must not warn")
+	assert.NotContains(t, logs, secret, "the value must never be logged")
+}
+
+func TestProviderConfigNoCredentialWarningWithoutCredentials(t *testing.T) {
+	buf := captureCredentialWarnings(t)
+	dir := t.TempDir()
+	t.Setenv(coreenv.ConfigPathEnvVar, dir)
+
+	contents, err := os.ReadFile("../../../configs/aws.json")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "aws.json"), contents, 0o600))
+
+	pc := NewProviderConfig(config.NewConfigFileManager(nil), "aws.json")
+	_, err = pc.GetCustomPricingData()
+	require.NoError(t, err)
+
+	assert.NotContains(t, buf.String(), "is set in the pricing")
+}
