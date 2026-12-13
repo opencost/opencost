@@ -71,3 +71,25 @@ func TestGPUAllocationForRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestParseNodeVCPU(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  float64
+	}{
+		{name: "plain cores", value: "8", want: 8},
+		{name: "fractional cores", value: "1.5", want: 1.5},
+		{name: "millicores", value: "1500m", want: 1.5},
+		{name: "decimal suffix", value: "1k", want: 1000},
+		{name: "invalid value", value: "invalid", want: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseNodeVCPU(tt.value); got != tt.want {
+				t.Errorf("parseNodeVCPU(%q) = %v, want %v", tt.value, got, tt.want)
+			}
+		})
+	}
+}
