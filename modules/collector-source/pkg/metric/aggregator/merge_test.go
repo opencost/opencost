@@ -100,7 +100,7 @@ func TestMetricAggregator_Merge(t *testing.T) {
 				t.Fatalf("Value() = %v, want %v", got, tt.want)
 			}
 			for i := range got {
-				if math.Abs(got[i].Value-tt.want[i].Value) > 1e-9 || !reflect.DeepEqual(got[i].Timestamp, tt.want[i].Timestamp) {
+				if !near(got[i].Value, tt.want[i].Value) || !reflect.DeepEqual(got[i].Timestamp, tt.want[i].Timestamp) {
 					t.Errorf("Value()[%d] = %v, want %v", i, got[i], tt.want[i])
 				}
 			}
@@ -127,6 +127,9 @@ func TestMetricAggregator_MergeWithoutBoundarySample(t *testing.T) {
 	// A counter that also sends 1 byte a second within each block, but is reset across the missed boundary and falls
 	// by 1200 bytes.
 	reset := [][]sample{{{1000, minute(0)}, {1300, minute(5)}}, {{100, minute(15)}, {400, minute(20)}}}
+	// A scrape can report NaN, as the exposition format allows. Update skips any interval with a NaN sample, so a
+	// NaN first sample after the missed boundary must not reach the merged result.
+	unreadable := [][]sample{{{0, minute(0)}, {300, minute(5)}}, {{math.NaN(), minute(15)}, {1800, minute(20)}}}
 
 	tests := map[string]struct {
 		factory MetricAggregatorFactory
@@ -166,6 +169,12 @@ func TestMetricAggregator_MergeWithoutBoundarySample(t *testing.T) {
 			blocks:  reset,
 			want:    1,
 		},
+		"irate max ignores a NaN sample after the blocks' gap": {
+			factory: IRateMax,
+			blocks:  unreadable,
+			// 300 bytes over the 300 seconds before the NaN sample
+			want: 1,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -181,9 +190,15 @@ func TestMetricAggregator_MergeWithoutBoundarySample(t *testing.T) {
 			}
 
 			got := merged.Value()
-			if len(got) != 1 || math.Abs(got[0].Value-tt.want) > 1e-9 {
+			if len(got) != 1 || !near(got[0].Value, tt.want) {
 				t.Errorf("Value() = %v, want %v", got, tt.want)
 			}
 		})
 	}
+}
+
+// near reports whether got is within 1e-9 of want. A NaN got is never near, because NaN compares false with any
+// tolerance.
+func near(got, want float64) bool {
+	return math.Abs(got-want) <= 1e-9
 }

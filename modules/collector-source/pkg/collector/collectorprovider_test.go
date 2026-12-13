@@ -387,7 +387,8 @@ func TestCollectorMetricsQuerier_WindowPastStoredDataOnAnotherBoundary(t *testin
 func usageNear[T any](got, want T) bool {
 	gotValue, wantValue := reflect.ValueOf(got), reflect.ValueOf(want)
 	for i := range gotValue.NumField() {
-		if math.Abs(gotValue.Field(i).Float()-wantValue.Field(i).Float()) > 1e-6 {
+		// Written so that a NaN field, which compares false with any tolerance, is not near.
+		if !(math.Abs(gotValue.Field(i).Float()-wantValue.Field(i).Float()) <= 1e-6) {
 			return false
 		}
 	}

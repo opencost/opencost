@@ -88,8 +88,11 @@ func (a *iRateMaxAggregator) Merge(next MetricAggregator) error {
 	if !a.initialized {
 		a.firstTime, a.first = firstTime, first
 	} else if firstTime.After(a.currentTime) {
-		// Without a sample on the boundary, the interval between the blocks belongs to neither of them.
-		a.max = max(a.max, (first-a.current)/firstTime.Sub(a.currentTime).Seconds())
+		// Without a sample on the boundary, the interval between the blocks belongs to neither of them. It is compared
+		// as Update compares, so that a NaN sample is skipped; the built-in max would return NaN.
+		if irate := (first - a.current) / firstTime.Sub(a.currentTime).Seconds(); irate > a.max {
+			a.max = irate
+		}
 	}
 	a.max = max(a.max, nextMax)
 	a.initialized = true
