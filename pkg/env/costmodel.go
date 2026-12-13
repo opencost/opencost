@@ -50,8 +50,6 @@ const (
 
 	ClusterProfileEnvVar    = "CLUSTER_PROFILE"
 	RemoteEnabledEnvVar     = "REMOTE_WRITE_ENABLED"
-	RemotePWEnvVar          = "REMOTE_WRITE_PASSWORD"
-	SQLAddressEnvVar        = "SQL_ADDRESS"
 	UseCSVProviderEnvVar    = "USE_CSV_PROVIDER"
 	UseCustomProviderEnvVar = "USE_CUSTOM_PROVIDER"
 	CSVRegionEnvVar         = "CSV_REGION"
@@ -254,18 +252,6 @@ func GetClusterProfile() string {
 // or not remote write is enabled for prometheus for use with SQL backed persistent storage.
 func IsRemoteEnabled() bool {
 	return env.GetBool(RemoteEnabledEnvVar, false)
-}
-
-// GetRemotePW returns the environment variable value for RemotePWEnvVar which represents the remote
-// persistent storage password.
-func GetRemotePW() string {
-	return env.Get(RemotePWEnvVar, "")
-}
-
-// GetSQLAddress returns the environment variable value for SQLAddressEnvVar which represents the SQL
-// database address used with remote persistent storage.
-func GetSQLAddress() string {
-	return env.Get(SQLAddressEnvVar, "")
 }
 
 // IsUseCSVProvider returns the environment variable value for UseCSVProviderEnvVar which represents

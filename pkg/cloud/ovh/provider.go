@@ -609,13 +609,6 @@ func (c *OVH) UpdateConfig(r io.Reader, updateType string) (*models.CustomPricin
 			}
 		}
 
-		if env.IsRemoteEnabled() {
-			err := utils.UpdateClusterMeta(coreenv.GetClusterID(), cp.ClusterName)
-			if err != nil {
-				return err
-			}
-		}
-
 		return nil
 	})
 }

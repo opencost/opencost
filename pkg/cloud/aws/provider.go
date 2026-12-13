@@ -613,13 +613,6 @@ func configUpdaterWithReaderAndType(r io.Reader, updateType string) func(c *mode
 				}
 			}
 		}
-
-		if env.IsRemoteEnabled() {
-			err := utils.UpdateClusterMeta(coreenv.GetClusterID(), c.ClusterName)
-			if err != nil {
-				return err
-			}
-		}
 		return nil
 	}
 }
