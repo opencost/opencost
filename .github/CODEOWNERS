@@ -22,9 +22,11 @@ Dockerfile*                                         @opencost/TODO-maintainers
 /core/pkg/storage/s3storage.go                      @opencost/TODO-maintainers
 /core/pkg/storage/gcsstorage.go                     @opencost/TODO-maintainers
 /core/pkg/storage/azurestorage.go                   @opencost/TODO-maintainers
+/core/pkg/storage/clusterstorage.go                 @opencost/TODO-maintainers
 
 /core/pkg/nodestats/                                @opencost/TODO-maintainers
 /pkg/costmodel/nodeclientconfig.go                  @opencost/TODO-maintainers
+/pkg/env/nodestats.go                               @opencost/TODO-maintainers
 
 /modules/prometheus-source/pkg/prom/config.go       @opencost/TODO-maintainers
 /modules/prometheus-source/pkg/prom/prom.go         @opencost/TODO-maintainers
