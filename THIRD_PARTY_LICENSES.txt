@@ -16,6 +16,11 @@ The Initial Developer of some parts of the specification and project is
 Kubecost (http://www.kubecost.com).
 Copyright 2019 - 2022 Stackwatch Incorporated. All Rights Reserved.
 
+This product includes software derived from the Thanos project
+(https://github.com/thanos-io/thanos and https://github.com/thanos-io/objstore),
+Copyright (c) The Thanos Authors, licensed under the Apache License 2.0.
+See third_party/README.md for the list of files.
+
 
 -------------------------- Fourth Party Dependencies ---------------------------
 

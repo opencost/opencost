@@ -1,6 +1,7 @@
 package storage
 
 // Fork from Thanos S3 Bucket support to reuse configuration options
+// Copyright (c) The Thanos Authors.
 // Licensed under the Apache License 2.0
 // https://github.com/thanos-io/thanos/blob/main/pkg/objstore/s3/s3.go
 
