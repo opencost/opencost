@@ -177,6 +177,8 @@ just validate-protobuf
 | `API_PORT` | `9003` | OpenCost API port |
 | `CLUSTER_ID` | auto-detected | Cluster identifier |
 | `CONFIG_PATH` | `/var/configs` | Configuration directory |
+| `TLS_CERT_FILE` | (unset) | PEM certificate. With `TLS_KEY_FILE`, the API and MCP listeners serve HTTPS only (TLS 1.2+), and reload the pair when the files change. Set both or neither. |
+| `TLS_KEY_FILE` | (unset) | PEM private key for `TLS_CERT_FILE` |
 
 ### MCP Server
 

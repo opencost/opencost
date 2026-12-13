@@ -428,6 +428,23 @@ func GetMCPHTTPPort() int {
 	return env.GetInt(MCPHTTPPortEnvVar, 8081)
 }
 
+const (
+	// TLSCertFileEnvVar and TLSKeyFileEnvVar name a PEM certificate and key. When both are set, the
+	// API and MCP listeners serve HTTPS only.
+	TLSCertFileEnvVar = "TLS_CERT_FILE"
+	TLSKeyFileEnvVar  = "TLS_KEY_FILE"
+)
+
+// GetTLSCertFile returns the path of the PEM certificate the API and MCP listeners serve, or "".
+func GetTLSCertFile() string {
+	return env.Get(TLSCertFileEnvVar, "")
+}
+
+// GetTLSKeyFile returns the path of the PEM private key for GetTLSCertFile, or "".
+func GetTLSKeyFile() string {
+	return env.Get(TLSKeyFileEnvVar, "")
+}
+
 // GetMetricsEmitterQueryWindow returns the time window for the metrics emitter
 // to query historical data. This controls the time range used in ComputeCostData queries.
 // Default is 2m.
