@@ -14,9 +14,10 @@ import (
 // through the next midnight. CSV export treats that end as exclusive and
 // will not replace a date already written.
 func TestGetDailyDataCoverageExcludesIncompleteUTCDay(t *testing.T) {
-	// Pin the clock to the UTC day when an incomplete row was exported, so a
-	// midnight between this expectation and the call cannot fail a correct result.
-	now := time.Date(2026, 12, 13, 1, 10, 0, 0, time.UTC)
+	// One reading feeds the fixture and coverageNow. Retention still uses the
+	// wall clock, so a historical pin falls outside it and the empty-coverage
+	// fallback can pass this test without exercising the cap.
+	now := time.Now().UTC()
 	today := now.Truncate(timeutil.Day)
 	yesterday := today.Add(-timeutil.Day)
 	previous := coverageNow
