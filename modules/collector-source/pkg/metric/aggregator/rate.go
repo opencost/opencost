@@ -17,6 +17,10 @@ type rateAggregator struct {
 	current      float64
 	runningAvg   float64
 	seconds      float64
+	// firstTime and first record the earliest sample, so that Merge can count the interval between the last sample
+	// of the block before and this one.
+	firstTime time.Time
+	first     float64
 }
 
 func Rate(labelValues []string) MetricAggregator {
@@ -52,6 +56,12 @@ func (a *rateAggregator) LabelValues() []string {
 func (a *rateAggregator) Update(value float64, timestamp time.Time, additionalInfo map[string]string) {
 	a.lock.Lock()
 	defer a.lock.Unlock()
+	if a.firstTime.IsZero() {
+		a.firstTime = timestamp
+	}
+	if timestamp.Equal(a.firstTime) {
+		a.first += value
+	}
 	// If samples from a new timestamp finalize current values by moving them to previous
 	if timestamp.After(a.currentTime) {
 		// update state and reset current
@@ -71,7 +81,7 @@ func (a *rateAggregator) Merge(next MetricAggregator) error {
 	}
 	n.lock.Lock()
 	nextAvg, nextSeconds := n.getRunningAvgSeconds()
-	current, currentTime := n.current, n.currentTime
+	firstTime, first, current, currentTime := n.firstTime, n.first, n.current, n.currentTime
 	n.lock.Unlock()
 
 	a.lock.Lock()
@@ -80,10 +90,20 @@ func (a *rateAggregator) Merge(next MetricAggregator) error {
 		return nil
 	}
 	avg, seconds := a.getRunningAvgSeconds()
-	if seconds+nextSeconds > 0 {
-		a.runningAvg = (avg*seconds + nextAvg*nextSeconds) / (seconds + nextSeconds)
+	increase := avg * seconds
+	if a.currentTime.IsZero() {
+		a.firstTime, a.first = firstTime, first
+	} else if firstTime.After(a.currentTime) && a.current < first {
+		// Without a sample on the boundary, the interval between the blocks belongs to neither of them.
+		increase += first - a.current
+		seconds += firstTime.Sub(a.currentTime).Seconds()
 	}
-	a.seconds = seconds + nextSeconds
+	increase += nextAvg * nextSeconds
+	seconds += nextSeconds
+	if seconds > 0 {
+		a.runningAvg = increase / seconds
+	}
+	a.seconds = seconds
 	// Both averages are folded into a.runningAvg, so no interval between samples is left pending.
 	a.previous, a.previousTime = 0, time.Time{}
 	a.current, a.currentTime = current, currentTime

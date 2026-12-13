@@ -110,3 +110,80 @@ func TestMetricAggregator_Merge(t *testing.T) {
 		})
 	}
 }
+
+// When the scrape on the boundary between two blocks is missed, neither block holds the interval between the last
+// sample of the first and the first sample of the second. The merged result must still count that interval, as one
+// aggregator over every sample would, and still ignore a counter that decreased across it.
+func TestMetricAggregator_MergeWithoutBoundarySample(t *testing.T) {
+	blockStart := time.Date(2026, time.March, 2, 10, 0, 0, 0, time.UTC)
+	minute := func(n int) time.Time { return blockStart.Add(time.Duration(n) * time.Minute) }
+
+	type sample struct {
+		value     float64
+		timestamp time.Time
+	}
+	// Network bytes sent: 1 byte a second within each block and 2 a second across the missed boundary at minute 10.
+	growing := [][]sample{{{0, minute(0)}, {300, minute(5)}}, {{1500, minute(15)}, {1800, minute(20)}}}
+	// A counter that also sends 1 byte a second within each block, but is reset across the missed boundary and falls
+	// by 1200 bytes.
+	reset := [][]sample{{{1000, minute(0)}, {1300, minute(5)}}, {{100, minute(15)}, {400, minute(20)}}}
+
+	tests := map[string]struct {
+		factory MetricAggregatorFactory
+		blocks  [][]sample
+		want    float64
+	}{
+		"rate counts the interval between the blocks": {
+			factory: Rate,
+			blocks:  growing,
+			// 1800 bytes over 1200 seconds
+			want: 1.5,
+		},
+		"increase counts the interval between the blocks": {
+			factory: Increase,
+			blocks:  growing,
+			want:    1800,
+		},
+		"irate max counts the interval between the blocks": {
+			factory: IRateMax,
+			blocks:  growing,
+			// 1200 bytes over 600 seconds
+			want: 2,
+		},
+		"rate ignores a reset between the blocks": {
+			factory: Rate,
+			blocks:  reset,
+			// 600 bytes over the 600 seconds within the blocks
+			want: 1,
+		},
+		"increase ignores a reset between the blocks": {
+			factory: Increase,
+			blocks:  reset,
+			want:    600,
+		},
+		"irate max ignores a reset between the blocks": {
+			factory: IRateMax,
+			blocks:  reset,
+			want:    1,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			merged := tt.factory(nil)
+			for _, samples := range tt.blocks {
+				block := tt.factory(nil)
+				for _, s := range samples {
+					block.Update(s.value, s.timestamp, nil)
+				}
+				if err := merged.Merge(block); err != nil {
+					t.Fatalf("Merge() error = %s", err)
+				}
+			}
+
+			got := merged.Value()
+			if len(got) != 1 || math.Abs(got[0].Value-tt.want) > 1e-9 {
+				t.Errorf("Value() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
