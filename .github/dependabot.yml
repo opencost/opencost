@@ -1,22 +1,54 @@
 version: 2
+
+# `cooldown` holds back version updates until a release has been out for 7 days.
+# It does not apply to security updates, which Dependabot still opens immediately.
 updates:
   # Dependencies listed in go.mod
   - package-ecosystem: "gomod"
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
   - package-ecosystem: "gomod"
     directory: "/core" # Location of package manifests
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
   - package-ecosystem: "gomod"
     directory: "/modules/collector-source" # Location of package manifests
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
   - package-ecosystem: "gomod"
     directory: "/modules/prometheus-source" # Location of package manifests
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "gomod"
+    directory: "/modules/pricing/basic" # Location of package manifests
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "gomod"
+    directory: "/modules/pricing/public" # Location of package manifests
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+
+  # Base images in Dockerfile.cross and Dockerfile.debug (pinned by tag and digest;
+  # Dependabot updates both)
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
 
   # Dependencies listed in .github/workflows/*.yml and the composite actions in .github/actions/*/action.yaml
   # (every action is pinned to a commit SHA, so Dependabot is what keeps them current)
@@ -26,3 +58,5 @@ updates:
       - "/.github/actions/*"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
