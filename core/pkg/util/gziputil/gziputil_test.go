@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
+	"math"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -107,6 +108,25 @@ func TestLimitReaderNegativeLimit(t *testing.T) {
 	got, err := io.ReadAll(LimitReader(strings.NewReader(""), -1))
 	if err != nil || len(got) != 0 {
 		t.Fatalf("empty input: got (%q, %v), want no data and no error", got, err)
+	}
+}
+
+func TestLimitReaderMaxInt64(t *testing.T) {
+	data := []byte("abcdef")
+	got, err := io.ReadAll(LimitReader(bytes.NewReader(data), math.MaxInt64))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Errorf("got %q, want %q", got, data)
+	}
+
+	got, err = Decompress(gzipBytes(t, data), math.MaxInt64)
+	if err != nil {
+		t.Fatalf("Decompress: unexpected error: %v", err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Errorf("Decompress: got %q, want %q", got, data)
 	}
 }
 

@@ -44,9 +44,11 @@ func (l *limitedReader) Read(p []byte) (int, error) {
 	if l.read > l.limit {
 		return 0, &LimitError{Limit: l.limit}
 	}
-	// Read at most one byte past the limit: enough to tell whether there is more.
-	if remaining := l.limit + 1 - l.read; int64(len(p)) > remaining {
-		p = p[:remaining]
+	// Read at most one byte past the limit: enough to tell whether there is more. remaining is
+	// not negative here, and adding the extra byte only after the comparison means no limit, up to
+	// math.MaxInt64, can overflow.
+	if remaining := l.limit - l.read; int64(len(p)) > remaining {
+		p = p[:remaining+1]
 	}
 	n, err := l.r.Read(p)
 	l.read += int64(n)
