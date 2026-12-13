@@ -168,4 +168,5 @@ func (m *mergedMetricStore) Update(
 	timestamp time.Time,
 	additionalInformation map[string]string,
 ) {
+	// Each block's own store already receives every update.
 }

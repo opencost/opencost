@@ -85,27 +85,32 @@ func (r *repoStoreProvider) getTilingStores(start, end time.Time) ([]metric.Metr
 	}
 	var stores []metric.MetricStore
 	for blockStart := start; blockStart.Before(end); {
-		var blockEnd time.Time
-		for _, resolution := range r.resolutions {
-			interval := r.intervals[resolution.Interval()]
-			if !interval.Truncate(blockStart).Equal(blockStart) || blockStart.Before(resolution.Limit()) {
-				continue
-			}
-			if next := interval.Add(blockStart, 1); !next.After(end) {
-				// A retained block without a store recorded nothing, so it adds nothing to the window.
-				if store, err := r.repo.GetCollector(resolution.Interval(), blockStart); err == nil {
-					stores = append(stores, store)
-				}
-				blockEnd = next
-				break
-			}
-		}
-		if blockEnd.IsZero() {
+		resolution, blockEnd, ok := r.longestBlock(blockStart, end)
+		if !ok {
 			return nil, false
+		}
+		// A retained block without a store recorded nothing, so it adds nothing to the window.
+		if store, err := r.repo.GetCollector(resolution.Interval(), blockStart); err == nil {
+			stores = append(stores, store)
 		}
 		blockStart = blockEnd
 	}
 	return stores, true
+}
+
+// longestBlock returns the resolution of the longest retained block that starts at blockStart and ends no later than
+// end, and the time that block ends.
+func (r *repoStoreProvider) longestBlock(blockStart, end time.Time) (*util.Resolution, time.Time, bool) {
+	for _, resolution := range r.resolutions {
+		interval := r.intervals[resolution.Interval()]
+		if !interval.Truncate(blockStart).Equal(blockStart) || blockStart.Before(resolution.Limit()) {
+			continue
+		}
+		if blockEnd := interval.Add(blockStart, 1); !blockEnd.After(end) {
+			return resolution, blockEnd, true
+		}
+	}
+	return nil, time.Time{}, false
 }
 
 // getStoreKeys compares the given start and end against each resolution by truncating the start time and
