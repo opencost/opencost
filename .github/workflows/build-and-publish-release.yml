@@ -136,7 +136,7 @@ jobs:
         if: github.event_name == 'push'
         uses: ./.github/actions/sign-image
         with:
-          image: ${{ steps.tags.outputs.IMAGE_TAG }}
+          image: ${{ steps.digest.outputs.IMAGE_REPO }}@${{ steps.digest.outputs.DIGEST }}
           workflow-path: .github/workflows/build-and-publish-release.yml
           run-started-at: ${{ github.run_started_at }}
 
@@ -190,8 +190,11 @@ jobs:
         with:
           egress-policy: audit
 
+      # The cosign major version that SECURITY.md tells users to install.
       - name: Install cosign
-        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
 
       - name: Install crane
         uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
@@ -242,9 +245,10 @@ jobs:
               --source-ref "refs/tags/v${RELEASE_VERSION}"
           done
 
-  # Publishes the OpenVEX statements kept in .vex/ with the release.
+  # Publishes the OpenVEX statements kept in .vex/ with the release, once the
+  # release has been verified.
   publish-vex:
-    needs: build-and-publish-opencost
+    needs: [build-and-publish-opencost, verify-release]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
