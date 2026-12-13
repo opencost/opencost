@@ -83,7 +83,15 @@ func (r *repoStoreProvider) getTilingStores(start, end time.Time) ([]metric.Metr
 	if !start.Before(end) {
 		return nil, false
 	}
-	blocks, ok := r.tile(start, end, map[int64]bool{})
+	// No block past the latest stored one holds data, so a window that reaches beyond it, even years into the future,
+	// is searched only up to there.
+	if coverageEnd := r.coverageEnd(); end.After(coverageEnd) {
+		end = coverageEnd
+	}
+	if !start.Before(end) {
+		return nil, true
+	}
+	blocks, ok := r.tile(start, end, nil, map[int64]bool{})
 	if !ok {
 		return nil, false
 	}
@@ -97,18 +105,35 @@ func (r *repoStoreProvider) getTilingStores(start, end time.Time) ([]metric.Metr
 	return stores, true
 }
 
+// coverageEnd returns the end of the latest block that has a store, at any resolution.
+func (r *repoStoreProvider) coverageEnd() time.Time {
+	var end time.Time
+	for key, starts := range r.repo.Coverage() {
+		interval, ok := r.intervals[key]
+		if !ok {
+			continue
+		}
+		for _, start := range starts {
+			if blockEnd := interval.Add(start, 1); blockEnd.After(end) {
+				end = blockEnd
+			}
+		}
+	}
+	return end
+}
+
 type block struct {
 	resolution *util.Resolution
 	start      time.Time
 }
 
-// tile returns retained blocks, in order, that cover the time from blockStart to end exactly, trying longer blocks
-// first. The longest block that fits can leave a remainder that no block covers when the intervals do not divide one
-// another, such as 3h and 2h, so each shorter block is tried in turn. untileable records, by Unix nanoseconds, the
-// starts already found to have no tiling, so that each is searched once.
-func (r *repoStoreProvider) tile(blockStart, end time.Time, untileable map[int64]bool) ([]block, bool) {
+// tile returns path followed by retained blocks, in order, that cover the time from blockStart to end exactly, trying
+// longer blocks first. The longest block that fits can leave a remainder that no block covers when the intervals do
+// not divide one another, such as 3h and 2h, so each shorter block is tried in turn. untileable records, by Unix
+// nanoseconds, the starts already found to have no tiling, so that each is searched once.
+func (r *repoStoreProvider) tile(blockStart, end time.Time, path []block, untileable map[int64]bool) ([]block, bool) {
 	if blockStart.Equal(end) {
-		return nil, true
+		return path, true
 	}
 	if untileable[blockStart.UnixNano()] {
 		return nil, false
@@ -122,8 +147,9 @@ func (r *repoStoreProvider) tile(blockStart, end time.Time, untileable map[int64
 		if blockEnd.After(end) {
 			continue
 		}
-		if rest, ok := r.tile(blockEnd, end, untileable); ok {
-			return append([]block{{resolution: resolution, start: blockStart}}, rest...), true
+		// A failed attempt's blocks are overwritten by the next attempt's, so the path is built once, in place.
+		if tiled, ok := r.tile(blockEnd, end, append(path, block{resolution: resolution, start: blockStart}), untileable); ok {
+			return tiled, true
 		}
 	}
 	untileable[blockStart.UnixNano()] = true

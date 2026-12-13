@@ -293,6 +293,51 @@ func TestCollectorMetricsQuerier_WindowTiledOnlyByShorterBlocks(t *testing.T) {
 	}
 }
 
+// A query window can end far in the future, as an explicit /assets window can. No block past the latest stored one
+// holds data, so the query must return what is stored without searching the blocks of the years in between.
+func TestCollectorMetricsQuerier_WindowEndingFarInTheFuture(t *testing.T) {
+	config := NewOpenCostCollectorConfigFromEnv("cluster-uid")
+	var resolutions []*util.Resolution
+	for _, resConf := range config.Resolutions {
+		resolution, err := util.NewResolution(resConf)
+		if err != nil {
+			t.Fatalf("NewResolution(%v): %s", resConf, err)
+		}
+		resolutions = append(resolutions, resolution)
+	}
+	repo := metric.NewMetricRepository(resolutions, NewOpenCostMetricStore)
+	querier := newCollectorMetricsQuerier(repo, config.Resolutions)
+
+	yesterday := time.Now().UTC().Truncate(timeutil.Day).Add(-timeutil.Day)
+	today := yesterday.Add(timeutil.Day)
+	podLabels := map[string]string{
+		source.NamespaceLabel: "default",
+		source.PodLabel:       "web-0",
+		source.UIDLabel:       "1f0c6f5e-8d0b-4f53-9a53-2f6e1c3b7a10",
+		source.ContainerLabel: "web",
+		source.NodeLabel:      "node-1",
+		source.InstanceLabel:  "node-1",
+	}
+	for ts := yesterday; !ts.After(today); ts = ts.Add(5 * time.Minute) {
+		repo.Update(&metric.UpdateSet{
+			Timestamp: ts,
+			Updates:   []metric.Update{{Name: metric.KubePodContainerStatusRunning, Labels: podLabels, Value: 1}},
+		})
+	}
+
+	end := time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+	pods, err := querier.QueryPods(yesterday, end).Await()
+	if err != nil || len(pods) != 1 || len(pods[0].Data) != 2 {
+		t.Fatalf("QueryPods(%s, %s) = %v, %v; want one pod with a start and an end", yesterday, end, pods, err)
+	}
+	podStart := time.Unix(int64(pods[0].Data[0].Timestamp), 0).UTC()
+	podEnd := time.Unix(int64(pods[0].Data[1].Timestamp), 0).UTC()
+	if !podStart.Equal(yesterday) || !podEnd.Equal(today) {
+		t.Errorf("QueryPods(%s, %s) ran the pod from %s to %s; want its samples, from %s to %s",
+			yesterday, end, podStart, podEnd, yesterday, today)
+	}
+}
+
 func usageNear[T any](got, want T) bool {
 	gotValue, wantValue := reflect.ValueOf(got), reflect.ValueOf(want)
 	for i := range gotValue.NumField() {
