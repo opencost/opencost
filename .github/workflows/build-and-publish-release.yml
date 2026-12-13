@@ -76,6 +76,10 @@ jobs:
           fi
           echo "Building v${RELEASE_VERSION} from ${have}"
 
+      - name: Test tools/binary-sbom
+        # -B writes no __pycache__, so the checkout stays unmodified for the build.
+        run: python3 -I -B -m unittest discover -s tools -p binary_sbom_test.py
+
       - name: Set SHA
         id: sha
         run: |

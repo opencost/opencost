@@ -74,13 +74,25 @@ def go_module_path(purl):
     return path
 
 
+def split_right(s, sep):
+    """Split s once from the right on sep, as (head, sep, tail), or (s, "", "")."""
+    head, found, tail = s.rpartition(sep)
+    return (head, found, tail) if found else (s, "", "")
+
+
 def with_version(purl, version):
-    """Add a version to a pkg:golang purl that has none."""
-    rest = purl[len(GO_PURL_PREFIX):]
-    if "@" in rest.split("?", 1)[0]:
+    """Add a version to a pkg:golang purl that has none.
+
+    The purl specification orders the components as
+    scheme:type/namespace/name@version?qualifiers#subpath, and parses them
+    from the right: '#' first, then '?', then '@'. The version therefore goes
+    before any qualifiers and subpath.
+    """
+    rest, hash_sep, subpath = split_right(purl, "#")
+    rest, query_sep, qualifiers = split_right(rest, "?")
+    if "@" in rest[len(GO_PURL_PREFIX):]:
         return purl
-    path, sep, query = purl.partition("?")
-    return f"{path}@{version}{sep}{query}"
+    return f"{rest}@{version}{query_sep}{qualifiers}{hash_sep}{subpath}"
 
 
 def h1_to_sha256(h1):
@@ -144,6 +156,17 @@ def spdx_purl(pkg):
 
 
 def annotate_spdx(doc, version, arch, sha256):
+    packages = doc.get("packages", [])
+    binaries = [
+        p for p in packages
+        if p.get("primaryPackagePurpose") == "FILE" and p.get("name") == "opencost"
+    ]
+    if len(binaries) != 1:
+        raise ValueError(
+            "expected exactly one SPDX package for the binary (primaryPackagePurpose "
+            f'"FILE", name "opencost"), found {len(binaries)}'
+        )
+
     info = doc.setdefault("creationInfo", {})
     tools = [c for c in info.get("creators", []) if c.startswith("Tool:")]
     info["creators"] = [f"Organization: {PROJECT}"] + tools
@@ -151,10 +174,9 @@ def annotate_spdx(doc, version, arch, sha256):
         f"{PROJECT_URL}/spdxdocs/opencost-{version}-linux-{arch}-{uuid.uuid4()}"
     )
 
-    packages = doc.get("packages", [])
     main_version = main_module_version(packages, "versionInfo")
     for pkg in packages:
-        if pkg.get("primaryPackagePurpose") == "FILE" and pkg.get("name") == "opencost":
+        if pkg is binaries[0]:
             pkg["supplier"] = f"Organization: {PROJECT}"
             pkg["originator"] = f"Organization: {PROJECT}"
             pkg["licenseDeclared"] = PROJECT_LICENSE
@@ -219,7 +241,11 @@ def main(argv):
             check=True,
         )
         with open(spdx_raw) as f:
-            spdx = annotate_spdx(json.load(f), version, arch, sha256)
+            spdx_doc = json.load(f)
+        try:
+            spdx = annotate_spdx(spdx_doc, version, arch, sha256)
+        except ValueError as e:
+            sys.exit(f"binary-sbom: {binary}: {e}")
         with open(cdx_raw) as f:
             cdx = annotate_cyclonedx(json.load(f), version, sha256)
 
