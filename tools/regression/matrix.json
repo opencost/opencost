@@ -1,0 +1,746 @@
+{
+  "version": 1,
+  "description": "Required scenario inventory; unimplemented cases are not passing results.",
+  "cases": [
+    {
+      "id": "baseline-cpu-ram-usage",
+      "group": "baseline",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "baseline-node-assets",
+      "group": "baseline",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "baseline-custom-provider",
+      "group": "baseline",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "baseline-csv-provider",
+      "group": "baseline",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "pricing-on-demand-spot",
+      "group": "pricing",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "spot-price"
+      ]
+    },
+    {
+      "id": "pricing-csv-region-gpu",
+      "group": "pricing",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "csv-gpu"
+      ]
+    },
+    {
+      "id": "pricing-missing-price-fallback",
+      "group": "pricing",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "pricing-configmap-reload",
+      "group": "pricing",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "allocation-usage-below-request",
+      "group": "allocation",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "allocation-usage-equal-request",
+      "group": "allocation",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "usage-equal"
+      ]
+    },
+    {
+      "id": "allocation-usage-above-request",
+      "group": "allocation",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "usage-above"
+      ]
+    },
+    {
+      "id": "allocation-zero-request",
+      "group": "allocation",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "zero-request"
+      ]
+    },
+    {
+      "id": "allocation-partial-lifetime",
+      "group": "allocation",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "partial-lifetime"
+      ]
+    },
+    {
+      "id": "lifecycle-pending",
+      "group": "lifecycle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "lifecycle-running",
+      "group": "lifecycle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "lifecycle-completed",
+      "group": "lifecycle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "lifecycle-deleted",
+      "group": "lifecycle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "lifecycle-uid-recreation",
+      "group": "lifecycle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "metadata-pod-labels",
+      "group": "metadata",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "metadata-namespace-labels",
+      "group": "metadata",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "namespace-labels"
+      ]
+    },
+    {
+      "id": "metadata-node-labels",
+      "group": "metadata",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "node-labels"
+      ]
+    },
+    {
+      "id": "metadata-missing-labels",
+      "group": "metadata",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "missing-labels"
+      ]
+    },
+    {
+      "id": "metadata-sanitized-collisions",
+      "group": "metadata",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "metadata-deployment-replicaset",
+      "group": "metadata",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "metadata-job-cronjob",
+      "group": "metadata",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "queries-namespace-aggregation",
+      "group": "queries",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "queries-node-aggregation",
+      "group": "queries",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "queries-label-aggregation",
+      "group": "queries",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "queries-valid-filter",
+      "group": "queries",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline",
+        "missing-labels"
+      ]
+    },
+    {
+      "id": "queries-invalid-filter",
+      "group": "queries",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "queries-partition-recombine",
+      "group": "queries",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "queries-summary-agreement",
+      "group": "queries",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "idle-include-idle",
+      "group": "idle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "idle-idle-by-node",
+      "group": "idle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "idle-share-idle",
+      "group": "idle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "idle-provider-identity",
+      "group": "idle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline",
+        "pv-bound"
+      ]
+    },
+    {
+      "id": "idle-component-conservation",
+      "group": "idle",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "storage-bound-pvc",
+      "group": "storage",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "pv-bound"
+      ]
+    },
+    {
+      "id": "storage-shared-pvc",
+      "group": "storage",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "storage-unmounted-pv",
+      "group": "storage",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "storage-deduplication",
+      "group": "storage",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "storage-requested-versus-used",
+      "group": "storage",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "pv-bound"
+      ]
+    },
+    {
+      "id": "network-receive-transmit",
+      "group": "network",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "network-traffic"
+      ]
+    },
+    {
+      "id": "network-counter-reset",
+      "group": "network",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "network-reset"
+      ]
+    },
+    {
+      "id": "network-multiple-interfaces",
+      "group": "network",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "network-interfaces"
+      ]
+    },
+    {
+      "id": "network-cni0-exclusion",
+      "group": "network",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "network-zone-region-internet-cost",
+      "group": "network",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "network-cost"
+      ]
+    },
+    {
+      "id": "gpu-absent",
+      "group": "gpu",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "gpu-dedicated",
+      "group": "gpu",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "gpu-dedicated"
+      ]
+    },
+    {
+      "id": "gpu-shared",
+      "group": "gpu",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "gpu-exporter-labels",
+      "group": "gpu",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "time-tenancy-hour-day",
+      "group": "time-tenancy",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "time-tenancy-one-minute-resolution",
+      "group": "time-tenancy",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "resolution-1m"
+      ]
+    },
+    {
+      "id": "time-tenancy-five-minute-resolution",
+      "group": "time-tenancy",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "time-tenancy-accumulation-boundaries",
+      "group": "time-tenancy",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "time-tenancy-colliding-clusters",
+      "group": "time-tenancy",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "time-tenancy-custom-cluster-label",
+      "group": "time-tenancy",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "output-failure-csv-disabled",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "csv-disabled"
+      ]
+    },
+    {
+      "id": "output-failure-csv-enabled",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "output-failure-csv-label-all",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "csv-all"
+      ]
+    },
+    {
+      "id": "output-failure-csv-label-list",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "csv-list"
+      ]
+    },
+    {
+      "id": "output-failure-csv-no-labels",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "csv-none"
+      ]
+    },
+    {
+      "id": "output-failure-csv-restart",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "output-failure-csv-new-day",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "output-failure-csv-incomplete-day",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
+    },
+    {
+      "id": "output-failure-empty-input",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "output-failure-missing-input",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    },
+    {
+      "id": "output-failure-backend-error",
+      "group": "output-failure",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "status": "unimplemented"
+    }
+  ]
+}

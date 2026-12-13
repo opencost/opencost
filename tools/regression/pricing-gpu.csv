@@ -1,0 +1,5 @@
+EndTimestamp,InstanceID,Region,AssetClass,InstanceIDField,InstanceType,MarketPriceHourly,Version
+2019-04-17 23:34:22 UTC,node-000000,test-region,node,metadata.name,,0.08017,
+2019-04-17 23:34:22 UTC,Quadro_RTX_4000,test-region,gpu,nvidia.com/gpu_type,,0.75,
+2019-04-17 23:34:22 UTC,Quadro_RTX_4000,other-region,gpu,nvidia.com/gpu_type,,1.50,
+2019-04-17 23:34:22 UTC,Quadro_RTX_4000,,gpu,nvidia.com/gpu_type,,0.25,

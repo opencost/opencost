@@ -1,0 +1,41 @@
+name: Local regression
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      DOCKER_HOST: unix:///var/run/docker.sock
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Stage pinned images and dependencies
+        run: |
+          REGRESSION_WORKSPACE="$RUNNER_TEMP/opencost-regression"
+          mkdir -p "$REGRESSION_WORKSPACE/stage" "$REGRESSION_WORKSPACE/go-modules"
+          python3 tools/regression/stage_images.py --docker-host "$DOCKER_HOST" --output "$REGRESSION_WORKSPACE/stage" --linux-arch amd64
+          python3 tools/regression/stage_go_dependencies.py --go "$(command -v go)" --module-cache "$REGRESSION_WORKSPACE/go-modules" --linux-arch amd64
+      - name: Run implemented regression scenarios without external network
+        run: |
+          REGRESSION_WORKSPACE="$RUNNER_TEMP/opencost-regression"
+          python3 tools/regression/regression_local.py --docker-host "$DOCKER_HOST" --stage-dir "$REGRESSION_WORKSPACE/stage" --module-cache "$REGRESSION_WORKSPACE/go-modules" --workspace "$REGRESSION_WORKSPACE" --output "$REGRESSION_WORKSPACE/results" --linux-arch amd64 --implemented-only
+      - name: Retain results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: local-regression-results
+          path: ${{ runner.temp }}/opencost-regression/results/
+          if-no-files-found: warn
