@@ -40,6 +40,20 @@ func (ocpc *OpenCostPrometheusConfig) IsRateLimitRetryEnabled() bool {
 	return ocpc.ClientConfig.RateLimitRetryOpts != nil
 }
 
+// systemCertPool returns a copy of the system's trusted CA certificates, or an
+// empty pool if they cannot be loaded. Go reads them from SSL_CERT_FILE and
+// SSL_CERT_DIR when set, and otherwise from the usual locations, such as
+// /etc/ssl/certs/ca-certificates.crt (Debian, distroless) and /etc/ssl/cert.pem
+// (Alpine).
+func systemCertPool() *x509.CertPool {
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		log.Errorf("mTLS options were set but failed to load system CAs: %s", err)
+		return x509.NewCertPool()
+	}
+	return pool
+}
+
 // NewOpenCostPrometheusConfigFromEnv creates a new OpenCostPrometheusConfig from environment variables.
 func NewOpenCostPrometheusConfigFromEnv() (*OpenCostPrometheusConfig, error) {
 	serverEndpoint := env.GetPrometheusServerEndpoint()
@@ -92,14 +106,7 @@ func NewOpenCostPrometheusConfigFromEnv() (*OpenCostPrometheusConfig, error) {
 			log.Errorf("%s was set to true but failed to load service-ca.crt: %s", env.KubeRbacProxyEnabledEnvVar, err)
 		}
 	} else if env.IsPromMtlsAuthEnabled() {
-		tlsCaCert = x509.NewCertPool()
-		// The /etc/ssl/cert.pem location is correct for Alpine Linux, the container base used here
-		systemCa, err := os.ReadFile("/etc/ssl/cert.pem")
-		if err != nil {
-			log.Errorf("mTLS options were set but failed to load system CAs: %s", err)
-		} else {
-			tlsCaCert.AppendCertsFromPEM(systemCa)
-		}
+		tlsCaCert = systemCertPool()
 		mTlsCa, err := os.ReadFile(env.GetPromMtlsAuthCAFile())
 		if err != nil {
 			log.Errorf("mTLS options were set but failed to load PROM_MTLS_AUTH_CA_FILE: %s", err)

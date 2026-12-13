@@ -1,4 +1,7 @@
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+# Static, non-root base with CA certificates and tzdata, and no shell or
+# package manager; the binary is built with CGO_ENABLED=0. The digest is that
+# of the multi-arch index, so it covers linux/amd64 and linux/arm64.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 ARG version=dev
 ARG	commit=HEAD
@@ -19,20 +22,21 @@ LABEL org.opencontainers.image.revision=$revision
 # outside of Docker.
 ARG binarypath
 
-RUN apk add --update --no-cache ca-certificates
-
 ADD --chmod=400 ./THIRD_PARTY_LICENSES.txt /THIRD_PARTY_LICENSES.txt
-ADD --chmod=500 ./configs/default.json /models/default.json
-ADD --chmod=500 ./configs/azure.json /models/azure.json
-ADD --chmod=500 ./configs/aws.json /models/aws.json
-ADD --chmod=500 ./configs/gcp.json /models/gcp.json
-ADD --chmod=500 ./configs/alibaba.json /models/alibaba.json
-ADD --chmod=500 ./configs/oracle.json /models/oracle.json
-ADD --chmod=500 ./configs/otc.json /models/otc.json
-ADD --chmod=500 ./configs/stackit.json /models/stackit.json
-RUN chown -R 1001:1001 /models
+ADD --chown=1001:1001 --chmod=500 ./configs/default.json /models/default.json
+ADD --chown=1001:1001 --chmod=500 ./configs/azure.json /models/azure.json
+ADD --chown=1001:1001 --chmod=500 ./configs/aws.json /models/aws.json
+ADD --chown=1001:1001 --chmod=500 ./configs/gcp.json /models/gcp.json
+ADD --chown=1001:1001 --chmod=500 ./configs/alibaba.json /models/alibaba.json
+ADD --chown=1001:1001 --chmod=500 ./configs/oracle.json /models/oracle.json
+ADD --chown=1001:1001 --chmod=500 ./configs/otc.json /models/otc.json
+ADD --chown=1001:1001 --chmod=500 ./configs/stackit.json /models/stackit.json
 
 COPY ${binarypath} /go/bin/app
 
+# The pricing files above are read from the relative path models/, so run
+# from / (the base image's default is /home/nonroot). Keep UID 1001, which
+# earlier images used, so that files on existing volumes stay writable.
+WORKDIR /
 USER 1001
 ENTRYPOINT ["/go/bin/app"]
