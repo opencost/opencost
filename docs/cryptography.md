@@ -27,12 +27,15 @@ No OpenCost TLS configuration sets `CurvePreferences`, `CipherSuites` or `MaxVer
 | Kubelet `stats/summary` (Collector data source) | `pkg/costmodel/nodeclientconfig.go`, `core/pkg/nodestats/` | TLS 1.2 or later. The root is the service account's `ca.crt`. `NODESTATS_INSECURE=true` turns verification off (default `false`). Requests go directly to the node, or through the API server proxy (`NODESTATS_FORCE_KUBE_PROXY`, `NODESTATS_LOCAL_PROXY`). | Service account bearer token; optional client certificate (`NODESTATS_CERT_FILE`, `NODESTATS_KEY_FILE`) |
 | Kubernetes API server | `k8s.io/client-go` v0.36.0 | client-go defaults. In cluster, the root is the service account's `ca.crt`; otherwise the kubeconfig sets it. | Service account token or kubeconfig credentials |
 | Cloud billing and pricing APIs | AWS: `aws-sdk-go` v1.55.8 and `aws-sdk-go-v2` v1.41.7. Azure: `azure-sdk-for-go` v68, `azcore`, `azidentity`. GCP: `google.golang.org/api`, `cloud.google.com/go/bigquery`, `golang.org/x/oauth2`. Also the Alibaba, Oracle, DigitalOcean and other provider packages under `pkg/cloud/`. | SDK defaults: TLS with system roots | Per provider: access keys, web identity or workload identity tokens, managed identity, service account keys |
-| Bucket storage | `core/pkg/storage/`: S3 (`minio-go` v7), GCS (`cloud.google.com/go/storage`), Azure Blob (`azblob`) | `tls_config` sets `ca_file`, `server_name` and `insecure_skip_verify`; the minimum is TLS 1.2. For S3, `insecure: true` selects plain HTTP. | Per backend; optional client certificate (`cert_file`, `key_file`) |
+| Bucket storage: S3 and Azure Blob | `core/pkg/storage/`: S3 (`minio-go` v7), Azure Blob (`azblob`) | `http_config.tls_config` sets `ca_file`, `server_name` and `insecure_skip_verify`; the minimum is TLS 1.2. For S3, `insecure: true` selects plain HTTP. | Per backend; optional client certificate (`cert_file`, `key_file`) |
+| Bucket storage: GCS | `core/pkg/storage/gcsstorage.go`: `cloud.google.com/go/storage` v1.60.0 | No TLS settings: `GCSConfig` has only `bucket` and `service_account`. The client library's defaults apply: HTTPS to `storage.googleapis.com` over a copy of Go's `http.DefaultTransport` (`cloud.google.com/go/auth` v0.18.2), so system roots and the Go TLS defaults. The library's `STORAGE_EMULATOR_HOST` environment variable replaces the endpoint, and uses plain HTTP when it has no scheme. | Service account key JSON (`service_account`), otherwise Application Default Credentials |
 | Cluster storage | `core/pkg/storage/clusterstorage.go` | `https` only when a TLS client configuration is set and verification is on. Otherwise `http`. | As configured |
 
 ### Inbound listeners
 
 The API listener (`API_PORT`, default 9003) and the MCP HTTP listener (`MCP_HTTP_PORT`, default 8081) serve plain HTTP. #4331 tracks TLS for both listeners, configured with `TLS_CERT_FILE` and `TLS_KEY_FILE`, with a minimum of TLS 1.2. Once that is in place, these listeners use the Go server defaults described below.
+
+The `agent` subcommand (`pkg/cmd/agent/agent.go`) serves `/metrics` and `/healthz` over plain HTTP on all interfaces. The port is the `--port` flag, or `KUBECOST_METRICS_PORT` (default 9005). It has no TLS option; #4331 covers only the API and MCP listeners.
 
 ### Image signing
 
