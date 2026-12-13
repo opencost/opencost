@@ -127,3 +127,25 @@ func TestGetCORSAllowedOrigins(t *testing.T) {
 		})
 	}
 }
+
+func TestIsProductAnalyticsEnabled_DefaultFalse(t *testing.T) {
+	old, hadOld := os.LookupEnv(ProductAnalyticsEnabledEnvVar)
+	os.Unsetenv(ProductAnalyticsEnabledEnvVar)
+	t.Cleanup(func() {
+		if hadOld {
+			os.Setenv(ProductAnalyticsEnabledEnvVar, old)
+		} else {
+			os.Unsetenv(ProductAnalyticsEnabledEnvVar)
+		}
+	})
+	if got := IsProductAnalyticsEnabled(); got {
+		t.Fatalf("expected false when %s is unset, got %v", ProductAnalyticsEnabledEnvVar, got)
+	}
+}
+
+func TestIsProductAnalyticsEnabled_True(t *testing.T) {
+	t.Setenv(ProductAnalyticsEnabledEnvVar, "true")
+	if got := IsProductAnalyticsEnabled(); !got {
+		t.Fatalf("expected true when %s is set to true, got %v", ProductAnalyticsEnabledEnvVar, got)
+	}
+}
