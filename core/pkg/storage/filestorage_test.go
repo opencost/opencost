@@ -68,24 +68,70 @@ func requirePerm(t *testing.T, path string, want os.FileMode) {
 	}
 }
 
-func TestFileStorage_WritePermissions(t *testing.T) {
+// FileStorage holds ordinary data (exports, ETL files), which a sidecar may read through group permissions, so it
+// must keep the mode of an existing file. Credential files are written by the private writers in fileutil instead.
+func TestFileStorage_KeepsExistingFileModes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("mode bits are not meaningful on windows")
 	}
 	base := t.TempDir()
 	store := NewFileStorage(base)
 
-	// new file in a new directory
-	if err := store.Write("sub/dir/cloud.json", []byte("secret")); err != nil {
+	shared := filepath.Join(base, "export.json")
+	if err := os.WriteFile(shared, []byte("old"), 0640); err != nil {
 		t.Fatal(err)
 	}
-	requirePerm(t, filepath.Join(base, "sub", "dir", "cloud.json"), 0600)
-	got, err := store.Read("sub/dir/cloud.json")
-	if err != nil || string(got) != "secret" {
-		t.Fatalf("read back %q, %v", got, err)
+	if err := os.Chmod(shared, 0640); err != nil {
+		t.Fatal(err)
 	}
 
-	// existing file with loose permissions is tightened
+	if err := store.Write("export.json", []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, shared, 0640)
+
+	w, err := store.WriteStream("export.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("streamed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, shared, 0640)
+	if got, _ := store.Read("export.json"); string(got) != "streamed" {
+		t.Errorf("content %q, want streamed", got)
+	}
+
+	dest := filepath.Join(t.TempDir(), "copy.json")
+	if err := os.WriteFile(dest, []byte("old"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dest, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReadToLocalFile("export.json", dest); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, dest, 0640)
+}
+
+// A private FileStorage holds credentials (configuration files), so it writes new files 0600 and tightens existing
+// ones.
+func TestPrivateFileStorage_WritePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode bits are not meaningful on windows")
+	}
+	base := t.TempDir()
+	store := NewPrivateFileStorage(base)
+
+	if err := store.Write("sub/dir/default.json", []byte("secret")); err != nil {
+		t.Fatal(err)
+	}
+	requirePerm(t, filepath.Join(base, "sub", "dir", "default.json"), 0600)
+
 	loose := filepath.Join(base, "loose.json")
 	if err := os.WriteFile(loose, []byte("old"), 0644); err != nil {
 		t.Fatal(err)
@@ -98,7 +144,6 @@ func TestFileStorage_WritePermissions(t *testing.T) {
 	}
 	requirePerm(t, loose, 0600)
 
-	// streamed write tightens as well
 	if err := os.Chmod(loose, 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -116,30 +161,16 @@ func TestFileStorage_WritePermissions(t *testing.T) {
 	if got, _ := store.Read("loose.json"); string(got) != "streamed" {
 		t.Errorf("content %q, want streamed", got)
 	}
-}
 
-func TestFileStorage_ReadToLocalFilePermissions(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("mode bits are not meaningful on windows")
-	}
-	base := t.TempDir()
-	store := NewFileStorage(base)
-	if err := store.Write("src.bin", []byte("data")); err != nil {
+	created := filepath.Join(base, "streamed-new.json")
+	w, err = store.WriteStream("streamed-new.json")
+	if err != nil {
 		t.Fatal(err)
 	}
-	dest := filepath.Join(t.TempDir(), "new", "dest.bin")
-	if err := store.ReadToLocalFile("src.bin", dest); err != nil {
+	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	requirePerm(t, dest, 0600)
-
-	if err := os.Chmod(dest, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ReadToLocalFile("src.bin", dest); err != nil {
-		t.Fatal(err)
-	}
-	requirePerm(t, dest, 0600)
+	requirePerm(t, created, 0600)
 }
 
 // Write and WriteStream both take the file's flock, so a Write issued while a stream is open must wait for the

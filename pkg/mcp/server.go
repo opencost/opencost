@@ -507,8 +507,8 @@ func generateQueryID() string {
 }
 
 // QueryAllocations translates an MCP query into an allocation query and transforms the result.
-// The cost model does not accept a context yet, so ctx is checked before the
-// query starts and again before the result is transformed.
+// ctx is checked before the query starts, passed to the cost model, which stops computing further steps once it is
+// done, and checked again before the result is transformed.
 func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRequest) (*AllocationResponse, error) {
 	// 1. Parse Window
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0) // 0 offset for UTC
@@ -580,8 +580,9 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 		return nil, fmt.Errorf("allocation query aborted: %w", err)
 	}
 
-	// 4. Call the existing QueryAllocation function with all parameters
-	asr, err := s.costModel.QueryAllocation(
+	// 4. Call the cost model with all parameters. It stops between steps once ctx is done.
+	asr, err := s.costModel.QueryAllocationContext(
+		ctx,
 		window,
 		step,
 		aggregateBy,
@@ -1177,8 +1178,8 @@ func defaultEfficiencyStep(windowDuration time.Duration) time.Duration {
 }
 
 // QueryEfficiency queries allocation data and computes efficiency metrics with recommendations.
-// The cost model does not accept a context yet, so ctx is checked before the
-// query starts and again before metrics are computed.
+// ctx is checked before the query starts, passed to the cost model, which stops computing further steps once it is
+// done, and checked again before metrics are computed.
 func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryRequest) (*EfficiencyResponse, error) {
 	// 1. Parse Window
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0)
@@ -1257,7 +1258,8 @@ func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryReq
 		return nil, fmt.Errorf("efficiency query aborted: %w", err)
 	}
 
-	asr, err := s.costModel.QueryAllocation(
+	asr, err := s.costModel.QueryAllocationContext(
+		ctx,
 		window,
 		step,
 		aggregateBy,
