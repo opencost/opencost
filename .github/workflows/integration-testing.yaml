@@ -289,7 +289,10 @@ jobs:
       needs: [check_actor_permissions, wait_for_image_ready, noop-tests, run-tests, run-comparison-tests]
       if: ${{ (always() && !cancelled()) && ( github.event_name == 'pull_request_target' && needs.check_actor_permissions.outputs.ismaintainer == 'true') }}
       runs-on: ubuntu-latest
-      permissions: {}
+      # Adding and removing labels goes through the issues API, which a pull request's labels use too. This job
+      # checks out nothing and runs only pinned actions, so the PR's code never runs with this token.
+      permissions:
+        issues: write
       steps:
         - name: label integration tests failing
           if: ${{ always()  && contains(needs.*.result, 'failure') && !cancelled()}}
