@@ -35,6 +35,9 @@ jobs:
           # Fail on new or updated dependencies with known vulnerabilities of any
           # severity, or with a licence outside ALLOWED_LICENSES.
           fail-on-severity: low
+          # The default is runtime only, which drops development and unknown
+          # dependencies before both checks.
+          fail-on-scopes: runtime, development, unknown
           allow-licenses: ${{ env.ALLOWED_LICENSES }}
           # Existing dependencies whose licence is outside the allowlist, or is not
           # recognised. Keep in sync with GO_LICENSE_EXCEPTIONS below.
