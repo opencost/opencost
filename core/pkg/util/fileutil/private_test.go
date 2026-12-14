@@ -1,6 +1,7 @@
 package fileutil
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -206,12 +207,47 @@ func TestCreatePrivate_ChmodPermissionDeniedIsTolerated(t *testing.T) {
 	if got, _ := os.ReadFile(path); string(got) != "data" {
 		t.Errorf("content %q", got)
 	}
+}
 
-	w, err := NewLockedFileWriter(filepath.Join(t.TempDir(), "locked.bin"))
-	if err != nil {
-		t.Fatalf("NewLockedFileWriter must tolerate a chmod permission error: %s", err)
+func TestRestrictPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "billing.csv")
+	if err := os.WriteFile(path, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
 	}
-	w.Close()
+	if err := RestrictPath(path); err != nil {
+		t.Fatalf("RestrictPath() = %v", err)
+	}
+	requireMode(t, path, PrivateFileMode)
+}
+
+func TestRestrictPath_MissingFileIsAnError(t *testing.T) {
+	err := RestrictPath(filepath.Join(t.TempDir(), "missing"))
+	if err == nil {
+		t.Fatal("expected an error for a file that does not exist")
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("error %v does not wrap fs.ErrNotExist", err)
+	}
+}
+
+func TestRestrictPath_PermissionDeniedIsTolerated(t *testing.T) {
+	orig := chmodPath
+	chmodPath = func(string, os.FileMode) error { return fs.ErrPermission }
+	defer func() { chmodPath = orig }()
+
+	if err := RestrictPath("/shared/volume/file"); err != nil {
+		t.Errorf("a permission error must be tolerated, got %v", err)
+	}
+}
+
+func TestRestrictPath_OtherErrorsAreReturned(t *testing.T) {
+	orig := chmodPath
+	chmodPath = func(string, os.FileMode) error { return syscall.EIO }
+	defer func() { chmodPath = orig }()
+
+	if err := RestrictPath("/some/file"); !errors.Is(err, syscall.EIO) {
+		t.Errorf("expected EIO to be returned, got %v", err)
+	}
 }
 
 func TestCreatePrivate_OtherChmodErrorsFail(t *testing.T) {
@@ -222,7 +258,104 @@ func TestCreatePrivate_OtherChmodErrorsFail(t *testing.T) {
 	if _, err := CreatePrivate(filepath.Join(t.TempDir(), "x.bin")); err == nil {
 		t.Error("expected a non-permission chmod error to be returned")
 	}
-	if _, err := NewLockedFileWriter(filepath.Join(t.TempDir(), "y.bin")); err == nil {
-		t.Error("expected a non-permission chmod error to be returned")
+}
+
+func TestPrivateLockedWriters_TightenExistingFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("flock is not implemented on windows")
+	}
+	path := filepath.Join(t.TempDir(), "default.json")
+	loosen := func() {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	loosen()
+	if _, err := WriteLockedPrivate(path, []byte("new")); err != nil {
+		t.Fatalf("WriteLockedPrivate() = %v", err)
+	}
+	requireMode(t, path, PrivateFileMode)
+
+	loosen()
+	w, err := NewPrivateLockedFileWriter(path)
+	if err != nil {
+		t.Fatalf("NewPrivateLockedFileWriter() = %v", err)
+	}
+	if _, err := w.Write([]byte("streamed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	requireMode(t, path, PrivateFileMode)
+	if got, _ := os.ReadFile(path); string(got) != "streamed" {
+		t.Errorf("content %q, want streamed", got)
+	}
+}
+
+// A credential file on a filesystem that cannot set modes fails rather than being written with whatever mode the
+// mount gives it; only a permission error (a file owned by another user) is tolerated.
+func TestPrivateLockedWriters_UnsupportedChmodFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("flock is not implemented on windows")
+	}
+	orig := chmodFile
+	chmodFile = func(*os.File, os.FileMode) error { return syscall.ENOTSUP }
+	defer func() { chmodFile = orig }()
+
+	if _, err := WriteLockedPrivate(filepath.Join(t.TempDir(), "a.json"), []byte("x")); !errors.Is(err, syscall.ENOTSUP) {
+		t.Errorf("WriteLockedPrivate() = %v, want ENOTSUP", err)
+	}
+	if _, err := NewPrivateLockedFileWriter(filepath.Join(t.TempDir(), "b.json")); !errors.Is(err, syscall.ENOTSUP) {
+		t.Errorf("NewPrivateLockedFileWriter() = %v, want ENOTSUP", err)
+	}
+
+	chmodFile = func(*os.File, os.FileMode) error { return fs.ErrPermission }
+	if _, err := WriteLockedPrivate(filepath.Join(t.TempDir(), "c.json"), []byte("x")); err != nil {
+		t.Errorf("WriteLockedPrivate() must tolerate a permission error, got %v", err)
+	}
+}
+
+// The locked writers back FileStorage, which holds ordinary data that other processes may read through group
+// permissions, so they must not change the mode of an existing file or call chmod at all.
+func TestLockedWriters_LeaveExistingModeAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("flock is not implemented on windows")
+	}
+	orig := chmodFile
+	chmodFile = func(*os.File, os.FileMode) error { return syscall.ENOTSUP }
+	defer func() { chmodFile = orig }()
+
+	path := filepath.Join(t.TempDir(), "export.bin")
+	if err := os.WriteFile(path, []byte("old"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := WriteLocked(path, []byte("new")); err != nil {
+		t.Fatalf("WriteLocked() = %v", err)
+	}
+	requireMode(t, path, 0640)
+
+	w, err := NewLockedFileWriter(path)
+	if err != nil {
+		t.Fatalf("NewLockedFileWriter() = %v", err)
+	}
+	if _, err := w.Write([]byte("streamed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	requireMode(t, path, 0640)
+	if got, _ := os.ReadFile(path); string(got) != "streamed" {
+		t.Errorf("content %q, want streamed", got)
 	}
 }
