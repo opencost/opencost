@@ -22,6 +22,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/util/gziputil"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
+	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 )
 
@@ -804,6 +805,31 @@ func (m *awsMockConfig) UpdateFromMap(_ map[string]string) (*models.CustomPricin
 
 func (m *awsMockConfig) ConfigFileManager() *config.ConfigFileManager {
 	return nil
+}
+
+func TestValidateAthenaQueryNames(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		database, table string
+		wantErr         string
+	}{
+		{"valid", "athenacurcfn_my-report", "my_table", ""},
+		{"empty values are left to the completeness checks", "", "", ""},
+		{"table breakout", "db", `t" UNION SELECT 1 --`, "invalid Athena table"},
+		{"table with a semicolon", "db", "t; DROP TABLE x", "invalid Athena table"},
+		{"database literal breakout", "x' OR '1'='1", "t", "invalid Athena database"},
+		{"database with a space", "my db", "t", "invalid Athena database"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateAthenaQueryNames(tc.database, tc.table)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+			require.NotContains(t, err.Error(), "DROP", "the error must not echo the untrusted value")
+		})
+	}
 }
 
 func TestAWSRefreshCustomPricing(t *testing.T) {
