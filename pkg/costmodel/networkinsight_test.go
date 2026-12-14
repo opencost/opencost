@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -179,6 +180,81 @@ func TestComputeNetworkInsights_WindowLongerThanBatchDuration(t *testing.T) {
 					t.Errorf("network detail is %s %s, want cross-zone egress", nd.TrafficType, nd.TrafficDirection)
 				}
 				assertCost("network detail cost", nd.Cost)
+			}
+		})
+	}
+}
+
+// failedFuture resolves with an error, as a query that timed out or was rejected by the data source does.
+func failedFuture[T any]() *source.Future[T] {
+	resultsChan := make(source.QueryResultsChan, 1)
+	resultsChan <- &source.QueryResults{Query: "failing test query", Error: errors.New("query timed out")}
+	return source.NewFuture(func(*source.QueryResult) *T { return nil }, resultsChan)
+}
+
+// batchFailureQuerier fails either the GiB query or the price query for the batch that starts at failAt.
+type batchFailureQuerier struct {
+	*steadyZoneEgressQuerier
+
+	failAt    time.Time
+	failPrice bool
+}
+
+func (q *batchFailureQuerier) QueryNetZoneGiB(start, end time.Time) *source.Future[source.NetZoneGiBResult] {
+	if !q.failPrice && start.Equal(q.failAt) {
+		return failedFuture[source.NetZoneGiBResult]()
+	}
+	return q.steadyZoneEgressQuerier.QueryNetZoneGiB(start, end)
+}
+
+func (q *batchFailureQuerier) QueryNetZonePricePerGiB(start, end time.Time) *source.Future[source.NetZonePricePerGiBResult] {
+	if q.failPrice && start.Equal(q.failAt) {
+		return failedFuture[source.NetZonePricePerGiBResult]()
+	}
+	return q.steadyZoneEgressQuerier.QueryNetZonePricePerGiB(start, end)
+}
+
+// Regression test: a query that fails inside a batch must fail the computation. Otherwise the empty
+// result reads as zero traffic, or as a zero price, and an incomplete export is reported as successful.
+func TestComputeNetworkInsights_FailedBatchQueryIsReturned(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	failAt := start.Add(6 * time.Hour)
+
+	testCases := []struct {
+		name      string
+		failPrice bool
+	}{
+		{name: "traffic query fails in the second batch", failPrice: false},
+		{name: "price query fails in the second batch", failPrice: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			querier := &batchFailureQuerier{
+				steadyZoneEgressQuerier: &steadyZoneEgressQuerier{
+					MetricsQuerier: source.NewNoOpMetricsQuerier(),
+					cluster:        "cluster-one",
+					namespace:      "shop",
+					pod:            "checkout-7d9f8b6c5-x2x4l",
+					gibPerHour:     2,
+					pricePerGiB:    0.01,
+					activeFrom:     start,
+				},
+				failAt:    failAt,
+				failPrice: tc.failPrice,
+			}
+			cm := &CostModel{
+				DataSource: &networkInsightTestDataSource{
+					MockOpenCostDataSource: source.NewMockOpenCostDataSource(),
+					querier:                querier,
+				},
+				BatchDuration: 6 * time.Hour,
+			}
+
+			_, err := cm.ComputeNetworkInsights(start, end)
+			if err == nil {
+				t.Fatal("ComputeNetworkInsights returned no error, want an error for the failed batch")
 			}
 		})
 	}

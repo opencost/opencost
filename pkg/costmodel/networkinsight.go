@@ -103,6 +103,12 @@ func (cm *CostModel) GetNetworkInsightSet(start, end time.Time) (*opencost.Netwo
 	// There's no prometheus cost at the moment for Ingress
 	resIngNetInternetCostPerGiB := []*source.NetworkPricePerGiBResult{}
 
+	// A failed query leaves its result empty, which would read as zero traffic or zero cost,
+	// so the set is not returned when any query in the group failed.
+	if grp.HasErrors() {
+		return nil, grp.Error()
+	}
+
 	// apply Egress cross zone network details
 	applyNetworkCosts(resultingSet, resNetZoneGiB, resNetZoneCostPerGiB, opencost.NetworkTrafficTypeCrossZone, opencost.NetworkTrafficDirectionEgress)
 
