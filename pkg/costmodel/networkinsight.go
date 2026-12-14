@@ -18,13 +18,13 @@ func (cm *CostModel) ComputeNetworkInsights(start, end time.Time) (*opencost.Net
 		return cm.GetNetworkInsightSet(start, end)
 	}
 
-	// Incase prometheus max query duration is less than the resolution
+	// If the duration exceeds the data source's maximum query duration, query
+	// for maximum-sized NetworkInsightSets and accumulate them.
 
 	// s and e track the coverage of the entire given window over multiple
 	// internal queries.
 	s, e := start, start
 
-	window := opencost.NewClosedWindow(start, end)
 	totalNis := opencost.NewNetworkInsightSet(start, end)
 
 	for e.Before(end) {
@@ -33,14 +33,25 @@ func (cm *CostModel) ComputeNetworkInsights(start, end time.Time) (*opencost.Net
 			duration = cm.BatchDuration
 		}
 		e = s.Add(duration)
-		nis, err := cm.GetNetworkInsightSet(start, end)
+
+		nis, err := cm.GetNetworkInsightSet(s, e)
 		if err != nil {
-			return &opencost.NetworkInsightSet{}, fmt.Errorf("error computing network insight for %s: %v", window.String(), err)
+			return opencost.NewNetworkInsightSet(start, end), fmt.Errorf("error computing network insight for %s: %w", opencost.NewClosedWindow(s, e), err)
 		}
-		totalNis.Accumulate(nis, []opencost.NetworkInsightProperty{})
+
+		totalNis, err = totalNis.Accumulate(nis, []opencost.NetworkInsightProperty{})
+		if err != nil {
+			return opencost.NewNetworkInsightSet(start, end), fmt.Errorf("error accumulating network insight for %s: %w", opencost.NewClosedWindow(s, e), err)
+		}
+
 		s = e
 	}
-	return totalNis, fmt.Errorf("unable to query data source for large duration")
+
+	// Accumulate takes its window from the sets it combines and skips empty
+	// ones, so a batch with no traffic at either end would narrow the result.
+	totalNis.Window = opencost.NewClosedWindow(start, end)
+
+	return totalNis, nil
 }
 
 func (cm *CostModel) GetNetworkInsightSet(start, end time.Time) (*opencost.NetworkInsightSet, error) {
@@ -91,6 +102,12 @@ func (cm *CostModel) GetNetworkInsightSet(start, end time.Time) (*opencost.Netwo
 
 	// There's no prometheus cost at the moment for Ingress
 	resIngNetInternetCostPerGiB := []*source.NetworkPricePerGiBResult{}
+
+	// A failed query leaves its result empty, which would read as zero traffic or zero cost,
+	// so the set is not returned when any query in the group failed.
+	if grp.HasErrors() {
+		return nil, grp.Error()
+	}
 
 	// apply Egress cross zone network details
 	applyNetworkCosts(resultingSet, resNetZoneGiB, resNetZoneCostPerGiB, opencost.NetworkTrafficTypeCrossZone, opencost.NetworkTrafficDirectionEgress)
