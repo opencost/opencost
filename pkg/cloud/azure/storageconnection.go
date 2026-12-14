@@ -3,9 +3,7 @@ package azure
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -151,13 +149,10 @@ func (sc *StorageConnection) DownloadBlobToFile(localFilePath string, blob conta
 			log.Debugf("CloudCost: Azure: DownloadBlobToFile: file %s is more recent than correspondig blob %s", localFilePath, blobName)
 			// Files written by earlier versions may be world-readable; they are kept as the
 			// current copy, so tighten them here rather than leaving billing data exposed.
-			// A file that belongs to another user cannot be chmod'ed; the ingestion that only reads it
-			// should keep working, so that case is a warning.
-			if err := os.Chmod(localFilePath, fileutil.PrivateFileMode); err != nil {
-				if !errors.Is(err, fs.ErrPermission) {
-					return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to restrict permissions of %s: %w", localFilePath, err)
-				}
-				log.Warnf("CloudCost: Azure: DownloadBlobToFile: could not restrict permissions of %s: %s", localFilePath, err)
+			// A file that belongs to another user cannot be chmod'ed; RestrictPath tolerates that, so the
+			// ingestion that only reads the file keeps working.
+			if err := fileutil.RestrictPath(localFilePath); err != nil {
+				return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: %w", err)
 			}
 			return nil
 		}

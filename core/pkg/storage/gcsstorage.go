@@ -14,7 +14,6 @@ import (
 
 	gcs "cloud.google.com/go/storage"
 	"github.com/opencost/opencost/core/pkg/log"
-	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/pkg/errors"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/googleapi"
@@ -194,7 +193,7 @@ func (gs *GCSStorage) ReadToLocalFile(path, destPath string) error {
 		return errors.Wrap(err, "creating destination directory")
 	}
 
-	f, err := fileutil.CreatePrivate(destPath)
+	f, err := os.Create(destPath)
 	if err != nil {
 		return errors.Wrapf(err, "creating destination file %s", destPath)
 	}
