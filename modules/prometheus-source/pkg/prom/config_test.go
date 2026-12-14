@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -23,6 +24,11 @@ const systemCertPoolChildEnv = "OPENCOST_TEST_SYSTEM_CERT_POOL_CHILD"
 // Alpine-only path. Go loads the system roots once per process, so the check
 // runs in a child process with its own environment.
 func TestSystemCertPoolReadsSSLCertFile(t *testing.T) {
+	// Go reads SSL_CERT_FILE only on Unix systems other than macOS; macOS and
+	// Windows use the platform trust store. The image runs on Linux.
+	if runtime.GOOS != "linux" {
+		t.Skip("Go does not read SSL_CERT_FILE on macOS or Windows; this test covers the Linux image")
+	}
 	if os.Getenv(systemCertPoolChildEnv) == "1" {
 		data, err := os.ReadFile(os.Getenv("SSL_CERT_FILE"))
 		if err != nil {
