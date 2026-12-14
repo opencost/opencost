@@ -190,19 +190,21 @@ func (nisr *NetworkInsightSetRange) ToNetworkInsightsGraphData(aggregateBy []Net
 				log.Warnf("ToNetworkInsightsGraphData: unknown traffic type: %s", nd.TrafficDirection)
 				continue
 			}
+			// NetworkDetail.Bytes is in bytes; graph nodes and edges report GiB.
+			gib := nd.Bytes / BytesPerGiB
 			if nd.TrafficDirection == NetworkTrafficDirectionEgress {
-				communicatingNode = NewNetworkInsightsNode(destination, networkType, 0, nd.Bytes, 0, internet, sameZone, sameRegion)
-				edge = NewNetworkInsightsEdge(key, destination, nd.Cost, nd.Bytes)
+				communicatingNode = NewNetworkInsightsNode(destination, networkType, 0, gib, 0, internet, sameZone, sameRegion)
+				edge = NewNetworkInsightsEdge(key, destination, nd.Cost, gib)
 			}
 			if nd.TrafficDirection == NetworkTrafficDirectionIngress {
-				communicatingNode = NewNetworkInsightsNode(destination, networkType, nd.Bytes, 0, 0, internet, sameZone, sameRegion)
-				edge = NewNetworkInsightsEdge(destination, key, nd.Cost, nd.Bytes)
+				communicatingNode = NewNetworkInsightsNode(destination, networkType, gib, 0, 0, internet, sameZone, sameRegion)
+				edge = NewNetworkInsightsEdge(destination, key, nd.Cost, gib)
 			}
 			baseNodeCost += nd.Cost
 			data.AddNode(communicatingNode)
 			data.AddEdge(edge)
 		}
-		baseNode := NewNetworkInsightsNode(key, graphNodeType, ni.GetTotalEgressByte(), ni.GetTotalIngressByte(), baseNodeCost, false, false, false)
+		baseNode := NewNetworkInsightsNode(key, graphNodeType, ni.GetTotalEgressByte()/BytesPerGiB, ni.GetTotalIngressByte()/BytesPerGiB, baseNodeCost, false, false, false)
 		data.AddNode(baseNode)
 	}
 

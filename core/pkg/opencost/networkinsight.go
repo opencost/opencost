@@ -21,6 +21,10 @@ const (
 	NetworkInsightsPod            = "pod"
 )
 
+// BytesPerGiB converts between the GiB volumes returned by the network
+// queries and the byte counts reported in NetworkDetail.Bytes.
+const BytesPerGiB = 1024 * 1024 * 1024
+
 type NetworkInsightProperty string
 
 func ConvertNetworkInsightPropertiesToString(nips []NetworkInsightProperty) string {
