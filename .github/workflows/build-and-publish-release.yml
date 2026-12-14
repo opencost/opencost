@@ -115,14 +115,25 @@ jobs:
           tar -xzf "${dir}/syft.tar.gz" -C "${dir}" syft
           echo "${dir}" >> "$GITHUB_PATH"
 
+      # Build the SBOM helper from the workflow's own commit, not from the
+      # release tag, so that a tag older than the helper can still be rebuilt.
+      - name: Check out the workflow's commit for the SBOM helper
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: workflow-src
+          persist-credentials: false
+
       - name: Generate SBOMs for the release binaries
         env:
           RELEASE_VERSION: ${{ steps.version_number.outputs.RELEASE_VERSION }}
-        # Go comes from the build-container action above. The tool's tests run
-        # with the other unit tests (just test) in the Build/Test workflow.
+        # Go comes from the build-container action above, set up for the
+        # release tag; GOTOOLCHAIN=auto lets go fetch the toolchain that the
+        # workflow commit's go.mod asks for, if that is newer. The tool's tests
+        # run with the other unit tests (just test) in the Build/Test workflow.
         run: |
           set -euo pipefail
-          go build -o "${RUNNER_TEMP}/binary-sbom" ./tools/binary-sbom
+          (cd workflow-src && GOTOOLCHAIN=auto go build -o "${RUNNER_TEMP}/binary-sbom" ./tools/binary-sbom)
+          rm -rf workflow-src
           for arch in amd64 arm64; do
             "${RUNNER_TEMP}/binary-sbom" "cmd/costmodel/costmodel-${arch}" "${RELEASE_VERSION}" "${arch}" "${RUNNER_TEMP}/sbom"
           done
