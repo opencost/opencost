@@ -154,6 +154,16 @@ func TestParseInferenceCostTimeseriesRequest_MissingAccumulate(t *testing.T) {
 	}
 }
 
+func TestParseInferenceCostTimeseriesRequest_RejectsAll(t *testing.T) {
+	_, err := ParseInferenceCostTimeseriesRequest(makeQP(map[string]string{
+		"window":     validWindowStr(),
+		"accumulate": "all",
+	}))
+	if err == nil {
+		t.Fatal("expected error for accumulate=all on the timeseries endpoint, got nil")
+	}
+}
+
 func TestParseInferenceCostTimeseriesRequest_Valid(t *testing.T) {
 	req, err := ParseInferenceCostTimeseriesRequest(makeQP(map[string]string{
 		"window":     validWindowStr(),
