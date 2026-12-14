@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
-	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"gopkg.in/yaml.v2"
@@ -312,7 +311,7 @@ func (c *ClusterStorage) ReadToLocalFile(path, destPath string) error {
 		return fmt.Errorf("ClusterStorage: ReadToLocalFile: creating destination directory: %w", err)
 	}
 
-	if err := fileutil.WriteFilePrivate(destPath, data); err != nil {
+	if err := os.WriteFile(destPath, data, 0600); err != nil {
 		return fmt.Errorf("ClusterStorage: ReadToLocalFile: writing destination file: %w", err)
 	}
 

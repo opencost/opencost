@@ -130,9 +130,9 @@ func applyNetworkCosts(
 	}
 
 	for _, res := range resNetworkGiB {
-		bytes := res.Data[0].Value
+		gib := res.Data[0].Value
 		// dont really care about bytes <=0
-		if bytes <= 0 {
+		if gib <= 0 {
 			continue
 		}
 
@@ -147,12 +147,12 @@ func applyNetworkCosts(
 			service = opencost.NetworkInsightsServiceUnknown
 		}
 
-		totalByteCost := bytes * cost
+		totalByteCost := gib * cost
 		// sameZone, sameRegion, internet := getNetworkBools(networkType)
 		nds := make(opencost.NetworkDetailsSet, 1)
 		nd := &opencost.NetworkDetail{
 			Cost:             totalByteCost,
-			Bytes:            bytes,
+			Bytes:            gib * GiB,
 			EndPoint:         service,
 			TrafficType:      networkType,
 			TrafficDirection: trafficType,
