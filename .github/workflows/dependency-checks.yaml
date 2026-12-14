@@ -14,11 +14,13 @@ permissions:
   contents: read
 
 env:
-  # Licences allowed for dependencies: the CNCF allowlist
+  # Licences allowed for dependencies: Apache-2.0 plus the SPDX licences on the
+  # CNCF allowlist
   # (https://github.com/cncf/foundation/blob/main/policies-guidance/allowed-third-party-license-policy.md).
+  # Keep in sync with that list.
   # TODO(maintainer): confirm this list, and the exceptions below, against the
   # CNCF licence policy and any exceptions granted to OpenCost.
-  ALLOWED_LICENSES: Apache-2.0,BSD-2-Clause,BSD-2-Clause-FreeBSD,BSD-3-Clause,ISC,MIT,PostgreSQL,Python-2.0,X11,Zlib
+  ALLOWED_LICENSES: Apache-2.0,0BSD,BSD-2-Clause,BSD-2-Clause-FreeBSD,BSD-3-Clause,CDLA-Permissive-2.0,ISC,MIT,MIT-0,OpenSSL,OpenSSL-standalone,PostgreSQL,PSF-2.0,Python-2.0,Python-2.0.1,SSLeay-standalone,Unicode-3.0,UPL-1.0,X11,Zlib
   GO_LICENSES_VERSION: v2.0.1
 
 jobs:
@@ -143,4 +145,5 @@ jobs:
           for pkg in $GO_LICENSE_EXCEPTIONS; do
             args+=(--ignore "$pkg")
           done
-          go-licenses check ./... "${args[@]}"
+          # --include_tests also checks packages imported only by tests.
+          go-licenses check ./... --include_tests "${args[@]}"
