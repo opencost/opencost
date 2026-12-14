@@ -45,6 +45,9 @@ func Execute(conf *Config) error {
 	if err != nil {
 		return fmt.Errorf("%s and %s: %w", env.TLSCertFileEnvVar, env.TLSKeyFileEnvVar, err)
 	}
+	if err := checkCollectorTLS(tlsConfig != nil, conf.KubernetesEnabled && env.IsCollectorDataSourceEnabled()); err != nil {
+		return err
+	}
 
 	// Create cancellable context for graceful shutdown
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -234,6 +237,17 @@ func StartExportWorker(ctx context.Context, model costmodel.AllocationModel) err
 			}
 		}
 	}()
+	return nil
+}
+
+// checkCollectorTLS refuses TLS together with the collector data source. The collector reads OpenCost's own
+// metrics (node, volume and network prices) over plain HTTP from this listener at localhost:9003, which serves
+// HTTPS only once TLS is set, so the collector would run without them.
+func checkCollectorTLS(tlsEnabled, collectorEnabled bool) error {
+	if tlsEnabled && collectorEnabled {
+		return fmt.Errorf("%s and %s cannot be used with %s=true: the collector data source reads OpenCost's metrics from this listener over plain HTTP",
+			env.TLSCertFileEnvVar, env.TLSKeyFileEnvVar, env.CollectorDataSourceEnabledEnvVar)
+	}
 	return nil
 }
 

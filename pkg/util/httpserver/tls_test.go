@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -189,11 +190,14 @@ func TestServeTLSReloadsRotatedCertificate(t *testing.T) {
 		t.Errorf("mismatched pair: served serial %d, want 2", got)
 	}
 
-	// TLS 1.1 is refused.
-	conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: roots, MaxVersion: tls.VersionTLS11})
+	// TLS 1.1 is refused by the server: the client offers only TLS 1.1, and the server's alert comes back as a
+	// remote error (a client-side version error would not test the server).
+	conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS11, MaxVersion: tls.VersionTLS11})
 	if err == nil {
 		conn.Close()
 		t.Error("a TLS 1.1 handshake succeeded")
+	} else if !strings.Contains(err.Error(), "remote error") {
+		t.Errorf("TLS 1.1 handshake failed on the client, not by the server's refusal: %v", err)
 	}
 
 	// Plain HTTP is not served.

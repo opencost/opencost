@@ -174,3 +174,19 @@ func TestMCPServerServesTLS(t *testing.T) {
 		t.Fatal("MCP server did not shut down")
 	}
 }
+
+func TestCheckCollectorTLS(t *testing.T) {
+	for _, tc := range []struct {
+		tls, collector, wantErr bool
+	}{
+		{tls: false, collector: false},
+		{tls: true, collector: false},
+		{tls: false, collector: true},
+		{tls: true, collector: true, wantErr: true},
+	} {
+		err := checkCollectorTLS(tc.tls, tc.collector)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("checkCollectorTLS(tls=%t, collector=%t) = %v, want error %t", tc.tls, tc.collector, err, tc.wantErr)
+		}
+	}
+}
