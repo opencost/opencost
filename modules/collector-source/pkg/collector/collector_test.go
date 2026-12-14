@@ -93,29 +93,34 @@ func TestNewGPUsRequestedMetricCollectorAcceptsBothResourceLabelForms(t *testing
 // pod. The stat summary scraper reports each PVC once per scrape and labels it with the uid of
 // the first pod it finds mounting it. The kubelet lists pods in map order, so when two pods
 // share a PVC that uid changes from scrape to scrape. The average and max must still cover
-// every sample of the PVC.
+// every sample of the PVC, while different PVCs stay in separate series.
 func TestPVUsedMetricCollectorsKeepOneSeriesPerPVC(t *testing.T) {
 	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 
-	// used bytes of one PVC over three scrapes, each labelled with a different first pod
+	// used bytes per scrape. ns/shared is labelled with a different first pod across scrapes;
+	// other/shared has the same claim name in another namespace, and ns/solo is another claim
+	// in the same namespace.
 	samples := []struct {
-		podUID string
-		used   float64
+		namespace, pvc, podUID string
+		used                   float64
 	}{
-		{podUID: "pod-a", used: 10},
-		{podUID: "pod-b", used: 30},
-		{podUID: "pod-a", used: 20},
+		{namespace: "ns", pvc: "shared", podUID: "pod-a", used: 10},
+		{namespace: "ns", pvc: "shared", podUID: "pod-b", used: 30},
+		{namespace: "ns", pvc: "shared", podUID: "pod-a", used: 20},
+		{namespace: "other", pvc: "shared", podUID: "pod-c", used: 100},
+		{namespace: "ns", pvc: "solo", podUID: "pod-d", used: 5},
+		{namespace: "ns", pvc: "solo", podUID: "pod-d", used: 7},
 	}
 
 	avg := NewPVUsedAverageMetricCollector()
 	mx := NewPVUsedMaxMetricCollector()
 	for i, s := range samples {
 		labels := map[string]string{
-			source.PVCLabel:       "shared",
-			source.NamespaceLabel: "ns",
+			source.PVCLabel:       s.pvc,
+			source.NamespaceLabel: s.namespace,
 			source.UIDLabel:       s.podUID,
 			source.NodeUIDLabel:   "node-uid",
-			source.PVCUIDLabel:    "pvc-uid",
+			source.PVCUIDLabel:    "pvc-uid-" + s.namespace + "-" + s.pvc,
 		}
 		ts := start.Add(time.Duration(i) * 30 * time.Second)
 		avg.Update(labels, s.used, ts, nil)
@@ -127,17 +132,28 @@ func TestPVUsedMetricCollectorsKeepOneSeriesPerPVC(t *testing.T) {
 		mc   interface {
 			Get() []*aggregator.MetricResult
 		}
-		want float64
+		want map[string]float64 // by namespace/pvc
 	}{
-		{name: "average", mc: avg, want: 20},
-		{name: "max", mc: mx, want: 30},
+		{name: "average", mc: avg, want: map[string]float64{"ns/shared": 20, "other/shared": 100, "ns/solo": 6}},
+		{name: "max", mc: mx, want: map[string]float64{"ns/shared": 30, "other/shared": 100, "ns/solo": 7}},
 	} {
-		results := c.mc.Get()
-		if len(results) != 1 {
-			t.Fatalf("%s: expected 1 result for the PVC, got %d", c.name, len(results))
+		got := map[string]float64{}
+		for _, r := range c.mc.Get() {
+			key := r.MetricLabels[source.NamespaceLabel] + "/" + r.MetricLabels[source.PVCLabel]
+			if _, dup := got[key]; dup {
+				t.Errorf("%s: more than one result for %s", c.name, key)
+			}
+			got[key] = r.Values[0].Value
 		}
-		if got := results[0].Values[0].Value; got != c.want {
-			t.Errorf("%s: expected %v, got %v", c.name, c.want, got)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: expected %d results, got %d: %v", c.name, len(c.want), len(got), got)
+		}
+		for key, want := range c.want {
+			if v, ok := got[key]; !ok {
+				t.Errorf("%s: no result for %s", c.name, key)
+			} else if v != want {
+				t.Errorf("%s: %s expected %v, got %v", c.name, key, want, v)
+			}
 		}
 	}
 }
