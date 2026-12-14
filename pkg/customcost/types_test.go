@@ -297,3 +297,28 @@ func TestParseCustomCostResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomCostAddMixedUsageUnits(t *testing.T) {
+	tests := map[string]struct {
+		units        []string
+		wantQuantity float32
+		wantUnit     string
+	}{
+		"same unit":              {units: []string{"hours", "hours", "hours"}, wantQuantity: 30, wantUnit: "hours"},
+		"mismatch first":         {units: []string{"GB", "hours", "hours"}},
+		"mismatch last":          {units: []string{"hours", "hours", "GB"}},
+		"stays unset when empty": {units: []string{"hours", "GB", ""}},
+		"all without a unit":     {units: []string{"", "", ""}, wantQuantity: 30},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			total := &CustomCost{UsageQuantity: 10, UsageUnit: tt.units[0]}
+			for _, unit := range tt.units[1:] {
+				total.Add(&CustomCost{UsageQuantity: 10, UsageUnit: unit})
+			}
+			if total.UsageQuantity != tt.wantQuantity || total.UsageUnit != tt.wantUnit {
+				t.Errorf("Add() usage = %v %q, want %v %q", total.UsageQuantity, total.UsageUnit, tt.wantQuantity, tt.wantUnit)
+			}
+		})
+	}
+}

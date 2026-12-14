@@ -75,6 +75,10 @@ type CustomCost struct {
 	CostSource     string   `json:"cost_source"`
 	Aggregate      string   `json:"aggregate"`
 	CostType       CostType `json:"cost_type"`
+
+	// mixedUsageUnits records that costs with different usage units were added,
+	// which leaves no meaningful usage quantity.
+	mixedUsageUnits bool
 }
 
 type CostTimeseriesResponse struct {
@@ -202,8 +206,10 @@ func (cc *CustomCost) Add(other *CustomCost) {
 		cc.ProviderId = ""
 	}
 
-	if cc.UsageUnit != other.UsageUnit {
+	if cc.mixedUsageUnits || cc.UsageUnit != other.UsageUnit {
+		cc.mixedUsageUnits = true
 		cc.UsageUnit = ""
+		cc.UsageQuantity = 0
 	} else {
 		// when usage units are the same, then we can sum the usages
 		cc.UsageQuantity += other.UsageQuantity
