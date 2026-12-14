@@ -56,25 +56,128 @@ var sensitiveQueryKeys = map[string]struct{}{
 	"password": {}, "accountkey": {}, "sharedaccesssignature": {}, "sas_token": {},
 }
 
-// secretKeyValueRx matches key=value and "key": "value" pairs for credential names, including JSON that was
-// escaped into a string. The value is taken through its closing quote, so values with spaces, semicolons,
-// ampersands or escaped characters are removed completely; an unquoted value ends at whitespace or a
-// delimiter.
+// secretKeyRx matches the name and separator of key=value and "key": "value" pairs for credential names,
+// including JSON that was escaped into a string one or more times. The value that follows is found by
+// credentialValueEnd, so values with spaces, semicolons, ampersands or escaped characters are removed completely.
 //
 // Keys are matched as whole names, not as substrings, so diagnostics such as next_page_token=abc or
 // "tokens: 5" are left alone. Names that are credentials by themselves (secret, password, api key, ...)
 // may carry a prefix (AZURE_CLIENT_SECRET, db.password); the generic names token, sig and sas must stand alone.
-var secretKeyValueRx = func() *regexp.Regexp {
+var secretKeyRx = func() *regexp.Regexp {
 	strong := `[\w.-]*(?:secret|password|passwd|passphrase|private[-_]?key(?:[-_]?id)?|account[-_]?key|access[-_]?key|` +
 		`api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|sas[-_]?token|` +
 		`shared[-_]?access[-_]?signature|connection[-_]?string)`
 	weak := `(?:^|[^\w.-])(?:token|sig|sas)`
-	value := `\\+"(?:[^"\\]|\\[^"])*\\+"` + // value in an escaped JSON string: \"first second\"
-		`|"(?:[^"\\]|\\.)*"` + // "double quoted"
-		`|'(?:[^'\\]|\\.)*'` + // 'single quoted'
-		`|[^\s,;&}"'\\]+` // unquoted
-	return regexp.MustCompile(`(?i)((?:` + strong + `|` + weak + `)[\\"']*\s*[:=]\s*)(?:` + value + `)`)
+	return regexp.MustCompile(`(?i)(?:` + strong + `|` + weak + `)[\\"']*\s*[:=]\s*`)
 }()
+
+// authHeaderKeyRx matches the name and separator of an Authorization header, in a header dump, a JSON member or a
+// logged map.
+var authHeaderKeyRx = regexp.MustCompile(`(?i)authorization[\\"']*\s*[:=]\s*`)
+
+// Unquoted values end at whitespace or a delimiter. An unquoted Authorization value is either a scheme followed by
+// a comma-separated list of auth parameters, some of them quoted (Digest, AWS4-HMAC-SHA256), which is taken whole, a
+// quoted parameter that was cut off included; or a scheme followed by a single credential (Bearer, Basic,
+// SharedKey), which ends at whitespace or a delimiter.
+var (
+	unquotedSecretValueRx = regexp.MustCompile(`^[^\s,;&}"'\\]+`)
+	unquotedAuthValueRx   = func() *regexp.Regexp {
+		param := `[\w.-]+\s*=\s*(?:"(?:[^"\\]|\\.)*(?:"|$)|[^\s,"]+)`
+		return regexp.MustCompile(`(?i)^(?:` +
+			`[A-Za-z][\w.-]*\s+` + param + `(?:\s*,\s*` + param + `)*` +
+			`|(?:(?:bearer|basic|sharedkeylite|sharedkey|negotiate)\s+)?[^\s,;"'\\]+` +
+			`)`)
+	}()
+)
+
+// redactValues replaces the value after every match of keyRx in s with Redacted. A value that cannot be found (the
+// key is followed by nothing that looks like a value) is left alone.
+func redactValues(s string, keyRx, unquoted *regexp.Regexp) string {
+	var b strings.Builder
+	pos := 0
+	for _, loc := range keyRx.FindAllStringIndex(s, -1) {
+		if loc[0] < pos {
+			continue // the key is inside a value that was already removed
+		}
+		end := credentialValueEnd(s, loc[1], unquoted)
+		if end == loc[1] {
+			continue
+		}
+		b.WriteString(s[pos:loc[1]])
+		b.WriteString(Redacted)
+		pos = end
+	}
+	if pos == 0 {
+		return s
+	}
+	b.WriteString(s[pos:])
+	return b.String()
+}
+
+// credentialValueEnd returns the end of the value that starts at i: a double-quoted string at any JSON encoding
+// depth, a single-quoted string, a bracketed list (the %v form of an http.Header value), or an unquoted run matched
+// by unquoted. A quoted or bracketed value that is never closed, as in an error message that was cut off, runs to
+// the end of s. It returns i when no value starts there.
+func credentialValueEnd(s string, i int, unquoted *regexp.Regexp) int {
+	if i >= len(s) {
+		return i
+	}
+	j := i
+	for j < len(s) && s[j] == '\\' {
+		j++
+	}
+	if j < len(s) && s[j] == '"' {
+		return doubleQuotedEnd(s, j+1, j-i)
+	}
+	switch s[i] {
+	case '\'':
+		for p := i + 1; p < len(s); p++ {
+			switch s[p] {
+			case '\\':
+				p++
+			case '\'':
+				return p + 1
+			}
+		}
+		return len(s)
+	case '[':
+		if k := strings.IndexByte(s[i:], ']'); k >= 0 {
+			return i + k + 1
+		}
+		return len(s)
+	}
+	if loc := unquoted.FindStringIndex(s[i:]); loc != nil {
+		return i + loc[1]
+	}
+	return i
+}
+
+// doubleQuotedEnd returns the position just past the quote that closes a string whose opening quote was preceded by
+// depth backslashes and whose content starts at p.
+//
+// Each JSON encoding turns a backslash into two and a quote into \", so a run of r backslashes before a quote
+// becomes 2r+1. At the first depth (no backslashes before the opening quote) the closing quote is the one preceded
+// by an even run; by induction, when the opening quote is preceded by depth = 2^(n-1)-1 backslashes, the closing
+// quote is the one whose run is congruent to depth modulo 2^n. A quote that belongs to the value itself, or an
+// escaped backslash just before the closing quote, has a different run, at every depth.
+func doubleQuotedEnd(s string, p, depth int) int {
+	modulus := 2 * (depth + 1)
+	run := 0
+	for ; p < len(s); p++ {
+		switch s[p] {
+		case '\\':
+			run++
+		case '"':
+			if run >= depth && (run-depth)%modulus == 0 {
+				return p + 1
+			}
+			run = 0
+		default:
+			run = 0
+		}
+	}
+	return len(s)
+}
 
 var (
 	// pemKeyRx matches PEM private keys, including keys with JSON-escaped newlines and keys cut off before the END marker.
@@ -91,8 +194,6 @@ var (
 		`sig|se|st|sp|sv|sr|spr|sip|si|ss|srt|skoid|sktid|skt|ske|sks|skv|saoid|suoid|scid|sdd|ses|tn|` +
 		`access_token|client_secret|client_assertion|password|accountkey|sharedaccesssignature|sas_token` +
 		`)=[^&;\s"')]*`)
-	// authHeaderRe finds Authorization header values in any scheme.
-	authHeaderRe = regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*)(?:(?:bearer|basic|sharedkeylite|sharedkey)\s+)?[^\s,;"']+`)
 	// bearerRe finds bearer tokens that appear without their header name.
 	bearerRe = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*`)
 	// jwtRe finds JSON web tokens, which is the shape of Azure AD access tokens.
@@ -134,10 +235,10 @@ func RedactURL(raw string) string {
 // scrubText applies the pattern based redactions to free text.
 func scrubText(s string) string {
 	s = pemKeyRx.ReplaceAllString(s, Redacted)
-	s = authHeaderRe.ReplaceAllString(s, "${1}"+Redacted)
+	s = redactValues(s, authHeaderKeyRx, unquotedAuthValueRx)
 	s = bearerRe.ReplaceAllString(s, "Bearer "+Redacted)
 	// Quoted values must be taken whole before the query-string pattern, which stops at a quote.
-	s = secretKeyValueRx.ReplaceAllString(s, "${1}"+Redacted)
+	s = redactValues(s, secretKeyRx, unquotedSecretValueRx)
 	s = querySecretRe.ReplaceAllString(s, "${1}${2}="+Redacted)
 	s = jwtRe.ReplaceAllString(s, Redacted)
 	s = awsKeyIDRx.ReplaceAllString(s, Redacted)
