@@ -137,6 +137,10 @@ jobs:
           for arch in amd64 arm64; do
             "${RUNNER_TEMP}/binary-sbom" "cmd/costmodel/costmodel-${arch}" "${RELEASE_VERSION}" "${arch}" "${RUNNER_TEMP}/sbom"
           done
+          # The SBOM workflow attaches the SBOMs to the release named here. A
+          # workflow_dispatch run builds the version it is given, which need
+          # not be tagged on the commit the run itself is on.
+          printf '%s\n' "${RELEASE_VERSION}" > "${RUNNER_TEMP}/sbom/release-version.txt"
 
       - name: Upload SBOMs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
