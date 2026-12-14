@@ -21,6 +21,18 @@ const (
 	NetworkInsightsPod            = "pod"
 )
 
+// BytesPerGiB converts between the GiB volumes returned by the network
+// queries and the byte counts reported in NetworkDetail.Bytes.
+const BytesPerGiB = 1024 * 1024 * 1024
+
+// migrateNetworkDetail is called by the generated decoder. NetworkInsight
+// codec version 1 stored NetworkDetail.Bytes in GiB; version 2 stores bytes.
+func migrateNetworkDetail(nd *NetworkDetail, fromVersion uint8, toVersion uint8) {
+	if fromVersion < 2 && toVersion >= 2 {
+		nd.Bytes *= BytesPerGiB
+	}
+}
+
 type NetworkInsightProperty string
 
 func ConvertNetworkInsightPropertiesToString(nips []NetworkInsightProperty) string {

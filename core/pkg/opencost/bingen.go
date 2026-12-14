@@ -70,12 +70,14 @@ package opencost
 // @bingen:generate:CloudCostLabels
 // @bingen:end
 
-// @bingen:set[name=NetworkInsight,version=1]
+// NetworkInsight version 2: NetworkDetail.Bytes is stored in bytes; version 1
+// stored GiB and is converted on decode by migrateNetworkDetail.
+// @bingen:set[name=NetworkInsight,version=2]
 // @bingen:generate[streamable,stringtable]:NetworkInsightSet
 // @bingen:generate:NetworkInsight
 // @bingen:generate:NetworkTrafficDirection
 // @bingen:generate:NetworkTrafficType
-// @bingen:generate:NetworkDetail
+// @bingen:generate[migrate]:NetworkDetail
 // @bingen:generate:NetworkDetailsSet
 // @bingen:end
 
