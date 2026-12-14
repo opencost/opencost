@@ -2292,6 +2292,23 @@ func (aws *AWS) findCostForDisk(disk *ec2Types.Volume) (*float64, error) {
 	return &cost, nil
 }
 
+// validateAthenaQueryNames checks the database and table that are spliced into the provider's own Athena queries,
+// which come from the custom pricing configuration and are not covered by AthenaConfiguration.Validate. An empty
+// value is skipped here: a missing one is reported by the callers' own completeness checks.
+func validateAthenaQueryNames(database, table string) error {
+	if database != "" {
+		if err := cloud.ValidateIdentifier("Athena database", database, athenaNameRx); err != nil {
+			return err
+		}
+	}
+	if table != "" {
+		if err := cloud.ValidateIdentifier("Athena table", table, athenaNameRx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // QueryAthenaPaginated executes athena query and processes results.
 func (aws *AWS) QueryAthenaPaginated(ctx context.Context, query string, fn func(*athena.GetQueryResultsOutput) bool) error {
 	awsAthenaInfo, err := aws.GetAWSAthenaInfo()
@@ -2301,6 +2318,9 @@ func (aws *AWS) QueryAthenaPaginated(ctx context.Context, query string, fn func(
 	if awsAthenaInfo.AthenaDatabase == "" || awsAthenaInfo.AthenaTable == "" || awsAthenaInfo.AthenaRegion == "" ||
 		awsAthenaInfo.AthenaBucketName == "" || awsAthenaInfo.AccountID == "" {
 		return fmt.Errorf("QueryAthenaPaginated: athena configuration incomplete")
+	}
+	if err := validateAthenaQueryNames(awsAthenaInfo.AthenaDatabase, awsAthenaInfo.AthenaTable); err != nil {
+		return fmt.Errorf("QueryAthenaPaginated: %w", err)
 	}
 
 	queryExecutionCtx := &athenaTypes.QueryExecutionContext{
@@ -2434,7 +2454,14 @@ func (aws *AWS) GetSavingsPlanDataFromAthena() error {
 		return true
 	}
 
-	query := fmt.Sprintf(q, cfg.AthenaTable, start, end)
+	// Glue names may contain hyphens, so an unquoted name such as cur--x would start a comment; the name is
+	// validated and double-quoted.
+	table, err := quoteAthenaIdentifier("Athena table", cfg.AthenaTable, athenaNameRx)
+	if err != nil {
+		aws.RIPricingError = err
+		return err
+	}
+	query := fmt.Sprintf(q, table, start, end)
 
 	log.Debugf("Running Query: %s", query)
 
@@ -2538,7 +2565,14 @@ func (aws *AWS) GetReservationDataFromAthena() error {
 		return true
 	}
 
-	query := fmt.Sprintf(q, cfg.AthenaTable, start, end)
+	// Glue names may contain hyphens, so an unquoted name such as cur--x would start a comment; the name is
+	// validated and double-quoted.
+	table, err := quoteAthenaIdentifier("Athena table", cfg.AthenaTable, athenaNameRx)
+	if err != nil {
+		aws.RIPricingError = err
+		return err
+	}
+	query := fmt.Sprintf(q, table, start, end)
 
 	log.Debugf("Running Query: %s", query)
 
@@ -2563,6 +2597,9 @@ func (aws *AWS) fetchColumns() (map[string]bool, error) {
 
 	// This Query is supported by Athena tables and views
 	q := `SELECT column_name FROM information_schema.columns WHERE table_schema = '%s' AND table_name = '%s'`
+	if err := validateAthenaQueryNames(awsAthenaInfo.AthenaDatabase, awsAthenaInfo.AthenaTable); err != nil {
+		return nil, err
+	}
 	query := fmt.Sprintf(q, awsAthenaInfo.AthenaDatabase, awsAthenaInfo.AthenaTable)
 	pageNum := 0
 	athenaErr := aws.QueryAthenaPaginated(context.TODO(), query, func(page *athena.GetQueryResultsOutput) bool {

@@ -399,6 +399,8 @@ func TestMemoryStorage_WriteStream(t *testing.T) {
 	TestStorageWriteStream(t, store)
 }
 
+// ReadToLocalFile creates a new local copy readable by its owner only (as it always has) and keeps the mode of a
+// file that already exists.
 func TestMemoryStorage_ReadToLocalFilePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("mode bits are not meaningful on windows")
@@ -408,17 +410,19 @@ func TestMemoryStorage_ReadToLocalFilePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(t.TempDir(), "new", "dest.bin")
-	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+	if err := store.ReadToLocalFile("src.bin", dest); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dest, []byte("old"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dest, 0644); err != nil {
+	requirePerm(t, dest, 0600)
+
+	if err := os.Chmod(dest, 0640); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.ReadToLocalFile("src.bin", dest); err != nil {
 		t.Fatal(err)
 	}
-	requirePerm(t, dest, 0600)
+	requirePerm(t, dest, 0640)
+	if got, _ := os.ReadFile(dest); string(got) != "data" {
+		t.Errorf("content %q, want data", got)
+	}
 }

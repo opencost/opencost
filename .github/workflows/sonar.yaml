@@ -11,7 +11,8 @@ name: Sonar
 #     test, never from the Build/Test artifact or from the PR's own files;
 #   * sonar-project.properties (and any other scanner config) from the PR is replaced
 #     with the copy on the default branch, so the PR cannot redirect the token;
-#   * only coverage.out is taken from the artifact, as a plain text file;
+#   * the artifact is downloaded outside the workspace, and only coverage.out is taken from it, as a
+#     plain file, after the PR's own scanner files and symlinks have been removed;
 #   * no PR-controlled value is interpolated into a shell command or scanner argument.
 on:
   workflow_run:
@@ -146,17 +147,8 @@ jobs:
           fi
           git checkout --detach "$HEAD_SHA"
 
-      # A PR can ship its own scanner config (host URL, extra properties) and stale
-      # scanner output. Remove all of it and restore the default branch's copy.
-      - name: Replace scanner configuration with the trusted copy
-        if: steps.target.outputs.mode != 'skip'
-        run: |
-          set -euo pipefail
-          find . -path ./.git -prune -o -type f \
-            \( -name 'sonar-project.properties' -o -name '.sonarcloud.properties' \) -print -delete
-          rm -rf .scannerwork .sonar
-          cp "$RUNNER_TEMP/sonar-project.properties" sonar-project.properties
-
+      # The artifact comes from a run that executed PR code, so it is downloaded outside the workspace: nothing in the
+      # PR checkout (a symlink at pr-artifact, for example) can redirect where it is written.
       - name: Download coverage artifact
         if: steps.target.outputs.mode != 'skip'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -164,27 +156,46 @@ jobs:
           name: code-coverage
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
-          path: pr-artifact
+          path: ${{ runner.temp }}/pr-artifact
 
-      # Only the coverage report is used, and only as a regular file; the other
-      # files in the artifact (PR number, refs) are ignored on purpose.
-      - name: Install coverage report
+      # The last step before the scanner, so nothing written earlier can undo it. A PR can ship its own scanner config
+      # (host URL, extra properties), stale scanner output, and symlinks at any of these paths. Remove all of it, links
+      # included and without following them, then write the two inputs back from trusted sources: the default branch's
+      # sonar-project.properties, and only coverage.out from the artifact, as a regular file. The other files in the
+      # artifact (PR number, refs) are ignored on purpose.
+      - name: Prepare scanner inputs
         if: steps.target.outputs.mode != 'skip'
         run: |
           set -euo pipefail
-          if [ ! -f pr-artifact/coverage.out ] || [ -L pr-artifact/coverage.out ]; then
+          find . -path ./.git -prune -o \( -type f -o -type l \) \
+            \( -name 'sonar-project.properties' -o -name '.sonarcloud.properties' \) -print -exec rm -f {} +
+          rm -rf .scannerwork .sonar coverage.out sonar-project.properties
+
+          report="$RUNNER_TEMP/pr-artifact/coverage.out"
+          if [ ! -f "$report" ] || [ -L "$report" ]; then
             echo "::error::coverage.out is missing or not a regular file"
             exit 1
           fi
-          cp pr-artifact/coverage.out coverage.out
+          cp "$report" coverage.out
+          cp "$RUNNER_TEMP/sonar-project.properties" sonar-project.properties
 
+          if [ -L coverage.out ] || [ -L sonar-project.properties ] || ! cmp -s "$RUNNER_TEMP/sonar-project.properties" sonar-project.properties; then
+            echo "::error::scanner inputs were not written as expected"
+            exit 1
+          fi
+
+      # The scanner runs with SONAR_TOKEN, so it is pinned to a commit of sonarqube-scan-action itself. The former
+      # sonarcloud-github-action is only a wrapper that calls this action by a movable tag. This version is a node
+      # action with its code bundled and no nested actions, and it checks the GPG signature of the scanner CLI it
+      # downloads.
       # On develop, only run a baseline scan.
       - name: SonarCloud Scan (Baseline)
         if: steps.target.outputs.mode == 'baseline'
-        uses: sonarsource/sonarcloud-github-action@ffc3010689be73b8e5ae0c57ce35968afd7909e8 # v5.0.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: "https://sonarcloud.io"
         with:
           args: >
             -Dsonar.scm.revision=${{ steps.target.outputs.head_sha }}
@@ -196,10 +207,11 @@ jobs:
       # allowlist in "Resolve scan target"; the base branch is fixed.
       - name: SonarCloud Scan (PR)
         if: steps.target.outputs.mode == 'pr'
-        uses: sonarsource/sonarcloud-github-action@ffc3010689be73b8e5ae0c57ce35968afd7909e8 # v5.0.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: "https://sonarcloud.io"
         with:
           args: >
             -Dsonar.scm.revision=${{ steps.target.outputs.head_sha }}
