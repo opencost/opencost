@@ -346,6 +346,135 @@ func TestCustomProviderRefreshCustomPricing(t *testing.T) {
 	}
 }
 
+func TestCustomProviderNodePricingSpotGPU(t *testing.T) {
+	basePricing := &models.CustomPricing{
+		CPU:            "0.02",
+		RAM:            "0.003",
+		GPU:            "0.5",
+		SpotCPU:        "0.01",
+		SpotRAM:        "0.002",
+		SpotGPU:        "0.25",
+		SpotLabel:      "node.kubernetes.io/instance-type",
+		SpotLabelValue: "spot",
+	}
+	noSpotGPUPricing := &models.CustomPricing{
+		CPU:            "0.02",
+		RAM:            "0.003",
+		GPU:            "0.5",
+		SpotCPU:        "0.01",
+		SpotRAM:        "0.002",
+		SpotLabel:      "node.kubernetes.io/instance-type",
+		SpotLabelValue: "spot",
+	}
+
+	tests := []struct {
+		name        string
+		pricing     *models.CustomPricing
+		useRefresh  bool
+		labels      map[string]string
+		gpuCapacity string
+		wantCPU     string
+		wantRAM     string
+		wantGPU     string
+		wantGPUCnt  string
+	}{
+		{
+			name:        "spot GPU node uses spot CPU, spot RAM, and spot GPU via DownloadPricingData",
+			pricing:     basePricing,
+			labels:      map[string]string{"node.kubernetes.io/instance-type": "spot"},
+			gpuCapacity: "2",
+			wantCPU:     "0.01",
+			wantRAM:     "0.002",
+			wantGPU:     "0.25",
+			wantGPUCnt:  "2",
+		},
+		{
+			name:        "spot GPU node uses spot CPU, spot RAM, and spot GPU via RefreshCustomPricing",
+			pricing:     basePricing,
+			useRefresh:  true,
+			labels:      map[string]string{"node.kubernetes.io/instance-type": "spot"},
+			gpuCapacity: "2",
+			wantCPU:     "0.01",
+			wantRAM:     "0.002",
+			wantGPU:     "0.25",
+			wantGPUCnt:  "2",
+		},
+		{
+			name:        "spot GPU node falls back to on-demand GPU when spotGPU is empty",
+			pricing:     noSpotGPUPricing,
+			useRefresh:  true,
+			labels:      map[string]string{"node.kubernetes.io/instance-type": "spot"},
+			gpuCapacity: "2",
+			wantCPU:     "0.01",
+			wantRAM:     "0.002",
+			wantGPU:     "0.5",
+			wantGPUCnt:  "2",
+		},
+		{
+			name:        "on-demand GPU node keeps on-demand rates",
+			pricing:     basePricing,
+			labels:      map[string]string{"node.kubernetes.io/instance-type": "regular"},
+			gpuCapacity: "2",
+			wantCPU:     "0.02",
+			wantRAM:     "0.003",
+			wantGPU:     "0.5",
+			wantGPUCnt:  "2",
+		},
+		{
+			name:       "spot non-GPU node uses spot CPU and spot RAM",
+			pricing:    basePricing,
+			labels:     map[string]string{"node.kubernetes.io/instance-type": "spot"},
+			wantCPU:    "0.01",
+			wantRAM:    "0.002",
+			wantGPU:    "",
+			wantGPUCnt: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cp := &CustomProvider{Config: &testProviderConfig{customPricing: tt.pricing}}
+			var err error
+			if tt.useRefresh {
+				err = cp.RefreshCustomPricing()
+			} else {
+				err = cp.DownloadPricingData()
+			}
+			if err != nil {
+				t.Fatalf("loading custom pricing returned error: %v", err)
+			}
+
+			var capList v1.ResourceList
+			if tt.gpuCapacity != "" {
+				capList = v1.ResourceList{
+					"nvidia.com/gpu": resource.MustParse(tt.gpuCapacity),
+				}
+			}
+			key := cp.GetKey(tt.labels, &clustercache.Node{
+				Labels: tt.labels,
+				Status: v1.NodeStatus{Capacity: capList},
+			})
+
+			node, _, err := cp.NodePricing(key)
+			if err != nil {
+				t.Fatalf("NodePricing returned error: %v", err)
+			}
+			if node.VCPUCost != tt.wantCPU {
+				t.Errorf("VCPUCost = %q, want %q", node.VCPUCost, tt.wantCPU)
+			}
+			if node.RAMCost != tt.wantRAM {
+				t.Errorf("RAMCost = %q, want %q", node.RAMCost, tt.wantRAM)
+			}
+			if node.GPUCost != tt.wantGPU {
+				t.Errorf("GPUCost = %q, want %q", node.GPUCost, tt.wantGPU)
+			}
+			if node.GPU != tt.wantGPUCnt {
+				t.Errorf("GPU = %q, want %q", node.GPU, tt.wantGPUCnt)
+			}
+		})
+	}
+}
+
 func TestCSVProviderRefreshCustomPricing(t *testing.T) {
 	c := &CSVProvider{}
 	if err := c.RefreshCustomPricing(); err != nil {
