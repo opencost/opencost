@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
@@ -17,14 +16,21 @@ import (
 )
 
 const (
-	moduleName    = "armconsumption"
+	moduleName    = "armcostmanagement"
 	moduleVersion = "v1.0.0"
+
+	// priceSheetAPIVersion is the Cost Management API version used for the
+	// EA price sheet download. The Microsoft.Consumption price sheet
+	// download API (2022-06-01 and earlier) was retired on 2026-06-01.
+	// See https://learn.microsoft.com/rest/api/cost-management/price-sheet/download-by-billing-account
+	priceSheetAPIVersion = "2025-03-01"
 )
 
-// At the moment the consumption pricesheet download API is not a)
-// documented or b) supported by the SDK. This is an implementation of
-// a client in the style of the Azure go SDK - once the API is
-// supported this will be removed.
+// PriceSheetClient is a minimal client, in the style of the Azure Go SDK,
+// for the Cost Management "Price Sheet - Download By Billing Account" API
+// used by Enterprise Agreement billing accounts. It is hand written so
+// that OpenCost does not need to depend on the full armcostmanagement
+// module for a single operation.
 
 // PriceSheetClient contains the methods for the PriceSheet group.
 // Don't use this type directly, use NewPriceSheetClient() instead.
@@ -61,7 +67,7 @@ func NewPriceSheetClient(billingAccountID string, credential azcore.TokenCredent
 // BeginDownloadByBillingPeriod - requests a pricesheet for a specific billing period `yyyymm`.
 // Returns a Poller that will provide the download URL when the pricesheet is ready.
 // If the operation fails it returns an *azcore.ResponseError type.
-// Generated from API version 2022-06-01
+// Uses API version 2025-03-01 of Microsoft.CostManagement.
 // billingPeriodName - Billing Period Name `yyyymm`.
 func (client *PriceSheetClient) BeginDownloadByBillingPeriod(ctx context.Context, billingPeriodName string) (*runtime.Poller[PriceSheetClientDownloadResponse], error) {
 	resp, err := client.downloadByBillingPeriodOperation(ctx, billingPeriodName)
@@ -71,18 +77,32 @@ func (client *PriceSheetClient) BeginDownloadByBillingPeriod(ctx context.Context
 	return runtime.NewPoller[PriceSheetClientDownloadResponse](resp, client.pl, nil)
 }
 
+// PriceSheetClientDownloadResponse is the OperationStatus returned once
+// the price sheet has been generated.
 type PriceSheetClientDownloadResponse struct {
-	ID         string                             `json:"id"`
-	Name       string                             `json:"name"`
-	StartTime  time.Time                          `json:"startTime"`
-	EndTime    time.Time                          `json:"endTime"`
 	Status     string                             `json:"status"`
 	Properties PriceSheetClientDownloadProperties `json:"properties"`
 }
 
+// PriceSheetClientDownloadProperties holds the link to the generated
+// price sheet. Microsoft's published examples disagree on the field
+// names: the 2023-11-01 and 2024-08-01 examples (and the EA migration
+// guide) use downloadUrl/validTill, while the 2025-03-01 and 2026-06-01
+// examples use reportUrl/validUntil. Both are accepted.
 type PriceSheetClientDownloadProperties struct {
 	DownloadURL string `json:"downloadUrl"`
 	ValidTill   string `json:"validTill"`
+	ReportURL   string `json:"reportUrl"`
+	ValidUntil  string `json:"validUntil"`
+}
+
+// URL returns the price sheet download link, whichever field it was
+// returned in.
+func (p PriceSheetClientDownloadProperties) URL() string {
+	if p.DownloadURL != "" {
+		return p.DownloadURL
+	}
+	return p.ReportURL
 }
 
 func (client *PriceSheetClient) downloadByBillingPeriodOperation(ctx context.Context, billingPeriodName string) (*http.Response, error) {
@@ -100,7 +120,7 @@ func (client *PriceSheetClient) downloadByBillingPeriodOperation(ctx context.Con
 	return resp, nil
 }
 
-const downloadByBillingPeriodTemplate = "/providers/Microsoft.Billing/billingAccounts/%s/billingPeriods/%s/providers/Microsoft.Consumption/pricesheets/download"
+const downloadByBillingPeriodTemplate = "/providers/Microsoft.Billing/billingAccounts/%s/billingPeriods/%s/providers/Microsoft.CostManagement/pricesheets/default/download"
 
 // downloadByBillingPeriodCreateRequest creates the DownloadByBillingPeriod request.
 func (client *PriceSheetClient) downloadByBillingPeriodCreateRequest(ctx context.Context, billingPeriodName string) (*policy.Request, error) {
@@ -116,8 +136,7 @@ func (client *PriceSheetClient) downloadByBillingPeriodCreateRequest(ctx context
 		return nil, err
 	}
 	reqQP := req.Raw().URL.Query()
-	reqQP.Set("api-version", "2022-06-01")
-	reqQP.Set("ln", "en")
+	reqQP.Set("api-version", priceSheetAPIVersion)
 	req.Raw().URL.RawQuery = reqQP.Encode()
 	req.Raw().Header["Accept"] = []string{"*/*"}
 	return req, nil
