@@ -14,6 +14,8 @@ import (
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 )
 
+const bytesPerGiB = 1024 * 1024 * 1024
+
 const (
 	NetworkInsightsServiceUnknown = "unknownService"
 	NetworkInsightsNamespace      = "namespace"
@@ -62,7 +64,9 @@ type NetworkDetailsOptions struct {
 // destination in case of Egress and also stores Traffic type property,
 // which describes the traffic as either Internet, Cross Region or Cross Zone
 type NetworkDetail struct {
-	Cost             float64                 `json:"cost"`
+	Cost float64 `json:"cost"`
+	// Bytes is in bytes. Codec version 1 stored GiB here; migrateNetworkDetail
+	// converts those values when they are decoded.
 	Bytes            float64                 `json:"bytes"`
 	EndPoint         string                  `json:"endPoint"`
 	TrafficDirection NetworkTrafficDirection `json:"trafficDirection"`
@@ -78,6 +82,12 @@ func NewNetworkDetail(cost float64,
 		EndPoint:         endPoint,
 		TrafficDirection: trafficDirection,
 		TrafficType:      trafficType,
+	}
+}
+
+func migrateNetworkDetail(nd *NetworkDetail, fromVersion uint8, toVersion uint8) {
+	if fromVersion < 2 && toVersion >= 2 {
+		nd.Bytes *= bytesPerGiB
 	}
 }
 
