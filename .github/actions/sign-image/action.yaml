@@ -41,7 +41,9 @@ runs:
         uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
 
       - name: Install crane
-        uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
+        uses: ./.github/actions/install-crane
+        with:
+          token: ${{ github.token }}
 
       - name: Resolve image digest
         id: digest

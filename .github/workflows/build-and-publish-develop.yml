@@ -67,7 +67,9 @@ jobs:
           run-started-at: ${{ github.run_started_at }}
 
       - name: Install crane
-        uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
+        uses: ./.github/actions/install-crane
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Tag and push latest image
         env:
