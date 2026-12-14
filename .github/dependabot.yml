@@ -18,8 +18,11 @@ updates:
     schedule:
       interval: "weekly"
 
-  # Dependencies listed in .github/workflows/*.yml
+  # Dependencies listed in .github/workflows/*.yml and the composite actions in .github/actions/*/action.yaml
+  # (every action is pinned to a commit SHA, so Dependabot is what keeps them current)
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: "weekly"

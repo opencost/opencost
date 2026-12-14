@@ -93,6 +93,23 @@ func WriteLocked(filename string, data []byte) (int, error) {
 	return WriteLockedFD(file, data)
 }
 
+// WriteLockedPrivate is WriteLocked for files that hold credentials: an existing file with looser permissions is
+// tightened to PrivateFileMode before the data is written.
+func WriteLockedPrivate(filename string, data []byte) (int, error) {
+	file, err := os.OpenFile(filename, os.O_RDWR|os.O_CREATE, PrivateFileMode)
+	if err != nil {
+		return 0, fmt.Errorf("opening %s: %w", filename, err)
+	}
+	defer file.Close()
+
+	// the mode above only applies to a new file; tighten one that already existed with looser permissions
+	if err := restrictMode(file); err != nil {
+		return 0, err
+	}
+
+	return WriteLockedFD(file, data)
+}
+
 // ReadLockedFD uses the flock() syscall to safely read from an open file as
 // long as other users of the file are also using flock()-based access.
 //

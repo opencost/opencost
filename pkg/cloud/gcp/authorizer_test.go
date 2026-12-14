@@ -1,8 +1,11 @@
 package gcp
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/stretchr/testify/assert"
@@ -286,4 +289,77 @@ func TestWorkloadIdentity_CreateGCPClientOptions(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, options)
 	assert.Len(t, options, 0)
+}
+
+// fakeServiceAccountKey is a syntactically plausible key whose fields must never show up in an error or a log.
+func fakeServiceAccountKey() map[string]string {
+	return map[string]string{
+		"type":           "service_account",
+		"project_id":     "fake-project",
+		"private_key_id": "0123456789abcdef0123456789abcdef01234567",
+		"private_key":    "-----BEGIN PRIVATE KEY-----\nFAKEKEYLINEONE0123456789ABCDEF\nFAKEKEYLINETWO0123456789ABCDEF\n-----END PRIVATE KEY-----\n",
+		"client_email":   "svc@fake-project.iam.gserviceaccount.com",
+	}
+}
+
+func TestServiceAccountKey_secrets(t *testing.T) {
+	key := &ServiceAccountKey{Key: fakeServiceAccountKey()}
+	secrets := key.secrets()
+	assert.Contains(t, secrets, key.Key["private_key"])
+	assert.Contains(t, secrets, key.Key["private_key_id"])
+	assert.Contains(t, secrets, "FAKEKEYLINEONE0123456789ABCDEF")
+	assert.NotContains(t, secrets, "-----BEGIN PRIVATE KEY-----")
+	assert.Len(t, secrets, 5) // private_key, private_key_id, two key lines, the whole document
+
+	assert.Len(t, (&ServiceAccountKey{}).secrets(), 1) // only the empty document "null"
+}
+
+func TestBigQueryConfiguration_redact(t *testing.T) {
+	key := fakeServiceAccountKey()
+	cause := fmt.Errorf("bad credentials: %s / %s / {\"private_key\":%q}", key["private_key_id"], "FAKEKEYLINEONE0123456789ABCDEF", key["private_key"])
+
+	bqc := &BigQueryConfiguration{Authorizer: &ServiceAccountKey{Key: key}}
+	got := bqc.redact(cause)
+	for _, secret := range []string{key["private_key_id"], "FAKEKEYLINEONE0123456789ABCDEF", "FAKEKEYLINETWO0123456789ABCDEF"} {
+		assert.NotContains(t, got.Error(), secret)
+	}
+	assert.ErrorIs(t, got, cause)
+
+	// other authorizers hold no key material and the error is passed through
+	wi := &BigQueryConfiguration{Authorizer: &WorkloadIdentity{}}
+	assert.Equal(t, cause, wi.redact(cause))
+}
+
+func TestBigQueryConfiguration_GetBigQueryClient_DoesNotLeakKey(t *testing.T) {
+	key := fakeServiceAccountKey()
+	bqc := &BigQueryConfiguration{
+		ProjectID:  "fake-project",
+		Dataset:    "ds",
+		Table:      "tbl",
+		Authorizer: &ServiceAccountKey{Key: key},
+	}
+
+	// The key is not a usable credential, so client creation or the first query fails. Whatever the
+	// library reports must not contain the key.
+	var errs []error
+	_, err := bqc.GetBigQueryClient(context.Background())
+	errs = append(errs, err)
+	querier := &BigQueryQuerier{BigQueryConfiguration: *bqc}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = querier.Query(ctx, "SELECT 1")
+	errs = append(errs, err)
+
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		for _, secret := range key {
+			if len(secret) < 16 {
+				continue
+			}
+			assert.NotContains(t, err.Error(), secret)
+		}
+		assert.NotContains(t, err.Error(), "FAKEKEYLINEONE0123456789ABCDEF")
+	}
 }

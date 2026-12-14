@@ -41,6 +41,9 @@ func ParseInferenceCostRequest(qp mapper.PrimitiveMap) (*QueryRequest, error) {
 	if window.IsOpen() {
 		return nil, fmt.Errorf("invalid 'window' parameter: window must have both start and end: %s", windowStr)
 	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid 'window' parameter: %w", err)
+	}
 
 	// --- costBasis (optional, default: allocation) ---
 	basisStr := qp.Get("costBasis", string(CostBasisAllocation))
