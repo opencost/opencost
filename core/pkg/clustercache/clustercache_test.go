@@ -112,6 +112,68 @@ func TestTransformPodSpecKeepsSidecarRequests(t *testing.T) {
 	}
 }
 
+// KubeModel creates a container only from its kube_pod_container_status_running series, which
+// the collectors emit from ContainerStatuses, so a sidecar without a status there is dropped
+// even though its requests are cached.
+func TestTransformPodIncludesNativeSidecarStatuses(t *testing.T) {
+	always := v1.ContainerRestartPolicyAlways
+	running := v1.ContainerState{Running: &v1.ContainerStateRunning{}}
+
+	containerStatuses := make([]v1.ContainerStatus, 1, 4)
+	containerStatuses[0] = v1.ContainerStatus{Name: "app", State: running}
+	pod := &v1.Pod{
+		Spec: v1.PodSpec{
+			InitContainers: []v1.Container{
+				containerWithCPU("setup", "500m", nil),
+				containerWithCPU("istio-proxy", "200m", &always),
+			},
+			Containers: []v1.Container{containerWithCPU("app", "100m", nil)},
+		},
+		Status: v1.PodStatus{
+			InitContainerStatuses: []v1.ContainerStatus{
+				{Name: "setup", State: v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 0}}},
+				{Name: "istio-proxy", State: running},
+			},
+			ContainerStatuses: containerStatuses,
+		},
+	}
+
+	got := TransformPod(pod)
+
+	var names []string
+	for _, status := range got.Status.ContainerStatuses {
+		names = append(names, status.Name)
+	}
+	if len(names) != 2 || names[0] != "app" || names[1] != "istio-proxy" {
+		t.Fatalf("got container statuses %v, want [app istio-proxy]", names)
+	}
+	if got.Status.ContainerStatuses[1].State.Running == nil {
+		t.Errorf("sidecar status lost its running state")
+	}
+	if len(pod.Status.ContainerStatuses) != 1 || containerStatuses[:2][1].Name != "" {
+		t.Errorf("transform wrote into the source pod's ContainerStatuses")
+	}
+}
+
+func TestTransformPodWithoutSidecarsKeepsStatuses(t *testing.T) {
+	pod := &v1.Pod{
+		Spec: v1.PodSpec{
+			InitContainers: []v1.Container{containerWithCPU("setup", "500m", nil)},
+			Containers:     []v1.Container{containerWithCPU("app", "100m", nil)},
+		},
+		Status: v1.PodStatus{
+			InitContainerStatuses: []v1.ContainerStatus{{Name: "setup"}},
+			ContainerStatuses:     []v1.ContainerStatus{{Name: "app"}},
+		},
+	}
+
+	got := TransformPod(pod)
+
+	if len(got.Status.ContainerStatuses) != 1 || got.Status.ContainerStatuses[0].Name != "app" {
+		t.Fatalf("got %d container statuses, want only app", len(got.Status.ContainerStatuses))
+	}
+}
+
 func containerNames(containers []Container) []string {
 	names := make([]string, len(containers))
 	for i, c := range containers {

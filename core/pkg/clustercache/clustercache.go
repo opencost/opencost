@@ -253,25 +253,22 @@ func TransformPodStatus(input v1.PodStatus) PodStatus {
 	}
 }
 
+// isNativeSidecar reports whether an init container is a native sidecar (KEP-753). Sidecars
+// run for the pod's whole life and Kubernetes sums their requests into the pod's like a
+// regular container's, so they are costed as containers; ordinary init containers are not.
+func isNativeSidecar(container v1.Container) bool {
+	return container.RestartPolicy != nil && *container.RestartPolicy == v1.ContainerRestartPolicyAlways
+}
+
 func TransformPodSpec(input v1.PodSpec) PodSpec {
-	containers := make([]Container, 0, len(input.Containers)+len(input.InitContainers))
+	containers := make([]Container, 0, len(input.Containers))
 	for _, container := range input.Containers {
 		containers = append(containers, TransformPodContainer(container))
 	}
 
-	// Native sidecars are init containers with restartPolicy: Always. They run for the
-	// whole life of the pod, and Kubernetes sums their requests into the pod's requests
-	// exactly like a regular container, so they have to be costed like one. Ordinary init
-	// containers are deliberately left out: they are transient, and they reach the pod's
-	// requests through a max() rather than a sum.
-	//
-	// This mirrors k8s.io/component-helpers/resource.PodRequests. See KEP-753:
-	// https://github.com/kubernetes/enhancements/tree/master/keps/sig-node/753-sidecar-containers#exposing-pod-resource-requirements
-	//
-	// Sidecars are appended after the regular containers so that index 0 stays a regular
-	// container, which ComputeCostData relies on when it assigns PV claims.
+	// Appended after the regular containers because ComputeCostData assigns PV claims to index 0.
 	for _, container := range input.InitContainers {
-		if container.RestartPolicy != nil && *container.RestartPolicy == v1.ContainerRestartPolicyAlways {
+		if isNativeSidecar(container) {
 			containers = append(containers, TransformPodContainer(container))
 		}
 	}
@@ -303,9 +300,37 @@ func TransformPod(input *v1.Pod) *Pod {
 		Annotations:       input.Annotations,
 		OwnerReferences:   input.OwnerReferences,
 		Spec:              TransformPodSpec(input.Spec),
-		Status:            TransformPodStatus(input.Status),
+		Status:            transformPodStatusWithSidecars(input.Spec, input.Status),
 		DeletionTimestamp: TransformTimestamp(input.DeletionTimestamp),
 	}
+}
+
+// transformPodStatusWithSidecars adds the native sidecars' statuses to ContainerStatuses, so
+// the collectors emit kube_pod_container_status_running for them as they do for the
+// sidecars' requests.
+func transformPodStatusWithSidecars(spec v1.PodSpec, input v1.PodStatus) PodStatus {
+	status := TransformPodStatus(input)
+
+	sidecars := make(map[string]struct{})
+	for _, container := range spec.InitContainers {
+		if isNativeSidecar(container) {
+			sidecars[container.Name] = struct{}{}
+		}
+	}
+	if len(sidecars) == 0 {
+		return status
+	}
+
+	// Copy rather than append to input.ContainerStatuses, which belongs to the informer's object.
+	statuses := make([]v1.ContainerStatus, len(input.ContainerStatuses), len(input.ContainerStatuses)+len(sidecars))
+	copy(statuses, input.ContainerStatuses)
+	for _, initStatus := range input.InitContainerStatuses {
+		if _, ok := sidecars[initStatus.Name]; ok {
+			statuses = append(statuses, initStatus)
+		}
+	}
+	status.ContainerStatuses = statuses
+	return status
 }
 
 func TransformNode(input *v1.Node) *Node {
