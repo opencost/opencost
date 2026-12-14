@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -220,10 +221,82 @@ func TestRedactText_Cases(t *testing.T) {
 	t.Run("empty secret is ignored", func(t *testing.T) {
 		require.Equal(t, "plain", RedactText("plain", ""))
 	})
+	t.Run("http.Header dumps", func(t *testing.T) {
+		for name, in := range map[string]string{
+			"basic":      `request failed: map[Authorization:[Basic dXNlcjpwYXNz] Accept:[*/*]]`,
+			"shared key": `headers map[Authorization:[SharedKey acct:` + redactFakeKey + `==] X-Ms-Version:[2021-08-06]]`,
+			"two values": `map[Authorization:[Bearer abcDEF123456 Basic dXNlcjpwYXNz]]`,
+		} {
+			got := RedactText(in)
+			for _, secret := range []string{"dXNlcjpwYXNz", redactFakeKey, "abcDEF123456"} {
+				require.NotContains(t, got, secret, name)
+			}
+			require.Contains(t, got, "REDACTED", name)
+		}
+		require.Contains(t, RedactText(`map[Authorization:[Basic dXNlcjpwYXNz] Accept:[*/*]]`), "Accept:[*/*]")
+	})
 	t.Run("text around a quoted authorization value is kept", func(t *testing.T) {
 		got := RedactText(`{"Authorization":"Basic dXNlcjpwYXNz","Accept":"*/*"}`)
 		require.Contains(t, got, `"Accept":"*/*"`)
 	})
+}
+
+// jsonString returns s encoded as a JSON string, quotes included, which is how an error that carries a JSON document
+// ends up inside another JSON document.
+func jsonString(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// Each encoding depth doubles the backslashes, so a quote that belongs to the value and the quote that closes it are
+// told apart by the length of the backslash run before them, not by its presence.
+func TestRedactText_NestedJSONEncodings(t *testing.T) {
+	const secret = `abc"TAIL_SECRET with spaces`
+	doc := `{"password":` + jsonString(t, secret) + `,"note":"keep me"}`
+	header := `{"Authorization":` + jsonString(t, `Digest username="u", response="6629fae49393a05397450978507c4ef1"`) + `,"note":"keep me"}`
+	backslashEnd := `{"password":` + jsonString(t, `abc\`) + `,"note":"keep me"}`
+
+	for depth := 1; depth <= 4; depth++ {
+		wrap := func(s string) string {
+			for i := 1; i < depth; i++ {
+				s = `{"error":` + jsonString(t, s) + `}`
+			}
+			return s
+		}
+		t.Run(fmt.Sprintf("depth %d", depth), func(t *testing.T) {
+			got := RedactText(wrap(doc))
+			require.NotContains(t, got, "TAIL_SECRET")
+			require.NotContains(t, got, "with spaces")
+			require.Contains(t, got, "keep me", "the member after the secret must survive")
+
+			got = RedactText(wrap(header))
+			require.NotContains(t, got, "6629fae49393a05397450978507c4ef1")
+			require.Contains(t, got, "keep me")
+
+			// A value ending in a backslash: the escaped backslash before the closing quote must not be read as an
+			// escaped quote, or the redaction would swallow the next member.
+			got = RedactText(wrap(backslashEnd))
+			require.NotContains(t, got, "abc")
+			require.Contains(t, got, "keep me")
+		})
+	}
+}
+
+// An error message cut off inside a quoted value (jsoniter excerpts its input) must not leak the rest of the value.
+func TestRedactText_UnterminatedValues(t *testing.T) {
+	for _, in := range []string{
+		`decode error near {"password":"abc def`,
+		`{\"client_secret\":\"abc def`,
+		`map[Authorization:[Basic dXNlcjpwYXNz`,
+		`password='abc def`,
+	} {
+		got := RedactText(in)
+		require.NotContains(t, got, "abc", in)
+		require.NotContains(t, got, "def", in)
+		require.NotContains(t, got, "dXNlcjpwYXNz", in)
+	}
 }
 
 func TestSanitizeError_Chain(t *testing.T) {

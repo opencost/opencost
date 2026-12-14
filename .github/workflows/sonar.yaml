@@ -184,13 +184,18 @@ jobs:
             exit 1
           fi
 
+      # The scanner runs with SONAR_TOKEN, so it is pinned to a commit of sonarqube-scan-action itself. The former
+      # sonarcloud-github-action is only a wrapper that calls this action by a movable tag. This version is a node
+      # action with its code bundled and no nested actions, and it checks the GPG signature of the scanner CLI it
+      # downloads.
       # On develop, only run a baseline scan.
       - name: SonarCloud Scan (Baseline)
         if: steps.target.outputs.mode == 'baseline'
-        uses: sonarsource/sonarcloud-github-action@ffc3010689be73b8e5ae0c57ce35968afd7909e8 # v5.0.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: "https://sonarcloud.io"
         with:
           args: >
             -Dsonar.scm.revision=${{ steps.target.outputs.head_sha }}
@@ -202,10 +207,11 @@ jobs:
       # allowlist in "Resolve scan target"; the base branch is fixed.
       - name: SonarCloud Scan (PR)
         if: steps.target.outputs.mode == 'pr'
-        uses: sonarsource/sonarcloud-github-action@ffc3010689be73b8e5ae0c57ce35968afd7909e8 # v5.0.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: "https://sonarcloud.io"
         with:
           args: >
             -Dsonar.scm.revision=${{ steps.target.outputs.head_sha }}
