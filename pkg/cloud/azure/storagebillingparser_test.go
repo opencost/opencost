@@ -604,6 +604,19 @@ func TestAzureStorageBillingParser_getClientChecksHost(t *testing.T) {
 		}
 	})
 
+	// The account name is not used for a connection string, so a value that is not a single DNS label (a full host
+	// name, an underscore, a trailing newline from a mounted secret) must not stop ingestion.
+	t.Run("connection string ignores the account name", func(t *testing.T) {
+		cs := &StorageConnectionStringCredential{
+			StorageConnectionString: "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=" + key + ";BlobEndpoint=https://myaccount.blob.core.windows.net/",
+		}
+		for _, account := range []string{"myaccount.blob.core.windows.net", "my_account", "myaccount\n", "x@evil.com/"} {
+			client, err := parser(account, "", cs).getClient()
+			require.NoError(t, err, "account %q", account)
+			require.Contains(t, client.URL(), "myaccount.blob.core.windows.net")
+		}
+	})
+
 	t.Run("authorizer errors do not leak the key", func(t *testing.T) {
 		_, err := parser("myaccount", "", &SharedKeyCredential{Account: "myaccount", AccessKey: "not base64 !!!"}).getClient()
 		require.Error(t, err)
