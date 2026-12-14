@@ -76,10 +76,6 @@ jobs:
           fi
           echo "Building v${RELEASE_VERSION} from ${have}"
 
-      - name: Test tools/binary-sbom
-        # -B writes no __pycache__, so the checkout stays unmodified for the build.
-        run: python3 -I -B -m unittest discover -s tools -p binary_sbom_test.py
-
       - name: Set SHA
         id: sha
         run: |
@@ -122,10 +118,13 @@ jobs:
       - name: Generate SBOMs for the release binaries
         env:
           RELEASE_VERSION: ${{ steps.version_number.outputs.RELEASE_VERSION }}
+        # Go comes from the build-container action above. The tool's tests run
+        # with the other unit tests (just test) in the Build/Test workflow.
         run: |
           set -euo pipefail
+          go build -o "${RUNNER_TEMP}/binary-sbom" ./tools/binary-sbom
           for arch in amd64 arm64; do
-            python3 -I tools/binary-sbom "cmd/costmodel/costmodel-${arch}" "${RELEASE_VERSION}" "${arch}" "${RUNNER_TEMP}/sbom"
+            "${RUNNER_TEMP}/binary-sbom" "cmd/costmodel/costmodel-${arch}" "${RELEASE_VERSION}" "${arch}" "${RUNNER_TEMP}/sbom"
           done
 
       - name: Upload SBOMs
