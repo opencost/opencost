@@ -15,6 +15,10 @@ func WriteLocked(filename string, data []byte) (int, error) {
 	return 0, fmt.Errorf("WriteLocked is not implemented on Windows. Please open an issue.")
 }
 
+func WriteLockedPrivate(filename string, data []byte) (int, error) {
+	return 0, fmt.Errorf("WriteLockedPrivate is not implemented on Windows. Please open an issue.")
+}
+
 func ReadLockedFD(f *os.File) ([]byte, error) {
 	return nil, fmt.Errorf("ReadLockedFD is not implemented on Windows. Please open an issue.")
 }

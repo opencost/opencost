@@ -20,21 +20,34 @@ const (
 var (
 	renameFile = os.Rename
 	chmodFile  = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
+	chmodPath  = os.Chmod
 )
 
-// restrictMode sets f to PrivateFileMode. A file that belongs to another user and is writable only through group
-// permissions (a shared volume with fsGroup, for example) cannot be chmod'ed. The write itself works, so that case
-// is logged and tolerated rather than turning a write that used to succeed into a failure.
+// restrictMode sets f to PrivateFileMode, with the policy described on tolerateChmodError.
 func restrictMode(f *os.File) error {
-	err := chmodFile(f, PrivateFileMode)
+	return tolerateChmodError(f.Name(), chmodFile(f, PrivateFileMode))
+}
+
+// RestrictPath sets the file at path to PrivateFileMode, for a file that already exists and is kept as it is (for
+// example a downloaded copy written world-readable by an earlier version). It applies the same policy as the writers
+// in this package: a permission error is logged and tolerated, any other error is returned.
+func RestrictPath(path string) error {
+	return tolerateChmodError(path, chmodPath(path, PrivateFileMode))
+}
+
+// tolerateChmodError applies the policy for a failed chmod to PrivateFileMode. A file that belongs to another user
+// and is writable only through group permissions (a shared volume with fsGroup, for example) cannot be chmod'ed. The
+// file itself works, so that case is logged and tolerated rather than turning an operation that used to succeed into
+// a failure.
+func tolerateChmodError(name string, err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, fs.ErrPermission) {
-		log.Warnf("could not restrict permissions of %s to %o: %s", f.Name(), PrivateFileMode, err)
+		log.Warnf("could not restrict permissions of %s to %o: %s", name, PrivateFileMode, err)
 		return nil
 	}
-	return fmt.Errorf("setting mode of %s: %w", f.Name(), err)
+	return fmt.Errorf("setting mode of %s: %w", name, err)
 }
 
 // WriteFilePrivate writes data to path with mode 0600. The data goes to a temporary file in the same directory,
