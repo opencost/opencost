@@ -75,11 +75,19 @@ var secretKeyRx = func() *regexp.Regexp {
 // logged map.
 var authHeaderKeyRx = regexp.MustCompile(`(?i)authorization[\\"']*\s*[:=]\s*`)
 
-// Unquoted values end at whitespace or a delimiter. An unquoted Authorization value keeps its scheme name, which
-// is followed by a space.
+// Unquoted values end at whitespace or a delimiter. An unquoted Authorization value is either a scheme followed by
+// a comma-separated list of auth parameters, some of them quoted (Digest, AWS4-HMAC-SHA256), which is taken whole, a
+// quoted parameter that was cut off included; or a scheme followed by a single credential (Bearer, Basic,
+// SharedKey), which ends at whitespace or a delimiter.
 var (
 	unquotedSecretValueRx = regexp.MustCompile(`^[^\s,;&}"'\\]+`)
-	unquotedAuthValueRx   = regexp.MustCompile(`(?i)^(?:(?:bearer|basic|sharedkeylite|sharedkey|digest|negotiate)\s+)?[^\s,;"'\\]+`)
+	unquotedAuthValueRx   = func() *regexp.Regexp {
+		param := `[\w.-]+\s*=\s*(?:"(?:[^"\\]|\\.)*(?:"|$)|[^\s,"]+)`
+		return regexp.MustCompile(`(?i)^(?:` +
+			`[A-Za-z][\w.-]*\s+` + param + `(?:\s*,\s*` + param + `)*` +
+			`|(?:(?:bearer|basic|sharedkeylite|sharedkey|negotiate)\s+)?[^\s,;"'\\]+` +
+			`)`)
+	}()
 )
 
 // redactValues replaces the value after every match of keyRx in s with Redacted. A value that cannot be found (the

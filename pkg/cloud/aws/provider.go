@@ -2461,11 +2461,14 @@ func (aws *AWS) GetSavingsPlanDataFromAthena() error {
 		return true
 	}
 
-	if err := validateAthenaQueryNames("", cfg.AthenaTable); err != nil {
+	// Glue names may contain hyphens, so an unquoted name such as cur--x would start a comment; the name is
+	// validated and double-quoted.
+	table, err := quoteAthenaIdentifier("Athena table", cfg.AthenaTable, athenaNameRx)
+	if err != nil {
 		aws.RIPricingError = err
 		return err
 	}
-	query := fmt.Sprintf(q, cfg.AthenaTable, start, end)
+	query := fmt.Sprintf(q, table, start, end)
 
 	log.Debugf("Running Query: %s", query)
 
@@ -2569,11 +2572,14 @@ func (aws *AWS) GetReservationDataFromAthena() error {
 		return true
 	}
 
-	if err := validateAthenaQueryNames("", cfg.AthenaTable); err != nil {
+	// Glue names may contain hyphens, so an unquoted name such as cur--x would start a comment; the name is
+	// validated and double-quoted.
+	table, err := quoteAthenaIdentifier("Athena table", cfg.AthenaTable, athenaNameRx)
+	if err != nil {
 		aws.RIPricingError = err
 		return err
 	}
-	query := fmt.Sprintf(q, cfg.AthenaTable, start, end)
+	query := fmt.Sprintf(q, table, start, end)
 
 	log.Debugf("Running Query: %s", query)
 

@@ -72,6 +72,10 @@ func TestQuoteAthenaIdentifier(t *testing.T) {
 	if err != nil || got != `"my-table_1"` {
 		t.Errorf("got %q, %v", got, err)
 	}
+	// Hyphens are valid in Glue names, so "--" passes the allowlist; quoting keeps it from starting a comment.
+	if got, err := quoteAthenaIdentifier("table", "cur--x", athenaNameRx); err != nil || got != `"cur--x"` {
+		t.Errorf("got %q, %v; want the name quoted", got, err)
+	}
 	for name, payload := range injectionPayloads {
 		if got, err := quoteAthenaIdentifier("table", payload, athenaNameRx); err == nil {
 			t.Errorf("%s: payload %q must be rejected, got %q", name, payload, got)

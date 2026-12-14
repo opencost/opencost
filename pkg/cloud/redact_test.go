@@ -235,6 +235,37 @@ func TestRedactText_Cases(t *testing.T) {
 		}
 		require.Contains(t, RedactText(`map[Authorization:[Basic dXNlcjpwYXNz] Accept:[*/*]]`), "Accept:[*/*]")
 	})
+	// Schemes whose credential is a list of auth parameters: every parameter is removed, quoted ones included.
+	t.Run("raw headers with auth parameters", func(t *testing.T) {
+		for name, tc := range map[string]struct{ in, secret, kept string }{
+			"digest": {
+				in:     `upstream rejected Authorization: Digest username="user", realm="x", nonce="abc", uri="/p", response="6629fae49393a05397450978507c4ef1" status=401`,
+				secret: "6629fae49393a05397450978507c4ef1",
+				kept:   "status=401",
+			},
+			"digest with a comma in a quoted value": {
+				in:     `Authorization: Digest realm="a, b", response="6629fae49393a05397450978507c4ef1"` + "\nnext line",
+				secret: "6629fae49393a05397450978507c4ef1",
+				kept:   "next line",
+			},
+			"digest cut off inside a quoted value": {
+				in:     `Authorization: Digest username="user", response="6629fae49393a0539745`,
+				secret: "6629fae49393a0539745",
+			},
+			"aws sigv4": {
+				in:     `Authorization: AWS4-HMAC-SHA256 Credential=EXAMPLEKEY/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024 failed`,
+				secret: "fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024",
+				kept:   "failed",
+			},
+		} {
+			got := RedactText(tc.in)
+			require.NotContains(t, got, tc.secret, name)
+			require.Contains(t, got, "Authorization: REDACTED", name)
+			if tc.kept != "" {
+				require.Contains(t, got, tc.kept, name)
+			}
+		}
+	})
 	t.Run("text around a quoted authorization value is kept", func(t *testing.T) {
 		got := RedactText(`{"Authorization":"Basic dXNlcjpwYXNz","Accept":"*/*"}`)
 		require.Contains(t, got, `"Accept":"*/*"`)
