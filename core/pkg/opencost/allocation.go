@@ -2157,6 +2157,16 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 			}
 
 			if hasUndistributableCost {
+				// Positive totals are the resources whose hours were shared.
+				if allocatedTotalsMap[idleId]["cpu"] > 0 {
+					idleAlloc.CPUCoreHours = 0
+				}
+				if allocatedTotalsMap[idleId]["gpu"] > 0 {
+					idleAlloc.GPUHours = 0
+				}
+				if allocatedTotalsMap[idleId]["ram"] > 0 {
+					idleAlloc.RAMByteHours = 0
+				}
 				idleAlloc.Name = fmt.Sprintf("%s/%s", idleId, IdleSuffix)
 				aggSet.Insert(idleAlloc)
 			}
