@@ -152,6 +152,12 @@ func CreatePrivateInRoot(root *os.Root, name string) (*os.File, error) {
 	return f, nil
 }
 
+// RestrictInRoot is RestrictPath for name inside root: a name that leads out of root fails instead of changing the
+// mode of a file elsewhere.
+func RestrictInRoot(root *os.Root, name string) error {
+	return tolerateChmodError(name, root.Chmod(name, PrivateFileMode))
+}
+
 // WriteLockedInRoot is WriteLocked for name inside root: a new file is created with mode 0600 and an existing file
 // keeps its mode.
 func WriteLockedInRoot(root *os.Root, name string, data []byte) (int, error) {

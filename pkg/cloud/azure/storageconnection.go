@@ -164,9 +164,9 @@ func (sc *StorageConnection) DownloadBlobToFile(localDir, localFilePath string, 
 			log.Debugf("CloudCost: Azure: DownloadBlobToFile: file %s is more recent than correspondig blob %s", localFilePath, blobName)
 			// Files written by earlier versions may be world-readable; they are kept as the
 			// current copy, so tighten them here rather than leaving billing data exposed.
-			// A file that belongs to another user cannot be chmod'ed; RestrictPath tolerates that, so the
+			// A file that belongs to another user cannot be chmod'ed; RestrictInRoot tolerates that, so the
 			// ingestion that only reads the file keeps working.
-			if err := fileutil.RestrictPath(localFilePath); err != nil {
+			if err := fileutil.RestrictInRoot(root, name); err != nil {
 				return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: %w", err)
 			}
 			return nil

@@ -1,7 +1,9 @@
 package fileutil
 
 import (
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -189,6 +191,57 @@ func TestRootedWritersStayInRoot(t *testing.T) {
 		})
 	}
 	requireEmptyDir(t, outside)
+}
+
+func TestRestrictInRoot(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "billing.csv"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	if err := RestrictInRoot(root, "billing.csv"); err != nil {
+		t.Fatalf("RestrictInRoot() = %v", err)
+	}
+	requireMode(t, filepath.Join(dir, "billing.csv"), PrivateFileMode)
+
+	if err := RestrictInRoot(root, "missing.csv"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("expected an error that wraps fs.ErrNotExist for a missing file, got %v", err)
+	}
+}
+
+func TestRestrictInRootStaysInRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode bits are not meaningful on windows")
+	}
+	dir := t.TempDir()
+	cases, outside := escapeCases(t, dir)
+	target := filepath.Join(outside, "escaped")
+	if err := os.WriteFile(target, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			rel, err := NameInRoot(dir, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := RestrictInRoot(root, rel); err == nil {
+				t.Error("expected an error")
+			}
+		})
+	}
+	requireMode(t, target, 0644)
 }
 
 // writeStreamInRoot writes data to name through a writer from newWriter and closes it.
