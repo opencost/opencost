@@ -306,9 +306,11 @@ func IsLogCollectionEnabled() bool {
 	return env.GetBool(LogCollectionEnabledEnvVar, true)
 }
 
-// IsProductAnalyticsEnabled returns the environment variable value for ProductAnalyticsEnabledEnvVar
+// IsProductAnalyticsEnabled returns the environment variable value for ProductAnalyticsEnabledEnvVar.
+// OpenCost does not send product analytics, so this defaults to false. The setting is kept because
+// it is reported by /clusterInfo and may be read by external tools.
 func IsProductAnalyticsEnabled() bool {
-	return env.GetBool(ProductAnalyticsEnabledEnvVar, true)
+	return env.GetBool(ProductAnalyticsEnabledEnvVar, false)
 }
 
 // IsErrorReportingEnabled returns the environment variable value for ErrorReportingEnabledEnvVar

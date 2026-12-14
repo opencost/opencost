@@ -95,6 +95,28 @@ func TestIsMCPServerEnabled_DefaultFalse(t *testing.T) {
 	}
 }
 
+func TestIsProductAnalyticsEnabled_DefaultFalse(t *testing.T) {
+	old, hadOld := os.LookupEnv(ProductAnalyticsEnabledEnvVar)
+	os.Unsetenv(ProductAnalyticsEnabledEnvVar)
+	t.Cleanup(func() {
+		if hadOld {
+			os.Setenv(ProductAnalyticsEnabledEnvVar, old)
+		} else {
+			os.Unsetenv(ProductAnalyticsEnabledEnvVar)
+		}
+	})
+	if got := IsProductAnalyticsEnabled(); got {
+		t.Fatalf("expected false when PRODUCT_ANALYTICS_ENABLED is unset, got %v", got)
+	}
+}
+
+func TestIsProductAnalyticsEnabled_True(t *testing.T) {
+	t.Setenv(ProductAnalyticsEnabledEnvVar, "true")
+	if got := IsProductAnalyticsEnabled(); !got {
+		t.Fatalf("expected true when env var set to true, got %v", got)
+	}
+}
+
 func TestIsMCPServerEnabled_True(t *testing.T) {
 	t.Setenv("MCP_SERVER_ENABLED", "true")
 	if got := IsMCPServerEnabled(); !got {
