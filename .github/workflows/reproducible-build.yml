@@ -17,12 +17,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: reproducible-build-${{ github.event.workflow_run.head_sha || inputs.release_version }}
+  group: reproducible-build-${{ github.event.workflow_run.head_branch || inputs.release_version }}
   cancel-in-progress: false
 
 jobs:
   rebuild-and-compare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read # crane pulls the released image from ghcr.io
     if: >-
       ${{ github.event_name == 'workflow_dispatch'
       || (github.event.workflow_run.conclusion == 'success'
@@ -39,17 +42,16 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             version="${INPUT_RELEASE_VERSION#v}"
           else
-            # The release workflow ran for a vX.Y.Z tag push; find that tag.
-            tags="$(git ls-remote --tags "${REPO_URL}" | awk -v sha="${HEAD_SHA}" '$1 == sha { print $2 }')"
-            tag="$(printf '%s\n' "${tags}" | sed -e 's#^refs/tags/##' -e 's#\^{}$##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
-            version="${tag#v}"
+            # The release workflow ran for a vX.Y.Z tag push. GitHub records
+            # the pushed tag as that run's head_branch, so this is the release
+            # that triggered the run even when another tag names the same commit.
+            version="${HEAD_BRANCH#v}"
           fi
           if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Could not determine a X.Y.Z release version (got '${version}')"
@@ -69,16 +71,25 @@ jobs:
       - name: Verify the checkout is the tagged commit
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.RELEASE_VERSION }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
+          set -euo pipefail
           want="$(git rev-list -n1 "refs/tags/v${RELEASE_VERSION}")"
           have="$(git rev-parse HEAD)"
           if [ "${want}" != "${have}" ]; then
             echo "::error::HEAD ${have} is not the commit tagged v${RELEASE_VERSION} (${want})"
             exit 1
           fi
+          # After a release run, the tag must still name the commit it built.
+          if [ -n "${HEAD_SHA}" ] && [ "${HEAD_SHA}" != "${have}" ]; then
+            echo "::error::v${RELEASE_VERSION} is at ${have}, but the release run built ${HEAD_SHA}"
+            exit 1
+          fi
 
       - name: Install crane
-        uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
+        uses: ./.github/actions/install-crane
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract the released binaries from the image
         env:
