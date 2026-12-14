@@ -13,6 +13,7 @@ def main():
     parser.add_argument("--node-uid", required=True)
     parser.add_argument("--pod-uid", required=True)
     parser.add_argument("--namespace-uid", required=True)
+    parser.add_argument("--cluster-uid", default="")
     parser.add_argument("--pv-uid", default="")
     parser.add_argument("--pvc-uid", default="")
     parser.add_argument("--container", required=True)
@@ -65,6 +66,16 @@ def main():
         ("kube_pod_container_resource_requests", {**pod, "resource": "memory", "unit": "byte"}, inputs["container_memory_request_bytes"], "gauge"),
         ("pod_info", {"cluster_id": "pilot", "uid": args.pod_uid, "pod": "pod-000000", "node_uid": args.node_uid, "namespace_uid": args.namespace_uid}, 1, "gauge"),
     ]
+    if args.cluster_uid:
+        series.extend([
+            ("cluster_info", {"cluster_id": "pilot", "uid": args.cluster_uid, "provider": "custom", "region": "test-region", "kubemodel_version": "3"}, 1, "gauge"),
+            ("namespace_info", {"cluster_id": "pilot", "namespace": "default", "uid": args.namespace_uid}, 1, "gauge"),
+            ("node_info", node, 1, "gauge"),
+            ("kube_node_status_capacity", {**node, "resource": "cpu", "unit": "core"}, inputs["node_cpu_cores"], "gauge"),
+            ("kube_node_status_capacity", {**node, "resource": "memory", "unit": "byte"}, inputs["node_memory_bytes"], "gauge"),
+            ("kube_node_status_allocatable", {**node, "resource": "cpu", "unit": "core"}, inputs["node_cpu_cores"], "gauge"),
+            ("kube_node_status_allocatable", {**node, "resource": "memory", "unit": "byte"}, inputs["node_memory_bytes"], "gauge"),
+        ])
     gpu = inputs.get("gpu")
     if gpu:
         request_index = next(i for i, entry in enumerate(series) if entry[0] == "pod_info")
@@ -87,7 +98,11 @@ def main():
         rate = inputs["network_egress_bytes_per_second"]
         for destination, internet, same_region in (("zone", "false", "true"), ("region", "false", "false"), ("internet", "true", "false")):
             labels = {**pod, "pod_name": "pod-000000", "internet": internet, "same_zone": "false", "same_region": same_region}
+            if inputs.get("network_internet_service"):
+                labels["service"] = inputs["network_internet_service"]
             series.append(("kubecost_pod_network_egress_bytes_total", labels, ("rate", rate), "counter"))
+            if "network_ingress_bytes_per_second" in inputs:
+                series.append(("kubecost_pod_network_ingress_bytes_total", labels, ("rate", inputs["network_ingress_bytes_per_second"]), "counter"))
         for destination, price in inputs["network_egress_prices"].items():
             series.append((f"kubecost_network_{destination}_egress_cost", {"cluster_id": "pilot"}, price, "gauge"))
     volume = inputs.get("volume")
@@ -118,7 +133,7 @@ def main():
                 declared.add(base)
             label_text = ",".join(f"{key}={json.dumps(val)}" for key, val in sorted(labels.items()))
             first = start - (3600 if name == "node_cpu_hourly_cost" else 600)
-            stop = end + (3601 if name == "node_cpu_hourly_cost" else 1)
+            stop = end + (86401 if name == "up" else 3601 if name == "node_cpu_hourly_cost" else 1)
             counter_start = start - 600
             if active and (name.startswith(("container_", "kube_pod_")) or name == "pod_info"):
                 first, stop, counter_start = active_start, active_end + 1, active_start

@@ -8,7 +8,7 @@ import (
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
 )
 
-func TestApprovedRegressionCollectorMissingStoreDoesNotInventUsage(t *testing.T) {
+func TestRegressionCollectorMissingStoreDoesNotInventUsage(t *testing.T) {
 	repo := metric.NewMetricRepository(nil, NewOpenCostMetricStore)
 	querier := &collectorMetricsQuerier{collectorProvider: newRepoStoreProvider(repo, nil)}
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -23,7 +23,7 @@ func TestApprovedRegressionCollectorMissingStoreDoesNotInventUsage(t *testing.T)
 	}
 }
 
-func TestApprovedRegressionCollectorPropagatesStoreQueryErrors(t *testing.T) {
+func TestRegressionCollectorPropagatesStoreQueryErrors(t *testing.T) {
 	store := metric.NewInMemoryMetricStore()
 	querier := &collectorMetricsQuerier{collectorProvider: &MockStoreProvider{metricsCollector: store}}
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

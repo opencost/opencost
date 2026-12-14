@@ -741,6 +741,68 @@
         "collector"
       ],
       "status": "unimplemented"
+    },
+    {
+      "id": "bingen-allocations",
+      "group": "bingen",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "scenarios": ["baseline"],
+      "bingenOutputs": ["allocation"],
+      "status": "implemented",
+      "mandatory": true
+    },
+    {
+      "id": "bingen-assets",
+      "group": "bingen",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "scenarios": ["baseline"],
+      "bingenOutputs": ["asset"],
+      "status": "implemented",
+      "mandatory": true
+    },
+    {
+      "id": "bingen-kubemodel",
+      "group": "bingen",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "scenarios": ["baseline"],
+      "bingenOutputs": ["kubemodel", "native-kubemodel"],
+      "status": "implemented",
+      "mandatory": true
+    },
+    {
+      "id": "bingen-network-insights",
+      "group": "bingen",
+      "owners": [
+        "prometheus",
+        "collector"
+      ],
+      "scenarios": ["network-cost"],
+      "bingenOutputs": ["network-insight"],
+      "status": "implemented",
+      "mandatory": true
+    },
+    {
+      "id": "bingen-collector-wal",
+      "group": "bingen",
+      "owners": [
+        "collector"
+      ],
+      "scenarios": ["collector-acquisition"],
+      "bingenOutputs": ["collector-wal"],
+      "status": "implemented",
+      "mandatory": true,
+      "unsupported": [
+        "prometheus"
+      ]
     }
   ]
 }

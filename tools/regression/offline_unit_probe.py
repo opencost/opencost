@@ -56,10 +56,25 @@ if go build -p 1 -o /results/opencost ./cmd/costmodel > /results/build-agent.log
 else
   printf 'build-agent\t1\n' >> /results/status.tsv
 fi
+if go build -p 1 -ldflags='-X github.com/opencost/opencost/modules/collector-source/pkg/collector.regressionReplayOnly=true' -o /results/opencost-native-replay ./cmd/costmodel > /results/build-native-replay-agent.log 2>&1; then
+  printf 'build-native-replay-agent\t0\n' >> /results/status.tsv
+else
+  printf 'build-native-replay-agent\t1\n' >> /results/status.tsv
+fi
 if go build -p 1 -o /results/collector-fixture ./tools/regression/cmd/collector-fixture > /results/build-collector-fixture.log 2>&1; then
   printf 'build-collector-fixture\t0\n' >> /results/status.tsv
 else
   printf 'build-collector-fixture\t1\n' >> /results/status.tsv
+fi
+if go build -p 1 -o /results/bingen-export ./tools/regression/cmd/bingen-export > /results/build-bingen-export.log 2>&1; then
+  printf 'build-bingen-export\t0\n' >> /results/status.tsv
+else
+  printf 'build-bingen-export\t1\n' >> /results/status.tsv
+fi
+if go build -p 1 -o /results/bingen-inspect ./tools/regression/cmd/bingen-inspect > /results/build-bingen-inspect.log 2>&1; then
+  printf 'build-bingen-inspect\t0\n' >> /results/status.tsv
+else
+  printf 'build-bingen-inspect\t1\n' >> /results/status.tsv
 fi
 printf '%s\n' "$SECONDS" > /results/elapsed-seconds
 if [ -r /sys/fs/cgroup/memory.peak ]; then cat /sys/fs/cgroup/memory.peak > /results/memory-peak-bytes; fi
@@ -69,7 +84,7 @@ if grep -q "$(printf '\t1')$" /results/status.tsv; then exit 1; fi
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--docker-host", required=True, help="task-owned Docker daemon Unix socket")
+    parser.add_argument("--docker-host", required=True, help="dedicated Docker daemon Unix socket")
     parser.add_argument("--source-archive", type=Path, required=True, help="tar archive of the intended source tree")
     parser.add_argument("--module-cache", type=Path, required=True, help="staged Go module cache")
     parser.add_argument("--output", type=Path, required=True, help="new artifact directory")
@@ -117,7 +132,7 @@ def main():
         for line in (output / "status.tsv").read_text(encoding="utf-8").splitlines():
             name, status = line.split("\t")
             statuses.append((name, int(status)))
-        expected = {"network", "format", "build-agent", "build-collector-fixture"} | {f"{kind}-{module}" for module in ("root", "core", "prometheus", "collector", "pricing-basic", "pricing-public") for kind in ("test", "vet")}
+        expected = {"network", "format", "build-agent", "build-native-replay-agent", "build-collector-fixture", "build-bingen-export", "build-bingen-inspect"} | {f"{kind}-{module}" for module in ("root", "core", "prometheus", "collector", "pricing-basic", "pricing-public") for kind in ("test", "vet")}
         if {name for name, _ in statuses} != expected or len(statuses) != len(expected):
             raise RuntimeError("unit container did not report every required check exactly once")
         suite = ET.Element("testsuite", name="offline-unit-probe", tests=str(len(statuses)), failures=str(sum(status != 0 for _, status in statuses)))

@@ -24,7 +24,7 @@ def download_verified(url, destination, checksum):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--docker-host", required=True, help="task-owned Docker daemon socket URI")
+    parser.add_argument("--docker-host", required=True, help="dedicated Docker daemon socket URI")
     parser.add_argument("--output", type=Path, required=True, help="directory for the verified client binaries")
     parser.add_argument("--linux-arch", choices=("amd64", "arm64"), help="architecture of containers (defaults to host architecture)")
     args = parser.parse_args()
@@ -74,7 +74,7 @@ def main():
             for destination in created:
                 destination.unlink(missing_ok=True)
             raise
-    print("Pinned images and host/Linux kwokctl and kubectl binaries staged; Go dependency staging remains separate")
+    print("Pinned images and host/Linux kwokctl and kubectl binaries staged")
 
 
 if __name__ == "__main__":

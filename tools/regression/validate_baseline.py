@@ -213,10 +213,22 @@ def main():
                 accumulated = [part["allocations"] for part in accumulated_response["data"]["sets"]]
             if len(partitions) != 2 or len(accumulated) != 1:
                 raise ValueError(f"{kind} partition count mismatch")
+            partial_store_signature = (
+                args.source == "collector" and active == {"start_hours_before_T": 18, "end_hours_before_T": 6}
+                and partitions[0] == {} and set(partitions[1]) == {"default"} and set(accumulated[0]) == {"default"}
+                and all(item["default"].get("start") == midpoint and item["default"].get("end") == (anchor - datetime.timedelta(hours=11)).strftime("%Y-%m-%dT%H:%M:%SZ") for item in (partitions[1], accumulated[0]))
+            )
+            if partial_store_signature:
+                for part in (partitions[1], accumulated[0]):
+                    for key, value in (("cpuCost", expected["cpu_cost"]), ("ramCost", expected["memory_cost"]), ("networkCost", expected.get("network_cost", 0)), ("pvCost", expected.get("pv_cost", 0)), ("gpuCost", expected.get("gpu_cost", 0))):
+                        one_hour = Decimal(str(value)) / 12
+                        close(part["default"][key], rounded(one_hour) if kind == "allocation" else one_hour)
+                known_defect("issue #3630", f"{kind} partial-lifetime partitions select only the first hour of each window")
+                continue
             for part, (part_start, part_end) in zip(partitions, intervals):
                 if set(part) != {"default"} or part["default"]["start"] != part_start or part["default"]["end"] != part_end:
                     if args.source == "collector" and set(part) == {"default"} and part["default"]["start"] == part_start and part_start < part["default"]["end"] < part_end:
-                        known_defect("PR #4368", f"{kind} partition truncated before its requested end")
+                        known_defect("issue #3630", f"{kind} partition truncated before its requested end")
                         continue
                     raise ValueError(f"{kind} partition identity or interval mismatch")
                 for key, value in (("cpuCost", expected["cpu_cost"]), ("ramCost", expected["memory_cost"]), ("networkCost", expected.get("network_cost", 0)), ("pvCost", expected.get("pv_cost", 0)), ("gpuCost", expected.get("gpu_cost", 0))):
@@ -224,7 +236,7 @@ def main():
                     close(part["default"][key], rounded(half) if kind == "allocation" else half)
             if set(accumulated[0]) != {"default"} or accumulated[0]["default"]["start"] != active_start or accumulated[0]["default"]["end"] != active_end:
                 if args.source == "collector" and set(accumulated[0]) == {"default"} and accumulated[0]["default"]["start"] == active_start and active_start < accumulated[0]["default"]["end"] < active_end:
-                    known_defect("PR #4368", f"{kind} accumulation truncated before its requested end")
+                    known_defect("issue #3630", f"{kind} accumulation truncated before its requested end")
                     continue
                 raise ValueError(f"{kind} accumulated identity or interval mismatch")
             for key, value in (("cpuCost", expected["cpu_cost"]), ("ramCost", expected["memory_cost"]), ("networkCost", expected.get("network_cost", 0)), ("pvCost", expected.get("pv_cost", 0)), ("gpuCost", expected.get("gpu_cost", 0))):
@@ -254,7 +266,7 @@ def main():
                     idle_properties = allocations["__idle__"]["properties"]
                     if idle_properties.get("providerID") != "pilot-provider" or idle_properties.get("node") != "node-000000":
                         if "volume" in inputs and idle_properties == {"cluster": "pilot"}:
-                            known_defect("PR #4370", "node idle identity is missing when a volume asset is present")
+                            known_defect("issue #3211", "node idle identity is missing when a volume asset is present")
                         else:
                             raise ValueError("node idle provider identity mismatch")
     lines = args.metrics.read_text(encoding="utf-8").splitlines()
@@ -284,7 +296,7 @@ def main():
             complete = [row for row in rows if row["Date"] == day]
             current = [row for row in rows if row["Date"] == anchor.date().isoformat()]
             if args.source == "collector" and len(rows) == 2 and len(complete) == 1 and len(current) == 1 and all(current[0][key] == complete[0][key] for key in ("Namespace", "Cluster", "Pod", "Container")):
-                known_defect("PR #4342", "native CSV includes the incomplete current UTC day")
+                known_defect("issue #4374", "native CSV includes the incomplete current UTC day")
                 rows = complete
             else:
                 raise ValueError(f"expected one completed-day CSV row, got {len(rows)}")

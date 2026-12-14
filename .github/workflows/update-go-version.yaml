@@ -132,6 +132,19 @@ jobs:
         done < <(find . -name go.mod -type f -not -path "*/vendor/*")
         
 
+    - name: Update pinned regression Go image
+      if: steps.check-existing-prs.outputs.skip_update == 'false' && steps.version-check.outputs.update_needed == 'true'
+      working-directory: ./opencost
+      run: |
+        NEW_VERSION="$(echo '${{ steps.version-check.outputs.new_version }}' | tr -d 'go')"
+        DIGEST=$(docker buildx imagetools inspect "golang:$NEW_VERSION" | awk '$1 == "Digest:" && !found {print $2; found=1}')
+        if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "Could not resolve a Go image manifest digest" >&2
+          exit 1
+        fi
+        jq --arg image "golang:${NEW_VERSION}@${DIGEST}" '.images.go = $image' tools/regression/versions.json > versions.tmp
+        mv versions.tmp tools/regression/versions.json
+
     - name: Run go mod tidy
       if: steps.check-existing-prs.outputs.skip_update == 'false' && steps.version-check.outputs.update_needed == 'true'
       working-directory: ./opencost
@@ -178,6 +191,7 @@ jobs:
           go.sum
           **/go.mod
           **/go.sum
+          tools/regression/versions.json
         body: |
           Automated PR to update Go version from ${{ steps.current-version.outputs.current_version }} to ${{ steps.version-check.outputs.new_version }}.
           

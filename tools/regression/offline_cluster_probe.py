@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a diagnostic cluster probe from a network-disabled controller container."""
+"""Run a cluster scenario from a network-disabled controller container."""
 
 import argparse
 import json
@@ -23,6 +23,9 @@ cp /input/stage/kubectl-linux /tmp/stage/kubectl-linux
 set --
 if [ "$OMIT_CPU_USAGE" = 1 ]; then set -- "$@" --omit-cpu-usage; fi
 if [ "$ZERO_COLLECTOR_CPU" = 1 ]; then set -- "$@" --zero-collector-cpu; fi
+if [ "$BINGEN_EXPORT" = 1 ]; then set -- "$@" --bingen-export "$WORKSPACE/bingen-export"; fi
+if [ "$BINGEN_INSPECT" = 1 ]; then set -- "$@" --bingen-inspect "$WORKSPACE/bingen-inspect"; fi
+if [ "$NATIVE_REPLAY_AGENT" = 1 ]; then set -- "$@" --native-replay-agent "$WORKSPACE/native-replay-agent"; fi
 exec python3 /repo/tools/regression/probe_cluster.py --docker-host unix:///var/run/docker.sock --stage-dir /tmp/stage --linux-arch "$ARCH" --workspace "$WORKSPACE" --output "$WORKSPACE/result" --agent-binary "$WORKSPACE/agent" --anchor "$ANCHOR" --source "$SOURCE" --scenario "$SCENARIO" --collector-fixture "$WORKSPACE/collector-fixture" --run-id "$RUN_ID" --csv-labels --restart-check "$@"
 '''
 
@@ -34,6 +37,9 @@ def main():
     parser.add_argument("--source-archive", type=Path, required=True)
     parser.add_argument("--agent-binary", type=Path, required=True)
     parser.add_argument("--collector-fixture", type=Path, required=True)
+    parser.add_argument("--bingen-export", type=Path, help="Linux binary for completed-window production exports")
+    parser.add_argument("--bingen-inspect", type=Path, help="Linux typed Bingen decoder")
+    parser.add_argument("--native-replay-agent", type=Path, help="Linux agent with live Collector scraping disabled for native replay")
     parser.add_argument("--stage-dir", type=Path, required=True)
     parser.add_argument("--workspace", type=Path, required=True, help="new, Docker-visible directory")
     parser.add_argument("--linux-arch", choices=("amd64", "arm64"), required=True)
@@ -50,13 +56,20 @@ def main():
     source = args.source_archive.resolve(strict=True)
     agent = args.agent_binary.resolve(strict=True)
     fixture = args.collector_fixture.resolve(strict=True)
+    if args.bingen_export and not args.bingen_inspect:
+        parser.error("--bingen-export requires --bingen-inspect")
+    if args.scenario == "collector-acquisition" and not args.bingen_inspect:
+        parser.error("collector acquisition requires --bingen-inspect")
+    bingen = args.bingen_export.resolve(strict=True) if args.bingen_export else None
+    inspector = args.bingen_inspect.resolve(strict=True) if args.bingen_inspect else None
+    native_replay_agent = args.native_replay_agent.resolve(strict=True) if args.native_replay_agent else None
+    if args.bingen_export and args.scenario == "baseline" and not native_replay_agent:
+        parser.error("Bingen baseline requires the native replay agent")
     stage = args.stage_dir.absolute()
     if not stage.is_dir():
         parser.error("stage-dir must exist")
     workspace = args.workspace.absolute()
     workspace.mkdir(parents=True, exist_ok=False)
-    shutil.copyfile(agent, workspace / "agent")
-    shutil.copyfile(fixture, workspace / "collector-fixture")
     versions = json.loads((HERE / "versions.json").read_text(encoding="utf-8"))["images"]
     token = uuid.uuid4().hex[:12]
     container, image = "opencost-controller-" + token, "opencost-controller-" + token + ":local"
@@ -73,6 +86,15 @@ def main():
             raise InterruptedError(f"received signal {signum}")
         previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGINT)}
         try:
+            shutil.copyfile(agent, workspace / "agent")
+            shutil.copyfile(fixture, workspace / "collector-fixture")
+            if bingen:
+                shutil.copyfile(bingen, workspace / "bingen-export")
+            if native_replay_agent:
+                shutil.copyfile(native_replay_agent, workspace / "native-replay-agent")
+            if inspector:
+                shutil.copyfile(inspector, workspace / "bingen-inspect")
+                (workspace / "bingen-inspect").chmod(0o755)
             image_attempted = True
             run("docker", "build", "--network", "none", "--tag", image, str(context))
             creation_attempted = True
@@ -80,7 +102,7 @@ def main():
                 "-v", f"{args.daemon_socket}:/var/run/docker.sock", "-v", f"{stage}:/input/stage:ro",
                 "-v", f"{workspace}:{workspace}", "-e", f"WORKSPACE={workspace}", "-e", f"ARCH={args.linux_arch}",
                 "-e", f"ANCHOR={args.anchor}", "-e", f"SOURCE={args.source}", "-e", f"SCENARIO={args.scenario}", "-e", f"RUN_ID={token[:8]}",
-                "-e", f"OMIT_CPU_USAGE={int(args.omit_cpu_usage)}", "-e", f"ZERO_COLLECTOR_CPU={int(args.zero_collector_cpu)}", image, "/bin/sh", "-c", CONTROLLER,
+                "-e", f"OMIT_CPU_USAGE={int(args.omit_cpu_usage)}", "-e", f"ZERO_COLLECTOR_CPU={int(args.zero_collector_cpu)}", "-e", f"BINGEN_EXPORT={int(bool(bingen))}", "-e", f"BINGEN_INSPECT={int(bool(inspector))}", "-e", f"NATIVE_REPLAY_AGENT={int(bool(native_replay_agent))}", image, "/bin/sh", "-c", CONTROLLER,
                 stdout=subprocess.DEVNULL)
             inspection = json.loads(run("docker", "inspect", container, capture_output=True, text=True).stdout)
             if set(inspection[0]["NetworkSettings"]["Networks"]) != {"none"}:
@@ -132,6 +154,11 @@ def main():
                     errors.append("inspecting controller image: " + inspection.stderr.strip())
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
+            for binary in (workspace / "agent", workspace / "collector-fixture", workspace / "bingen-export", workspace / "bingen-inspect", workspace / "native-replay-agent"):
+                try:
+                    binary.unlink(missing_ok=True)
+                except OSError as error:
+                    errors.append(f"removing temporary binary: {error}")
             if errors:
                 raise RuntimeError("cleanup failed: " + "; ".join(errors))
 

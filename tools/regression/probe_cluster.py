@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Probe a disposable internal-only KWOK cluster; this is not the regression gate."""
+"""Run a scenario on a disposable internal-only KWOK cluster."""
 
 import argparse
 import hashlib
@@ -35,16 +35,19 @@ spec:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--docker-host", required=True, help="task-owned Docker daemon Unix socket URI")
+    parser.add_argument("--docker-host", required=True, help="dedicated Docker daemon Unix socket URI")
     parser.add_argument("--stage-dir", required=True, type=Path)
     parser.add_argument("--linux-arch", choices=("amd64", "arm64"), required=True)
     parser.add_argument("--output", required=True, type=Path, help="new directory for probe results")
-    parser.add_argument("--workspace", required=True, type=Path, help="task-owned directory visible to both the client and Docker daemon")
+    parser.add_argument("--workspace", required=True, type=Path, help="dedicated directory visible to both the client and Docker daemon")
     parser.add_argument("--agent-binary", type=Path, help="checked-out Linux agent binary for the optional Prometheus baseline")
     parser.add_argument("--anchor", help="captured UTC midnight for the optional Prometheus baseline")
     parser.add_argument("--source", choices=("prometheus", "collector"), default="prometheus")
     parser.add_argument("--scenario", choices=("baseline", "usage-equal", "usage-above", "zero-request", "partial-lifetime", "namespace-labels", "node-labels", "missing-labels", "network-traffic", "network-reset", "network-interfaces", "network-cost", "pv-bound", "gpu-dedicated", "gpu-shared", "resolution-1m", "csv-disabled", "csv-none", "csv-all", "csv-list", "csv-label-negative", "price-double", "spot-price", "csv-provider", "csv-gpu", "collector-acquisition", "prometheus-backend-error"), default="baseline")
     parser.add_argument("--collector-fixture", type=Path, help="Linux binary that generates the Collector WAL in an isolated container")
+    parser.add_argument("--bingen-export", type=Path, help="Linux binary for completed-window production exports")
+    parser.add_argument("--bingen-inspect", type=Path, help="Linux typed Bingen decoder")
+    parser.add_argument("--native-replay-agent", type=Path, help="Linux replay-only agent for native KubeModel validation")
     parser.add_argument("--omit-cpu-usage", action="store_true", help="negative control: remove raw CPU usage from replay")
     parser.add_argument("--zero-collector-cpu", action="store_true", help="negative control: change the Collector CPU counter")
     parser.add_argument("--csv-labels", action="store_true", help="check all-label JSON and selected label columns")
@@ -57,6 +60,12 @@ def main():
         parser.error("--omit-cpu-usage requires the Prometheus baseline")
     if args.agent_binary and args.source == "collector" and not args.collector_fixture:
         parser.error("the Collector baseline requires --collector-fixture")
+    if args.bingen_export and not args.bingen_inspect:
+        parser.error("--bingen-export requires --bingen-inspect")
+    if args.scenario == "collector-acquisition" and not args.bingen_inspect:
+        parser.error("collector acquisition requires --bingen-inspect")
+    if args.bingen_export and (not args.agent_binary or args.scenario not in ("baseline", "network-cost")):
+        parser.error("--bingen-export requires a baseline or network-cost scenario")
     if args.zero_collector_cpu and (not args.agent_binary or args.source != "collector"):
         parser.error("--zero-collector-cpu requires the Collector baseline")
     if (args.csv_labels or args.restart_check) and not args.agent_binary:
@@ -160,13 +169,16 @@ def main():
                 data = json.loads(run("docker", "inspect", container, capture_output=True, text=True).stdout)
                 if set(data[0]["NetworkSettings"]["Networks"]) != {network}:
                     raise ValueError(f"{component} has an unexpected network")
-            print("Simulated node reached Ready on the internal network; full regression scenarios have not run")
+            print("Simulated node reached Ready on the internal network")
             if args.agent_binary:
                 from baseline_probe import exercise
                 exercise(run, environment, name, network, client, base, tmp, args.output, images,
                          args.agent_binary.resolve(strict=True), args.anchor, args.source,
                          args.collector_fixture.resolve(strict=True) if args.collector_fixture else None,
-                         args.omit_cpu_usage, args.zero_collector_cpu, args.csv_labels, args.restart_check, containers, image_tags, args.scenario)
+                         args.omit_cpu_usage, args.zero_collector_cpu, args.csv_labels, args.restart_check, containers, image_tags, args.scenario,
+                         args.bingen_export.resolve(strict=True) if args.bingen_export else None,
+             args.bingen_inspect.resolve(strict=True) if args.bingen_inspect else None,
+                         args.native_replay_agent.resolve(strict=True) if args.native_replay_agent else None)
         finally:
             for container in containers:
                 logs = subprocess.run(("docker", "logs", container), env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

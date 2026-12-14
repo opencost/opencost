@@ -31,6 +31,8 @@
     "network_receive_bytes_per_second": 10000,
     "network_transmit_bytes_per_second": 20000,
     "network_egress_bytes_per_second": 1048576,
+    "network_ingress_bytes_per_second": 524288,
+    "network_internet_service": "external-api",
     "network_egress_prices": {
       "zone": 0.01,
       "region": 0.02,

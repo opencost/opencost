@@ -35,6 +35,8 @@ type inputs struct {
 	NetworkSecondTransmit *float64           `json:"network_second_transmit_bytes_per_second"`
 	NetworkReset          *int               `json:"network_reset_hours_before_T"`
 	NetworkEgress         *float64           `json:"network_egress_bytes_per_second"`
+	NetworkIngress        *float64           `json:"network_ingress_bytes_per_second"`
+	NetworkService        string             `json:"network_internet_service"`
 	NetworkPrices         map[string]float64 `json:"network_egress_prices"`
 	GPU                   *struct {
 		Count      float64  `json:"count"`
@@ -67,22 +69,28 @@ func main() {
 	nodeUID := flag.String("node-uid", "", "simulated node UID")
 	podUID := flag.String("pod-uid", "", "simulated pod UID")
 	namespaceUID := flag.String("namespace-uid", "", "simulated namespace UID")
+	clusterUID := flag.String("cluster-uid", "", "simulated cluster UID for full KubeModel replay")
 	pvUID := flag.String("pv-uid", "", "simulated PV UID")
 	pvcUID := flag.String("pvc-uid", "", "simulated PVC UID")
 	container := flag.String("container", "", "simulated container name")
 	observe := flag.String("observe-node-cpu", "", "Collector WAL directory to inspect")
 	observeNetwork := flag.String("observe-pod-network", "", "Collector WAL directory to inspect for pod network counters")
+	restoreLive := flag.String("restore-live-wal", "", "Collector WAL storage root to restore and query")
+	restoreNodeCores := flag.Float64("restore-node-cores", math.NaN(), "expected restored node CPU capacity")
+	restoreCPURequest := flag.Float64("restore-cpu-request", math.NaN(), "expected restored container CPU request")
 	expectedCPU := flag.Float64("expected-node-cpu", math.NaN(), "expected node CPU counter in seconds")
 	expectedReceive := flag.Float64("expected-network-receive", math.NaN(), "expected pod receive byte counter")
 	expectedTransmit := flag.Float64("expected-network-transmit", math.NaN(), "expected pod transmit byte counter")
 	flag.Parse()
 	var err error
-	if *observe != "" {
+	if *restoreLive != "" {
+		err = restoreLiveWAL(*restoreLive, *nodeUID, *podUID, *restoreNodeCores, *restoreCPURequest)
+	} else if *observe != "" {
 		err = observeNodeCPU(*observe, *nodeUID, *expectedCPU)
 	} else if *observeNetwork != "" {
 		err = observePodNetwork(*observeNetwork, *podUID, *expectedReceive, *expectedTransmit)
 	} else {
-		err = runWithVolumeIDs(*anchorArg, *root, *fixture, *nodeUID, *podUID, *namespaceUID, *container, *pvUID, *pvcUID)
+		err = runWithVolumeIDs(*anchorArg, *root, *fixture, *nodeUID, *podUID, *namespaceUID, *container, *pvUID, *pvcUID, *clusterUID)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -90,11 +98,14 @@ func main() {
 	}
 }
 
-func run(anchorArg, root, fixture, nodeUID, podUID, namespaceUID, container string) error {
-	return runWithVolumeIDs(anchorArg, root, fixture, nodeUID, podUID, namespaceUID, container, "", "")
-}
-
-func runWithVolumeIDs(anchorArg, root, fixture, nodeUID, podUID, namespaceUID, container, pvUID, pvcUID string) error {
+func runWithVolumeIDs(anchorArg, root, fixture, nodeUID, podUID, namespaceUID, container, pvUID, pvcUID string, clusterUIDs ...string) error {
+	if len(clusterUIDs) > 1 {
+		return fmt.Errorf("at most one cluster UID is supported")
+	}
+	clusterUID := ""
+	if len(clusterUIDs) == 1 {
+		clusterUID = clusterUIDs[0]
+	}
 	if root == "" || fixture == "" || nodeUID == "" || podUID == "" || namespaceUID == "" || container == "" {
 		return fmt.Errorf("output, fixture and all simulated identities are required")
 	}
@@ -180,6 +191,26 @@ func runWithVolumeIDs(anchorArg, root, fixture, nodeUID, podUID, namespaceUID, c
 			{Name: metric.NodeCPUHourlyCost, Labels: node, Value: values.CPUPrice},
 			{Name: metric.NodeRAMHourlyCost, Labels: node, Value: values.MemoryPrice},
 		}
+		if clusterUID != "" {
+			cluster := map[string]string{source.UIDLabel: clusterUID, "cluster_name": "pilot", "provider": "custom", "region": "test-region", source.KubeModelVersion: "3"}
+			namespace := map[string]string{source.NamespaceLabel: "default", source.UIDLabel: namespaceUID}
+			updates = append(updates,
+				metric.Update{Name: metric.ClusterInfo, Labels: cluster, Value: 1, AdditionalInfo: cluster},
+				metric.Update{Name: metric.NamespaceInfo, Labels: namespace, Value: 1, AdditionalInfo: namespace},
+				metric.Update{Name: metric.NodeInfo, Labels: node, Value: 1, AdditionalInfo: node},
+			)
+			for _, resource := range []struct {
+				name, unit string
+				value      float64
+			}{{"cpu", "core", values.NodeCPU}, {"memory", "byte", values.NodeMemory}} {
+				labels := copyLabels(node)
+				labels[source.ResourceLabel], labels[source.UnitLabel] = resource.name, resource.unit
+				updates = append(updates,
+					metric.Update{Name: metric.NodeResourceCapacities, Labels: labels, Value: resource.value},
+					metric.Update{Name: metric.NodeResourcesAllocatable, Labels: labels, Value: resource.value},
+				)
+			}
+		}
 		if len(namespaceLabels) != 0 {
 			updates = append(updates, metric.Update{Name: metric.KubeNamespaceLabels, Labels: map[string]string{source.NamespaceLabel: "default", source.UIDLabel: namespaceUID}, AdditionalInfo: namespaceLabels})
 		}
@@ -217,7 +248,13 @@ func runWithVolumeIDs(anchorArg, root, fixture, nodeUID, podUID, namespaceUID, c
 			if values.NetworkEgress != nil {
 				for _, destination := range []struct{ internet, sameRegion string }{{"false", "true"}, {"false", "false"}, {"true", "false"}} {
 					labels := map[string]string{"uid": podUID, "pod_name": "pod-000000", "namespace": "default", "internet": destination.internet, "same_zone": "false", "same_region": destination.sameRegion}
+					if values.NetworkService != "" {
+						labels["service"] = values.NetworkService
+					}
 					updates = append(updates, metric.Update{Name: metric.KubecostPodNetworkEgressBytesTotal, Labels: labels, Value: timestamp.Sub(activeStart).Seconds() * *values.NetworkEgress})
+					if values.NetworkIngress != nil {
+						updates = append(updates, metric.Update{Name: metric.KubecostPodNetworkIngressBytesTotal, Labels: labels, Value: timestamp.Sub(activeStart).Seconds() * *values.NetworkIngress})
+					}
 				}
 				for _, price := range []struct{ name, metricName string }{{"zone", metric.KubecostNetworkZoneEgressCost}, {"region", metric.KubecostNetworkRegionEgressCost}, {"internet", metric.KubecostNetworkInternetEgressCost}} {
 					updates = append(updates, metric.Update{Name: price.metricName, Value: values.NetworkPrices[price.name]})
@@ -278,6 +315,50 @@ func runWithVolumeIDs(anchorArg, root, fixture, nodeUID, podUID, namespaceUID, c
 	return nil
 }
 
+func restoreLiveWAL(root, nodeUID, podUID string, expectedCores, expectedRequest float64) error {
+	if nodeUID == "" || podUID == "" || math.IsNaN(expectedCores) || math.IsNaN(expectedRequest) || math.IsInf(expectedCores, 0) || math.IsInf(expectedRequest, 0) {
+		return fmt.Errorf("restore requires node and pod identities and finite expected quantities")
+	}
+	paths, err := filepath.Glob(filepath.Join(root, "Opencost", "pilot", "collector", "*.bingen"))
+	if err != nil || len(paths) == 0 {
+		return fmt.Errorf("restore requires a nonempty Collector WAL: %v", err)
+	}
+	timestamp, err := time.Parse("20060102150405", strings.TrimSuffix(filepath.Base(paths[0]), ".bingen"))
+	if err != nil {
+		return fmt.Errorf("invalid WAL filename: %w", err)
+	}
+	resolution, err := util.NewResolution(util.ResolutionConfiguration{Interval: "1h", Retention: 72})
+	if err != nil {
+		return fmt.Errorf("create restore resolution: %w", err)
+	}
+	resolutions := []*util.Resolution{resolution}
+	repo := metric.NewMetricRepository(resolutions, collector.NewOpenCostMetricStore)
+	wal, err := metric.NewWalinator("pilot", "Opencost", storage.NewFileStorage(root), resolutions, repo, 1)
+	if err != nil {
+		return fmt.Errorf("create restore WAL: %w", err)
+	}
+	wal.Start()
+	store, err := repo.GetCollector("1h", timestamp)
+	if err != nil {
+		return fmt.Errorf("query restored interval: %w", err)
+	}
+	for _, check := range []struct {
+		id       metric.MetricCollectorID
+		uid      string
+		expected float64
+	}{{metric.NodeCPUCoresCapacityID, nodeUID, expectedCores}, {metric.CPURequestsID, podUID, expectedRequest}} {
+		results, err := store.Query(check.id)
+		if err != nil {
+			return fmt.Errorf("query restored %s: %w", check.id, err)
+		}
+		if len(results) != 1 || results[0].MetricLabels[source.UIDLabel] != check.uid || len(results[0].Values) != 1 || math.Abs(results[0].Values[0].Value-check.expected) > 1e-9 {
+			return fmt.Errorf("restored %s: expected UID %s and value %g, got %+v", check.id, check.uid, check.expected, results)
+		}
+		fmt.Printf("Restored %s: UID %s value %g\n", check.id, check.uid, results[0].Values[0].Value)
+	}
+	return nil
+}
+
 func observeNodeCPU(root, nodeUID string, expected float64) error {
 	if nodeUID == "" || math.IsNaN(expected) || math.IsInf(expected, 0) || expected < 0 {
 		return fmt.Errorf("node UID and a finite nonnegative expected counter are required")
@@ -287,8 +368,14 @@ func observeNodeCPU(root, nodeUID string, expected float64) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".bingen") {
+		if entry.IsDir() {
+			if path != root {
+				return fmt.Errorf("unexpected Collector WAL directory %q", path)
+			}
 			return nil
+		}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(path, ".bingen") {
+			return fmt.Errorf("unexpected Collector WAL file %q", path)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -324,8 +411,14 @@ func observePodNetwork(root, podUID string, receive, transmit float64) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".bingen") {
+		if entry.IsDir() {
+			if path != root {
+				return fmt.Errorf("unexpected Collector WAL directory %q", path)
+			}
 			return nil
+		}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(path, ".bingen") {
+			return fmt.Errorf("unexpected Collector WAL file %q", path)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {

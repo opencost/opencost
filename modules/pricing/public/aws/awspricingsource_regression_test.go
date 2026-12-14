@@ -14,7 +14,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/unit"
 )
 
-func TestApprovedRegressionAWSGetPricingRejectsCapacityBlockFirst(t *testing.T) {
+func TestRegressionAWSGetPricingRejectsCapacityBlockFirst(t *testing.T) {
 	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "pkg", "cloud", "aws", "testdata", "pricing-us-east-1.json"))
 	if err != nil {
 		t.Fatal(err)

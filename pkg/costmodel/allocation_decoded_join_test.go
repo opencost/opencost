@@ -9,7 +9,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/util"
 )
 
-func TestApprovedRegressionDecodedPodUIDJoinAndLifetime(t *testing.T) {
+func TestRegressionDecodedPodUIDJoinAndLifetime(t *testing.T) {
 	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := start.Add(time.Hour)
 	window := opencost.NewClosedWindow(start, end)

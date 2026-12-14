@@ -37,5 +37,12 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: local-regression-results
-          path: ${{ runner.temp }}/opencost-regression/results/
+          path: |
+            ${{ runner.temp }}/opencost-regression/results/
+            !${{ runner.temp }}/opencost-regression/results/source.tar
+            !${{ runner.temp }}/opencost-regression/results/unit/opencost
+            !${{ runner.temp }}/opencost-regression/results/unit/opencost-native-replay
+            !${{ runner.temp }}/opencost-regression/results/unit/collector-fixture
+            !${{ runner.temp }}/opencost-regression/results/unit/bingen-export
+            !${{ runner.temp }}/opencost-regression/results/unit/bingen-inspect
           if-no-files-found: warn

@@ -4,6 +4,7 @@ import csv
 import datetime
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -11,8 +12,35 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
+from bingen_controls import check_controls
+from bingen_native import check_native
+from bingen_wal import validate_update_set
+from bingen_wal_store import IncompleteWAL, validate_wal_store
+
 
 ROOT = Path(__file__).resolve().parent
+
+
+def classify_csv_restart(before_path, after_path, source, current_day):
+    def read_csv(path):
+        with path.open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            return reader.fieldnames, sorted(json.dumps(row, sort_keys=True) for row in reader)
+    before_header, before_rows = read_csv(before_path)
+    after_header, after_rows = read_csv(after_path)
+    if (before_header, before_rows) == (after_header, after_rows):
+        return "unchanged"
+    remaining = list(after_rows)
+    for row in before_rows:
+        if row in remaining:
+            remaining.remove(row)
+    if source == "collector" and before_header == after_header and len(before_rows) == 1 and len(after_rows) == 2 and len(remaining) == 1:
+        complete, added = json.loads(before_rows[0]), json.loads(remaining[0])
+        if added["Date"] == current_day and all(added[key] == complete[key] for key in ("Namespace", "Cluster", "Pod", "Container")):
+            return "incomplete-current-day"
+    raise ValueError("native CSV changed after restart without a new completed day")
+
+
 POD = """apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -46,7 +74,7 @@ def check_node_price(metrics, metric_name, node_uid, expected):
         raise ValueError(f"emitted {metric_name} price {observed} differs from {expected}")
 
 
-def exercise(run, env, cluster_name, network, client, kubectl, temporary, output, images, agent_binary, anchor, source, collector_fixture, omit_cpu_usage, zero_collector_cpu, csv_labels, restart_check, containers, image_tags, scenario):
+def exercise(run, env, cluster_name, network, client, kubectl, temporary, output, images, agent_binary, anchor, source, collector_fixture, omit_cpu_usage, zero_collector_cpu, csv_labels, restart_check, containers, image_tags, scenario, bingen_export=None, bingen_inspect=None, native_replay_agent=None):
     anchor_time = datetime.datetime.fromisoformat(anchor.replace("Z", "+00:00"))
     if anchor_time.utcoffset() != datetime.timedelta(0) or anchor_time.time() != datetime.time():
         raise ValueError("anchor must be UTC midnight")
@@ -96,12 +124,40 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
     pod = read_resource("pod", "pod-000000")
     namespace = read_resource("namespace", "default")
     node_uid, pod_uid, namespace_uid = (obj["metadata"]["uid"] for obj in (node, pod, namespace))
+    if scenario == "collector-acquisition":
+        deadline = time.monotonic() + 60
+        while True:
+            services = read_resource("services", "--all-namespaces")
+            if any(item["metadata"].get("namespace") == "default" and item["metadata"]["name"] == "kubernetes" for item in services["items"]):
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("default Kubernetes service did not appear")
+            time.sleep(1)
+        objects = {"node": node, "pod": pod, "namespaces": read_resource("namespaces"), "services": services}
+        (output / "collector-live-objects.json").write_text(json.dumps(objects, indent=2) + "\n", encoding="utf-8")
+    cluster_uid = read_resource("namespace", "kube-system")["metadata"]["uid"] if bingen_export else ""
+    if bingen_export:
+        def labels_of(obj):
+            return {re.sub(r"[^a-zA-Z0-9_]", "_", key): value for key, value in obj["metadata"].get("labels", {}).items()}
+        manifest = json.loads(scenario_fixture.read_text(encoding="utf-8"))
+        for key, obj in (("pod_labels", pod), ("node_labels", node), ("namespace_labels", namespace)):
+            manifest["inputs"][key] = labels_of(obj)
+        manifest["expected"]["allocation_labels"] = {
+            **manifest["inputs"]["namespace_labels"],
+            **manifest["inputs"]["node_labels"],
+            **manifest["inputs"]["pod_labels"],
+        }
+        scenario_inputs = manifest["inputs"]
+        scenario_fixture = temporary / "bingen-fixture.json"
+        scenario_fixture.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (output / "bingen-fixture.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (output / "bingen-kubernetes-objects.json").write_text(json.dumps({"node": node, "pod": pod, "namespace": namespace}, indent=2) + "\n", encoding="utf-8")
     container = pod["spec"]["containers"][0]["name"]
     pv_uid = read_resource("pv", volume["pv_name"])["metadata"]["uid"] if volume else ""
     pvc_uid = read_resource("pvc", volume["pvc_name"])["metadata"]["uid"] if volume else ""
     replay = temporary / "replay.om"
     run(sys.executable, str(ROOT / "generate_prometheus_baseline.py"), "--anchor", anchor,
-        "--node-uid", node_uid, "--pod-uid", pod_uid, "--namespace-uid", namespace_uid,
+        "--node-uid", node_uid, "--pod-uid", pod_uid, "--namespace-uid", namespace_uid, "--cluster-uid", cluster_uid,
         "--pv-uid", pv_uid, "--pvc-uid", pvc_uid,
         "--container", container, "--fixture", str(scenario_fixture), "--output", str(replay))
     if omit_cpu_usage:
@@ -113,7 +169,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
     shutil.copyfile(replay, output / "replay.om")
     with agent_binary.open("rb") as binary:
         agent_sha = hashlib.file_digest(binary, "sha256").hexdigest()
-    (output / "scenario.json").write_text(json.dumps({"anchor": anchor, "nodeUid": node_uid, "podUid": pod_uid, "namespaceUid": namespace_uid, "container": container, "agentSha256": agent_sha, "source": source, "scenario": scenario, "fixtureSha256": hashlib.sha256(scenario_fixture.read_bytes()).hexdigest(), "telemetry": "simulated historical raw and derived series", "omitCpuUsage": omit_cpu_usage, "zeroCollectorCpu": zero_collector_cpu, "csvLabels": not csv_disabled and csv_mode != "none", "csvMode": "disabled" if csv_disabled else csv_mode, "restartCheck": restart_check and not csv_disabled}, indent=2) + "\n", encoding="utf-8")
+    (output / "scenario.json").write_text(json.dumps({"anchor": anchor, "clusterUid": cluster_uid, "nodeUid": node_uid, "podUid": pod_uid, "namespaceUid": namespace_uid, "container": container, "agentSha256": agent_sha, "source": source, "scenario": scenario, "fixtureSha256": hashlib.sha256(scenario_fixture.read_bytes()).hexdigest(), "telemetry": "simulated historical raw and derived series", "omitCpuUsage": omit_cpu_usage, "zeroCollectorCpu": zero_collector_cpu, "csvLabels": not csv_disabled and csv_mode != "none", "csvMode": "disabled" if csv_disabled else csv_mode, "restartCheck": restart_check and not csv_disabled}, indent=2) + "\n", encoding="utf-8")
     shutil.copyfile(ROOT / "versions.json", output / "versions.json")
 
     def create(name, *args):
@@ -131,18 +187,24 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
            "--storage.tsdb.path=/prometheus/tsdb", "--storage.tsdb.retention.time=72h")
     run("docker", "cp", str(temporary / "tsdb"), f"{prometheus}:/prometheus/tsdb")
     config = temporary / "prometheus.yml"
-    config.write_text("global:\n  scrape_interval: 5s\n  query_log_file: /tmp/prometheus-query.log\nscrape_configs:\n  - job_name: prometheus\n    static_configs:\n      - targets: [localhost:9090]\n", encoding="utf-8")
+    config.write_text("global:\n  scrape_interval: 5s\n  query_log_file: /tmp/prometheus-query.log\nscrape_configs: []\n", encoding="utf-8")
     run("docker", "cp", str(config), f"{prometheus}:/etc/prometheus/prometheus.yml")
     run("docker", "start", prometheus, stdout=subprocess.DEVNULL)
     deadline = time.monotonic() + 60
+    readiness_time = (anchor_time - datetime.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     while True:
-        result = subprocess.run(("docker", "exec", client, "wget", "-q", "-O", "-", f"http://{prometheus}:9090/api/v1/query?query=up"), env=env, capture_output=True, text=True)
+        result = subprocess.run(("docker", "exec", client, "wget", "-q", "-O", "-", f"http://{prometheus}:9090/api/v1/query?query=kube_node_status_capacity_cpu_cores&time={readiness_time}"), env=env, capture_output=True, text=True)
         if result.returncode == 0:
             response = json.loads(result.stdout)
-            if response.get("status") == "success" and any(sample["value"][1] == "1" for sample in response["data"]["result"]):
+            samples = response.get("data", {}).get("result", [])
+            if response.get("status") == "success" and len(samples) == 1 and samples[0]["metric"].get("uid") == node_uid and float(samples[0]["value"][1]) == scenario_inputs["node_cpu_cores"]:
                 break
-        if time.monotonic() >= deadline:
-            raise RuntimeError("Prometheus did not report a running scrape target")
+        running = run("docker", "inspect", "--format", "{{.State.Running}}", prometheus, capture_output=True, text=True).stdout.strip()
+        if running != "true" or time.monotonic() >= deadline:
+            logs = subprocess.run(("docker", "logs", prometheus), env=env, capture_output=True, text=True)
+            (output / "prometheus-startup.log").write_text(logs.stdout + logs.stderr, encoding="utf-8")
+            (output / "prometheus-readiness.log").write_text(result.stdout + result.stderr, encoding="utf-8")
+            raise RuntimeError("Prometheus did not report a running scrape target; see startup and readiness logs")
         time.sleep(1)
     image_tag = cluster_name + "-agent:local"
     context = temporary / "agent-context"
@@ -153,8 +215,34 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
     (context / "Dockerfile").write_text("FROM scratch\nCOPY opencost /opencost\nCOPY default.json /models/default.json\nENTRYPOINT [\"/opencost\"]\n", encoding="utf-8")
     run("docker", "build", "--network", "none", "--tag", image_tag, str(context))
     image_tags.append(image_tag)
+
+    def start_pricing_agent(name, extra_env, files):
+        collector_env = []
+        if source == "collector":
+            collector_env = ["-e", "NODESTATS_INSECURE=true", "-e", "NODESTATS_FORCE_KUBE_PROXY=true", "-e", f"NODESTATS_LOCAL_PROXY=http://{stats}:19080"]
+        create(name, "--tmpfs", "/tmp", "-e", "KUBECONFIG=/kubeconfig", "-e", "KUBERNETES_PORT=1",
+               "-e", "CLUSTER_ID=pilot", "-e", "USE_CUSTOM_PROVIDER=true", "-e", "CONFIG_PATH=/models",
+               "-e", f"COLLECTOR_DATA_SOURCE_ENABLED={'true' if source == 'collector' else 'false'}",
+               "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", *collector_env, *extra_env, image_tag)
+        run("docker", "cp", str(temporary / "helper-config"), f"{name}:/kubeconfig")
+        for src, dest in files:
+            run("docker", "cp", str(src), f"{name}:{dest}")
+        run("docker", "start", name, stdout=subprocess.DEVNULL)
+
+    def pricing_metrics(name, required, description):
+        deadline = time.monotonic() + 120
+        while True:
+            result = subprocess.run(("docker", "exec", client, "wget", "-q", "-O", "-", f"http://{name}:9003/metrics"), env=env, capture_output=True, text=True)
+            if result.returncode == 0 and all(metric + "{" in result.stdout for metric in required):
+                return result.stdout
+            running = run("docker", "inspect", "--format", "{{.State.Running}}", name, capture_output=True, text=True).stdout.strip()
+            if running != "true" or time.monotonic() >= deadline:
+                raise RuntimeError(f"{description} agent did not emit required pricing")
+            time.sleep(1)
     agent = cluster_name + "-agent"
     extra_env = []
+    if bingen_export:
+        extra_env += ["-e", "EXPORT_KUBEMODEL=true"]
     if source == "collector":
         wal = temporary / "wal"
         wal.mkdir()
@@ -174,7 +262,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         run("docker", "create", "--name", fixture_container, "--network", "none",
             "-v", f"{temporary}:/fixture", "--entrypoint", "/fixture/collector-fixture", images["busybox"],
             "--anchor", anchor, "--output", "/fixture/wal", "--fixture", "/fixture/collector-input.json",
-            "--node-uid", node_uid, "--pod-uid", pod_uid, "--namespace-uid", namespace_uid, "--pv-uid", pv_uid, "--pvc-uid", pvc_uid, "--container", container,
+            "--node-uid", node_uid, "--pod-uid", pod_uid, "--namespace-uid", namespace_uid, "--cluster-uid", cluster_uid, "--pv-uid", pv_uid, "--pvc-uid", pvc_uid, "--container", container,
             stdout=subprocess.DEVNULL)
         fixture_inspect = json.loads(run("docker", "inspect", fixture_container, capture_output=True, text=True).stdout)
         if set(fixture_inspect[0]["NetworkSettings"]["Networks"]) != {"none"}:
@@ -188,7 +276,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         create(stats, images["busybox"], "httpd", "-f", "-vv", "-p", "19080", "-h", "/www")
         run("docker", "cp", str(stats_root), f"{stats}:/www")
         run("docker", "start", stats, stdout=subprocess.DEVNULL)
-        extra_env = ["-e", "NODESTATS_INSECURE=true", "-e", "NODESTATS_FORCE_KUBE_PROXY=true", "-e", f"NODESTATS_LOCAL_PROXY=http://{stats}:19080"]
+        extra_env += ["-e", "NODESTATS_INSECURE=true", "-e", "NODESTATS_FORCE_KUBE_PROXY=true", "-e", f"NODESTATS_LOCAL_PROXY=http://{stats}:19080"]
     if csv_mode in ("all", "both"):
         extra_env += ["-e", "EXPORT_CSV_LABELS_ALL=true"]
     if csv_mode in ("list", "both"):
@@ -278,11 +366,12 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
                    "-e", "NODESTATS_INSECURE=true", "-e", "NODESTATS_FORCE_KUBE_PROXY=true",
                    "-e", f"NODESTATS_LOCAL_PROXY=http://{stats}:19080", "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", image_tag)
             run("docker", "cp", str(temporary / "helper-config"), f"{live}:/kubeconfig")
+            live_started = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
             run("docker", "start", live, stdout=subprocess.DEVNULL)
             observer = cluster_name + "-observer-" + mode
             containers.append(observer)
             run("docker", "create", "--name", observer, "--network", "none", "-v", f"{temporary}:/fixture",
-                "--entrypoint", "/fixture/collector-fixture", images["busybox"], "--observe-node-cpu", f"/fixture/live-{mode}/Opencost",
+                "--entrypoint", "/fixture/collector-fixture", images["busybox"], "--observe-node-cpu", f"/fixture/live-{mode}/Opencost/pilot/collector",
                 "--node-uid", node_uid, "--expected-node-cpu", str(seconds), stdout=subprocess.DEVNULL)
             deadline = time.monotonic() + 90
             while True:
@@ -294,13 +383,35 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
                 observed = subprocess.run(("docker", "start", "-a", observer), env=env, capture_output=True, text=True) if copied.returncode == 0 else None
                 if observed is not None and observed.returncode == 0:
                     (output / f"collector-live-{mode}.txt").write_text(observed.stdout + observed.stderr, encoding="utf-8")
-                    network_observation = subprocess.run(("docker", "run", "--rm", "--network", "none", "-v", f"{temporary}:/fixture", "--entrypoint", "/fixture/collector-fixture", images["busybox"], "--observe-pod-network", f"/fixture/live-{mode}/Opencost", "--pod-uid", pod_uid, "--expected-network-receive", str(seconds * 500), "--expected-network-transmit", str(seconds * 1000)), env=env, capture_output=True, text=True)
+                    network_observation = subprocess.run(("docker", "run", "--rm", "--network", "none", "-v", f"{temporary}:/fixture", "--entrypoint", "/fixture/collector-fixture", images["busybox"], "--observe-pod-network", f"/fixture/live-{mode}/Opencost/pilot/collector", "--pod-uid", pod_uid, "--expected-network-receive", str(seconds * 500), "--expected-network-transmit", str(seconds * 1000)), env=env, capture_output=True, text=True)
                     if mode == "extra-interface":
                         if network_observation.returncode == 0 or "counter 99999" not in network_observation.stderr:
                             raise ValueError("additional network interface was not detected by the Collector WAL observer")
                     elif network_observation.returncode != 0:
                         raise ValueError(f"Collector {mode} pod network observation failed: {network_observation.stderr}")
                     (output / f"collector-live-{mode}-network.txt").write_text(network_observation.stdout + network_observation.stderr, encoding="utf-8")
+                    if mode != "extra-interface":
+                        now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+                        try:
+                            records = validate_wal_store(capture / "Opencost/pilot/collector", bingen_inspect, objects, summary,
+                                                         json.loads(scenario_fixture.read_text(encoding="utf-8")),
+                                                         json.loads((context / "default.json").read_text(encoding="utf-8")), live_started, now)
+                        except IncompleteWAL:
+                            records = None
+                        if records is None:
+                            if time.monotonic() >= deadline:
+                                raise RuntimeError(f"Collector {mode} did not persist every required live update")
+                            time.sleep(1)
+                            continue
+                        decoded_dir = output / f"collector-live-{mode}-decoded"
+                        decoded_dir.mkdir()
+                        for path, record, _ in records:
+                            (decoded_dir / f"{path.stem}.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+                        if mode == "original":
+                            path, record, expected = records[0]
+                            check_controls(bingen_inspect, "collector-wal", path, {"collector-wal": record},
+                                           lambda values: validate_update_set(values["collector-wal"], expected, live_started, now, allow_partial=True),
+                                           " value:", output / "bingen-controls" / "collector-wal")
                     shutil.copytree(capture / "Opencost", output / f"collector-live-{mode}-wal")
                     break
                 running = run("docker", "inspect", "--format", "{{.State.Running}}", live, capture_output=True, text=True).stdout.strip()
@@ -311,7 +422,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
                 rejection = cluster_name + "-observer-rejection"
                 containers.append(rejection)
                 run("docker", "create", "--name", rejection, "--network", "none", "-v", f"{temporary}:/fixture",
-                    "--entrypoint", "/fixture/collector-fixture", images["busybox"], "--observe-node-cpu", "/fixture/live-changed/Opencost",
+                    "--entrypoint", "/fixture/collector-fixture", images["busybox"], "--observe-node-cpu", "/fixture/live-changed/Opencost/pilot/collector",
                     "--node-uid", node_uid, "--expected-node-cpu", "2", stdout=subprocess.DEVNULL)
                 rejected = subprocess.run(("docker", "start", "-a", rejection), env=env, capture_output=True, text=True)
                 if rejected.returncode == 0 or "node CPU counter 2 seconds not found" not in rejected.stderr:
@@ -322,6 +433,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         (output / "collector-live-requests.txt").write_text(logs.stdout + logs.stderr, encoding="utf-8")
         if "url:/api/v1/nodes/node-000000/proxy/stats/summary" not in logs.stdout + logs.stderr:
             raise ValueError("Collector did not request the kubelet summary path")
+        (output / "bingen-results.json").write_text(json.dumps({"results": [{"output": "collector-wal", "source": "collector", "status": "failed", "detail": "live update checks ran; restore and downstream validation are not yet implemented"}]}, indent=2) + "\n", encoding="utf-8")
     if scenario == "spot-price":
         spot_config = json.loads((context / "default.json").read_text(encoding="utf-8"))
         spot_config.update({"spotLabel": "cost.example.com/lifecycle", "spotLabelValue": "spot"})
@@ -331,36 +443,19 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         for mode, lifecycle, cpu_price, ram_price in (("on-demand", "regular", 0.031611, 0.004237), ("spot", "spot", 0.006655, 0.000892), ("restored", "regular", 0.031611, 0.004237)):
             run(*kubectl, "label", "node", "node-000000", f"cost.example.com/lifecycle={lifecycle}", "--overwrite")
             spot_agent = cluster_name + "-spot-" + mode
-            spot_env = []
-            if source == "collector":
-                spot_env = ["-e", "NODESTATS_INSECURE=true", "-e", "NODESTATS_FORCE_KUBE_PROXY=true", "-e", f"NODESTATS_LOCAL_PROXY=http://{stats}:19080"]
-            create(spot_agent, "--tmpfs", "/tmp", "-e", "KUBECONFIG=/kubeconfig", "-e", "KUBERNETES_PORT=1",
-                   "-e", "CLUSTER_ID=pilot", "-e", "USE_CUSTOM_PROVIDER=true", "-e", "CONFIG_PATH=/models",
-                   "-e", f"COLLECTOR_DATA_SOURCE_ENABLED={'true' if source == 'collector' else 'false'}",
-                   "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", *spot_env, image_tag)
-            run("docker", "cp", str(temporary / "helper-config"), f"{spot_agent}:/kubeconfig")
-            run("docker", "cp", str(config_file), f"{spot_agent}:/models/default.json")
-            run("docker", "start", spot_agent, stdout=subprocess.DEVNULL)
-            deadline = time.monotonic() + 120
-            while True:
-                result = subprocess.run(("docker", "exec", client, "wget", "-q", "-O", "-", f"http://{spot_agent}:9003/metrics"), env=env, capture_output=True, text=True)
-                if result.returncode == 0 and "node_cpu_hourly_cost{" in result.stdout and "node_ram_hourly_cost{" in result.stdout:
-                    break
-                running = run("docker", "inspect", "--format", "{{.State.Running}}", spot_agent, capture_output=True, text=True).stdout.strip()
-                if running != "true" or time.monotonic() >= deadline:
-                    raise RuntimeError(f"custom {mode} agent did not emit node prices")
-                time.sleep(1)
-            (output / f"spot-price-{mode}.metrics").write_text(result.stdout, encoding="utf-8")
-            check_node_price(result.stdout, "node_cpu_hourly_cost", node_uid, cpu_price)
-            check_node_price(result.stdout, "node_ram_hourly_cost", node_uid, ram_price)
-            check_node_price(result.stdout, "node_total_hourly_cost", node_uid, 2 * cpu_price + 4 * ram_price)
+            start_pricing_agent(spot_agent, [], [(config_file, "/models/default.json")])
+            metrics = pricing_metrics(spot_agent, ("node_cpu_hourly_cost", "node_ram_hourly_cost"), f"custom {mode}")
+            (output / f"spot-price-{mode}.metrics").write_text(metrics, encoding="utf-8")
+            check_node_price(metrics, "node_cpu_hourly_cost", node_uid, cpu_price)
+            check_node_price(metrics, "node_ram_hourly_cost", node_uid, ram_price)
+            check_node_price(metrics, "node_total_hourly_cost", node_uid, 2 * cpu_price + 4 * ram_price)
             try:
-                check_node_price(result.stdout, "kubecost_node_is_spot", node_uid, 1 if mode == "spot" else 0)
+                check_node_price(metrics, "kubecost_node_is_spot", node_uid, 1 if mode == "spot" else 0)
             except ValueError as error:
                 indicator_errors.append(str(error))
             if mode == "spot":
                 try:
-                    check_node_price(result.stdout, "node_cpu_hourly_cost", node_uid, 0.031611)
+                    check_node_price(metrics, "node_cpu_hourly_cost", node_uid, 0.031611)
                 except ValueError as error:
                     (output / "spot-price-rejection.txt").write_text(str(error) + "\n", encoding="utf-8")
                 else:
@@ -369,7 +464,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         run(*kubectl, "label", "node", "node-000000", "cost.example.com/lifecycle-")
         if indicator_errors:
             if indicator_errors == ["emitted kubecost_node_is_spot price 0.0 differs from 1"]:
-                failure = {"issue": "PR #4230", "assertion": "custom-provider spot node emits indicator 0 instead of 1"}
+                failure = {"issue": "issue #3769", "assertion": "custom-provider spot node emits indicator 0 instead of 1"}
                 with (output / "expected-failures.jsonl").open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(failure) + "\n")
                 print("EXPECTED FAILURE " + failure["issue"] + ": " + failure["assertion"], flush=True)
@@ -392,33 +487,15 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
                 writer.writeheader()
                 writer.writerows(selected_rows)
             gpu_agent = cluster_name + "-gpu-" + mode
-            gpu_env = []
-            if source == "collector":
-                gpu_env = ["-e", "NODESTATS_INSECURE=true", "-e", "NODESTATS_FORCE_KUBE_PROXY=true", "-e", f"NODESTATS_LOCAL_PROXY=http://{stats}:19080"]
-            create(gpu_agent, "--tmpfs", "/tmp", "-e", "KUBECONFIG=/kubeconfig", "-e", "KUBERNETES_PORT=1",
-                   "-e", "CLUSTER_ID=pilot", "-e", "USE_CUSTOM_PROVIDER=true", "-e", "USE_CSV_PROVIDER=true",
-                   "-e", "CSV_PATH=/models/pricing.csv", "-e", "CONFIG_PATH=/models",
-                   "-e", f"COLLECTOR_DATA_SOURCE_ENABLED={'true' if source == 'collector' else 'false'}",
-                   "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", *gpu_env, image_tag)
-            run("docker", "cp", str(temporary / "helper-config"), f"{gpu_agent}:/kubeconfig")
-            run("docker", "cp", str(price_file), f"{gpu_agent}:/models/pricing.csv")
-            run("docker", "start", gpu_agent, stdout=subprocess.DEVNULL)
-            deadline = time.monotonic() + 120
-            while True:
-                result = subprocess.run(("docker", "exec", client, "wget", "-q", "-O", "-", f"http://{gpu_agent}:9003/metrics"), env=env, capture_output=True, text=True)
-                if result.returncode == 0 and "node_gpu_hourly_cost{" in result.stdout and "node_gpu_count{" in result.stdout:
-                    break
-                running = run("docker", "inspect", "--format", "{{.State.Running}}", gpu_agent, capture_output=True, text=True).stdout.strip()
-                if running != "true" or time.monotonic() >= deadline:
-                    raise RuntimeError(f"CSV GPU {mode} agent did not emit GPU prices")
-                time.sleep(1)
-            (output / f"csv-gpu-{mode}.metrics").write_text(result.stdout, encoding="utf-8")
-            check_node_price(result.stdout, "node_gpu_count", node_uid, 1)
-            check_node_price(result.stdout, "node_gpu_hourly_cost", node_uid, gpu_price)
-            check_node_price(result.stdout, "node_total_hourly_cost", node_uid, 0.08017 + gpu_price)
+            start_pricing_agent(gpu_agent, ["-e", "USE_CSV_PROVIDER=true", "-e", "CSV_PATH=/models/pricing.csv"], [(price_file, "/models/pricing.csv")])
+            metrics = pricing_metrics(gpu_agent, ("node_gpu_hourly_cost", "node_gpu_count"), f"CSV GPU {mode}")
+            (output / f"csv-gpu-{mode}.metrics").write_text(metrics, encoding="utf-8")
+            check_node_price(metrics, "node_gpu_count", node_uid, 1)
+            check_node_price(metrics, "node_gpu_hourly_cost", node_uid, gpu_price)
+            check_node_price(metrics, "node_total_hourly_cost", node_uid, 0.08017 + gpu_price)
             if mode == "fallback":
                 try:
-                    check_node_price(result.stdout, "node_gpu_hourly_cost", node_uid, 0.75)
+                    check_node_price(metrics, "node_gpu_hourly_cost", node_uid, 0.75)
                 except ValueError as error:
                     (output / "csv-gpu-rejection.txt").write_text(str(error) + "\n", encoding="utf-8")
                 else:
@@ -440,31 +517,13 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
                 writer.writeheader()
                 writer.writerows(price_rows)
             priced_agent = cluster_name + "-csv-" + mode
-            csv_env = []
-            if source == "collector":
-                csv_env = ["-e", "NODESTATS_INSECURE=true", "-e", "NODESTATS_FORCE_KUBE_PROXY=true", "-e", f"NODESTATS_LOCAL_PROXY=http://{stats}:19080"]
-            create(priced_agent, "--tmpfs", "/tmp", "-e", "KUBECONFIG=/kubeconfig", "-e", "KUBERNETES_PORT=1",
-                   "-e", "CLUSTER_ID=pilot", "-e", "USE_CUSTOM_PROVIDER=true", "-e", "USE_CSV_PROVIDER=true",
-                   "-e", "CSV_PATH=/models/pricing.csv", "-e", "CONFIG_PATH=/models",
-                   "-e", f"COLLECTOR_DATA_SOURCE_ENABLED={'true' if source == 'collector' else 'false'}",
-                   "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", *csv_env, image_tag)
-            run("docker", "cp", str(temporary / "helper-config"), f"{priced_agent}:/kubeconfig")
-            run("docker", "cp", str(price_file), f"{priced_agent}:/models/pricing.csv")
-            run("docker", "start", priced_agent, stdout=subprocess.DEVNULL)
-            deadline = time.monotonic() + 120
-            while True:
-                result = subprocess.run(("docker", "exec", client, "wget", "-q", "-O", "-", f"http://{priced_agent}:9003/metrics"), env=env, capture_output=True, text=True)
-                if result.returncode == 0 and "node_total_hourly_cost{" in result.stdout:
-                    break
-                running = run("docker", "inspect", "--format", "{{.State.Running}}", priced_agent, capture_output=True, text=True).stdout.strip()
-                if running != "true" or time.monotonic() >= deadline:
-                    raise RuntimeError(f"CSV-priced {mode} agent did not emit a node price")
-                time.sleep(1)
-            (output / f"csv-provider-{mode}.metrics").write_text(result.stdout, encoding="utf-8")
-            check_node_price(result.stdout, "node_total_hourly_cost", node_uid, expected)
+            start_pricing_agent(priced_agent, ["-e", "USE_CSV_PROVIDER=true", "-e", "CSV_PATH=/models/pricing.csv"], [(price_file, "/models/pricing.csv")])
+            metrics = pricing_metrics(priced_agent, ("node_total_hourly_cost",), f"CSV-priced {mode}")
+            (output / f"csv-provider-{mode}.metrics").write_text(metrics, encoding="utf-8")
+            check_node_price(metrics, "node_total_hourly_cost", node_uid, expected)
             if mode == "changed":
                 try:
-                    check_node_price(result.stdout, "node_total_hourly_cost", node_uid, 0.08017)
+                    check_node_price(metrics, "node_total_hourly_cost", node_uid, 0.08017)
                 except ValueError as error:
                     (output / "csv-provider-rejection.txt").write_text(str(error) + "\n", encoding="utf-8")
                 else:
@@ -477,29 +536,12 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         doubled_file = temporary / "double-default.json"
         doubled_file.write_text(json.dumps(doubled_config), encoding="utf-8")
         mutant = cluster_name + "-price-control"
-        mutant_env = []
-        if source == "collector":
-            mutant_env = ["-e", "NODESTATS_INSECURE=true", "-e", "NODESTATS_FORCE_KUBE_PROXY=true", "-e", f"NODESTATS_LOCAL_PROXY=http://{stats}:19080"]
-        create(mutant, "--tmpfs", "/tmp", "-e", "KUBECONFIG=/kubeconfig", "-e", "KUBERNETES_PORT=1",
-               "-e", "CLUSTER_ID=pilot", "-e", "USE_CUSTOM_PROVIDER=true", "-e", "CONFIG_PATH=/models",
-               "-e", f"COLLECTOR_DATA_SOURCE_ENABLED={'true' if source == 'collector' else 'false'}",
-               "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", *mutant_env, image_tag)
-        run("docker", "cp", str(temporary / "helper-config"), f"{mutant}:/kubeconfig")
-        run("docker", "cp", str(doubled_file), f"{mutant}:/models/default.json")
-        run("docker", "start", mutant, stdout=subprocess.DEVNULL)
-        deadline = time.monotonic() + 120
-        while True:
-            result = subprocess.run(("docker", "exec", client, "wget", "-q", "-O", "-", f"http://{mutant}:9003/metrics"), env=env, capture_output=True, text=True)
-            if result.returncode == 0 and "node_cpu_hourly_cost{" in result.stdout:
-                break
-            running = run("docker", "inspect", "--format", "{{.State.Running}}", mutant, capture_output=True, text=True).stdout.strip()
-            if running != "true" or time.monotonic() >= deadline:
-                raise RuntimeError("doubled-price agent did not emit node CPU pricing")
-            time.sleep(1)
-        (output / "price-control.metrics").write_text(result.stdout, encoding="utf-8")
-        check_node_price(result.stdout, "node_cpu_hourly_cost", node_uid, 0.063222)
+        start_pricing_agent(mutant, [], [(doubled_file, "/models/default.json")])
+        metrics = pricing_metrics(mutant, ("node_cpu_hourly_cost",), "doubled-price")
+        (output / "price-control.metrics").write_text(metrics, encoding="utf-8")
+        check_node_price(metrics, "node_cpu_hourly_cost", node_uid, 0.063222)
         try:
-            check_node_price(result.stdout, "node_cpu_hourly_cost", node_uid, 0.031611)
+            check_node_price(metrics, "node_cpu_hourly_cost", node_uid, 0.031611)
         except ValueError as error:
             (output / "price-control-rejection.txt").write_text(str(error) + "\n", encoding="utf-8")
         else:
@@ -554,26 +596,72 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         control[control.index("--csv") + 1] = str(output / "export.csv")
         run(*control)
     run(*validator)
+    if bingen_export:
+        exporter = cluster_name + "-bingen-export"
+        create(exporter, "--tmpfs", "/tmp", "-e", "KUBECONFIG=/kubeconfig", "-e", "KUBERNETES_PORT=1",
+               "-e", "INGEST_POD_UID=true", "-e", f'PROMETHEUS_QUERY_RESOLUTION_SECONDS={scenario_inputs.get("resolution_seconds", 300)}',
+               "-e", "CLUSTER_ID=pilot", "-e", "USE_CUSTOM_PROVIDER=true", "-e", "CONFIG_PATH=/models",
+               "-e", f"COLLECTOR_DATA_SOURCE_ENABLED={'true' if source == 'collector' else 'false'}",
+               "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", *extra_env,
+               "--entrypoint", "/bingen-export", image_tag, "--anchor", anchor,
+               "--cluster-name", "pilot", "--output", "/bingen-output")
+        run("docker", "cp", str(temporary / "helper-config"), f"{exporter}:/kubeconfig")
+        export_binary = temporary / "bingen-export"
+        shutil.copyfile(bingen_export, export_binary)
+        export_binary.chmod(0o755)
+        run("docker", "cp", str(export_binary), f"{exporter}:/bingen-export")
+        if source == "collector":
+            run("docker", "cp", str(wal / "Opencost"), f"{exporter}:/models/Opencost")
+        try:
+            run("docker", "start", "-a", exporter)
+        finally:
+            subprocess.run(("docker", "cp", f"{exporter}:/bingen-output", str(output / "bingen-output")), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run(sys.executable, str(ROOT / "verify_bingen.py"), "--output", str(output), "--decoder", str(bingen_inspect))
+        if scenario == "baseline":
+            result_path = output / "bingen-results.json"
+            results = json.loads(result_path.read_text(encoding="utf-8"))
+            try:
+                if not native_replay_agent:
+                    raise ValueError("native KubeModel check requires the dedicated replay agent")
+                native_image = cluster_name + "-native-agent:local"
+                shutil.copyfile(native_replay_agent, context / "opencost")
+                (context / "opencost").chmod(0o755)
+                run("docker", "build", "--network", "none", "--tag", native_image, str(context))
+                image_tags.append(native_image)
+                check_native(run, env, create, containers, cluster_name, network, temporary, output, images,
+                             native_image, source, stats if source == "collector" else None, scenario_fixture, bingen_inspect,
+                             json.loads((output / "scenario.json").read_text(encoding="utf-8")))
+            except Exception as error:
+                results["results"].append({"output": "native-kubemodel", "source": source, "status": "failed", "detail": f"{type(error).__name__}: {error}"})
+                raise
+            else:
+                results["results"].append({"output": "native-kubemodel", "source": source, "status": "passed", "detail": "native agent export passed the independent full-model validator for a completed UTC hour"})
+            finally:
+                result_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     if restart_check and not csv_disabled:
+        before_restart = run("docker", "logs", agent, capture_output=True, text=True)
         run("docker", "restart", agent, stdout=subprocess.DEVNULL)
         deadline = time.monotonic() + 120
         while True:
             logs = subprocess.run(("docker", "logs", agent), env=env, capture_output=True, text=True)
-            if "already contain data for all dates, skipping update" in logs.stdout + logs.stderr:
+            if not logs.stdout.startswith(before_restart.stdout) or not logs.stderr.startswith(before_restart.stderr):
+                raise RuntimeError("agent logs changed unexpectedly across restart")
+            restart_logs = logs.stdout[len(before_restart.stdout):] + logs.stderr[len(before_restart.stderr):]
+            if "already contain data for all dates, skipping update" in restart_logs or "CSV export updated" in restart_logs:
                 break
             running = run("docker", "inspect", "--format", "{{.State.Running}}", agent, capture_output=True, text=True).stdout.strip()
             if running != "true" or time.monotonic() >= deadline:
+                (output / "restart-agent.log").write_text(restart_logs, encoding="utf-8")
                 raise RuntimeError("CSV exporter did not finish its restart check")
             time.sleep(1)
         restarted = output / "export-after-restart.csv"
         run("docker", "cp", f"{agent}:/models/export.csv", str(restarted))
-        def read_csv(path):
-            with path.open(newline="", encoding="utf-8") as stream:
-                reader = csv.DictReader(stream)
-                return reader.fieldnames, sorted(json.dumps(row, sort_keys=True) for row in reader)
-        if read_csv(output / "export.csv") != read_csv(restarted):
-            raise ValueError("native CSV changed after restart without a new completed day")
-        print("Native CSV remained unchanged after restart")
+        if classify_csv_restart(output / "export.csv", restarted, source, anchor_time.date().isoformat()) == "incomplete-current-day":
+            with (output / "expected-failures.jsonl").open("a", encoding="utf-8") as failures:
+                failures.write(json.dumps({"issue": "issue #4374", "assertion": "native CSV restart appended the incomplete current UTC day"}) + "\n")
+            print("EXPECTED FAILURE issue #4374: native CSV restart appended the incomplete current UTC day")
+        else:
+            print("Native CSV remained unchanged after restart")
     if scenario == "prometheus-backend-error":
         run("docker", "stop", "--time", "10", prometheus, stdout=subprocess.DEVNULL)
         error_start = (anchor_time - datetime.timedelta(hours=23, minutes=55)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -603,3 +691,57 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         restored_validator[restored_validator.index("--allocation") + 1] = str(output / "prometheus-backend-restored-allocation.json")
         run(*restored_validator)
         print("Allocation rejected an unavailable Prometheus and recovered after restart")
+    if scenario == "collector-acquisition":
+        original_wal = output / "collector-live-original-wal"
+        wal_files = sorted((original_wal / "pilot/collector").glob("*.bingen"))
+        if not wal_files:
+            raise ValueError("live WAL restoration requires captured records")
+        first = datetime.datetime.strptime(wal_files[0].stem, "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc)
+        last = datetime.datetime.strptime(wal_files[-1].stem, "%Y%m%d%H%M%S").replace(tzinfo=datetime.timezone.utc)
+        start = first.replace(minute=(first.minute // 10) * 10, second=0, microsecond=0)
+        end = last + datetime.timedelta(seconds=1)
+        restored_window = quote(start.strftime("%Y-%m-%dT%H:%M:%SZ") + "," + end.strftime("%Y-%m-%dT%H:%M:%SZ"), safe=":,-")
+        run(*kubectl, "delete", "pod", "pod-000000", "--wait=true", "--timeout=60s", stdout=subprocess.DEVNULL)
+        expected_key = f"default/pod-000000 {pod_uid}/{container}"
+        for mode in ("empty", "restored"):
+            restored_agent = cluster_name + "-wal-" + mode
+            create(restored_agent, "--tmpfs", "/tmp", "-e", "KUBECONFIG=/kubeconfig", "-e", "KUBERNETES_PORT=1",
+                   "-e", "INGEST_POD_UID=true", "-e", "CLUSTER_ID=pilot", "-e", "USE_CUSTOM_PROVIDER=true", "-e", "CONFIG_PATH=/models",
+                   "-e", "COLLECTOR_DATA_SOURCE_ENABLED=true", "-e", "COLLECTOR_SCRAPE_INTERVAL=24h",
+                   "-e", "NODESTATS_INSECURE=true", "-e", "NODESTATS_FORCE_KUBE_PROXY=true",
+                   "-e", f"NODESTATS_LOCAL_PROXY=http://{stats}:19080", "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", image_tag)
+            run("docker", "cp", str(temporary / "helper-config"), f"{restored_agent}:/kubeconfig")
+            if mode == "restored":
+                run("docker", "cp", str(original_wal), f"{restored_agent}:/models/Opencost")
+            run("docker", "start", restored_agent, stdout=subprocess.DEVNULL)
+            deadline = time.monotonic() + 120
+            while True:
+                ready = subprocess.run(("docker", "exec", client, "wget", "-q", "-O", "/dev/null", f"http://{restored_agent}:9003/metrics"), env=env, capture_output=True)
+                if ready.returncode == 0:
+                    break
+                running = run("docker", "inspect", "--format", "{{.State.Running}}", restored_agent, capture_output=True, text=True).stdout.strip()
+                if running != "true" or time.monotonic() >= deadline:
+                    raise RuntimeError(f"{mode} live-WAL agent did not become ready")
+                time.sleep(1)
+            logs = run("docker", "logs", restored_agent, capture_output=True, text=True)
+            (output / f"collector-live-agent-{mode}.log").write_text(logs.stdout + logs.stderr, encoding="utf-8")
+            expected_count = len(wal_files) if mode == "restored" else 0
+            if f"restoring {expected_count} wal files" not in logs.stdout + logs.stderr:
+                raise ValueError(f"{mode} agent did not report restoring {expected_count} live WAL files")
+            response = run("docker", "exec", client, "wget", "-q", "-O", "-", f"http://{restored_agent}:9003/allocation?window={restored_window}&aggregate=namespace,pod,container", capture_output=True).stdout
+            (output / f"collector-live-agent-{mode}-allocation.json").write_bytes(response)
+            data = json.loads(response)
+            if data.get("code") != 200 or len(data.get("data", [])) != 1:
+                raise ValueError(f"{mode} agent returned an invalid restored allocation response")
+            allocations = data["data"][0]
+            if mode == "empty":
+                if expected_key in allocations:
+                    raise ValueError("empty-WAL agent unexpectedly returned the captured pod")
+            else:
+                if set(allocations) != {expected_key}:
+                    raise ValueError(f"restored live allocation identities: expected {expected_key!r}, got {sorted(allocations)!r}")
+                value = allocations[expected_key].get("cpuCoreRequestAverage")
+                if value is None or abs(value - scenario_inputs["container_cpu_request_cores"]) > 1e-6:
+                    raise ValueError(f"restored live CPU request: expected {scenario_inputs['container_cpu_request_cores']}, got {value!r}")
+            run("docker", "stop", "--time", "10", restored_agent, stdout=subprocess.DEVNULL)
+        (output / "bingen-results.json").write_text(json.dumps({"results": [{"output": "collector-wal", "source": "collector", "status": "passed", "detail": "live updates, corruption controls and restored agent allocation checked"}]}, indent=2) + "\n", encoding="utf-8")
