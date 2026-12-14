@@ -24,7 +24,9 @@ type ConfigFileManager struct {
 // directory (CONFIG_PATH).
 func NewConfigFileManager(configStore storage.Storage) *ConfigFileManager {
 	if configStore == nil {
-		configStore = storage.NewFileStorageWithin("/", coreenv.GetConfigPath())
+		// Configuration files can carry cloud credentials (custom pricing service keys, client secrets), so they
+		// are written readable by their owner only.
+		configStore = storage.NewPrivateFileStorageWithin("/", coreenv.GetConfigPath())
 	}
 
 	return &ConfigFileManager{

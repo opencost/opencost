@@ -20,6 +20,11 @@ import (
 type FileStorage struct {
 	baseDir string
 	rootDir string
+	// private makes Write and WriteStream create files readable by their owner only (0600) and tighten an existing
+	// file with looser permissions. It is for storage that holds credentials, such as configuration files. Other
+	// storage keeps the modes files already have, so a process that reads exports through group permissions keeps
+	// working.
+	private bool
 }
 
 // NewFileStorage returns a new storage API which leverages the file system. Paths are relative to
@@ -33,6 +38,18 @@ func NewFileStorage(baseDir string) Storage {
 // files by absolute path (baseDir "/") confine writes to one directory.
 func NewFileStorageWithin(baseDir, rootDir string) Storage {
 	return &FileStorage{baseDir: baseDir, rootDir: rootDir}
+}
+
+// NewPrivateFileStorage returns a FileStorage for files that hold credentials: Write and WriteStream create files
+// with mode 0600 and tighten an existing file with looser permissions to 0600.
+func NewPrivateFileStorage(baseDir string) Storage {
+	return &FileStorage{baseDir: baseDir, rootDir: baseDir, private: true}
+}
+
+// NewPrivateFileStorageWithin is NewFileStorageWithin for files that hold credentials, with the file modes of
+// NewPrivateFileStorage.
+func NewPrivateFileStorageWithin(baseDir, rootDir string) Storage {
+	return &FileStorage{baseDir: baseDir, rootDir: rootDir, private: true}
 }
 
 // String returns the base directory for the file storage.
@@ -164,7 +181,7 @@ func (fs *FileStorage) ReadToLocalFile(path, destPath string) error {
 		return fmt.Errorf("creating destination directory: %w", err)
 	}
 
-	out, err := fileutil.CreatePrivate(destPath)
+	out, err := os.Create(destPath)
 	if err != nil {
 		return fmt.Errorf("creating destination file %s: %w", destPath, err)
 	}
@@ -183,8 +200,7 @@ func (fs *FileStorage) ReadToLocalFile(path, destPath string) error {
 // to write a new file or overwrite an existing file.
 //
 // It takes advantage of flock() based locking to improve safety, so it coordinates with
-// WriteStream and Read. The file is created with mode 0600 and an existing file with looser
-// permissions is tightened to 0600.
+// WriteStream and Read. A storage made with NewPrivateFileStorage writes the file with mode 0600.
 func (fs *FileStorage) Write(path string, data []byte) error {
 	root, name, err := fs.prepare(path)
 	if err != nil {
@@ -192,7 +208,11 @@ func (fs *FileStorage) Write(path string, data []byte) error {
 	}
 	defer root.Close()
 
-	if _, err := fileutil.WriteLockedInRoot(root, name, data); err != nil {
+	write := fileutil.WriteLockedInRoot
+	if fs.private {
+		write = fileutil.WriteLockedPrivateInRoot
+	}
+	if _, err := write(root, name, data); err != nil {
 		return fmt.Errorf("writing %s: %w", fs.FullPath(path), err)
 	}
 
@@ -212,7 +232,11 @@ func (fs *FileStorage) WriteStream(path string) (io.WriteCloser, error) {
 	// The file opened through root stays usable after root is closed.
 	defer root.Close()
 
-	w, err := fileutil.NewLockedFileWriterInRoot(root, name)
+	newWriter := fileutil.NewLockedFileWriterInRoot
+	if fs.private {
+		newWriter = fileutil.NewPrivateLockedFileWriterInRoot
+	}
+	w, err := newWriter(root, name)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load file writer for: %s - %w", fs.FullPath(path), err)
 	}

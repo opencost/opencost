@@ -1,6 +1,7 @@
 package fileutil
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -173,6 +174,13 @@ func TestRootedWritersStayInRoot(t *testing.T) {
 				w.Close()
 				t.Error("NewLockedFileWriterInRoot: expected an error")
 			}
+			if _, err := WriteLockedPrivateInRoot(root, rel, []byte("x")); err == nil {
+				t.Error("WriteLockedPrivateInRoot: expected an error")
+			}
+			if w, err := NewPrivateLockedFileWriterInRoot(root, rel); err == nil {
+				w.Close()
+				t.Error("NewPrivateLockedFileWriterInRoot: expected an error")
+			}
 			// WriteFilePrivateInRoot replaces a symlinked file instead of writing through it, so only the
 			// other cases fail; requireEmptyDir below checks that none of them wrote outside.
 			if err := WriteFilePrivateInRoot(root, rel, []byte("x")); err == nil && name != "symlinked file" {
@@ -183,7 +191,36 @@ func TestRootedWritersStayInRoot(t *testing.T) {
 	requireEmptyDir(t, outside)
 }
 
-func TestRootedWritersInsideRoot(t *testing.T) {
+// writeStreamInRoot writes data to name through a writer from newWriter and closes it.
+func writeStreamInRoot(t *testing.T, root *os.Root, name string, data string,
+	newWriter func(*os.Root, string) (io.WriteCloser, error)) {
+	t.Helper()
+	w, err := newWriter(root, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeLoose writes path with mode 0644, whatever the umask, as an earlier version may have left it.
+func writeLoose(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The private writers create files 0600 and tighten an existing file with looser permissions, as
+// WriteLockedPrivate and NewPrivateLockedFileWriter do.
+func TestPrivateRootedWritersInsideRoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("flock is not implemented on windows")
 	}
@@ -194,25 +231,67 @@ func TestRootedWritersInsideRoot(t *testing.T) {
 	}
 	defer root.Close()
 
-	if _, err := WriteLockedInRoot(root, "locked.json", []byte("locked")); err != nil {
+	if _, err := WriteLockedPrivateInRoot(root, "locked.json", []byte("locked")); err != nil {
 		t.Fatal(err)
 	}
 	requireMode(t, filepath.Join(dir, "locked.json"), 0600)
-
-	w, err := NewLockedFileWriterInRoot(root, "stream.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Write([]byte("streamed")); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	writeStreamInRoot(t, root, "stream.json", "streamed", NewPrivateLockedFileWriterInRoot)
 	if got, _ := os.ReadFile(filepath.Join(dir, "stream.json")); string(got) != "streamed" {
 		t.Errorf("content %q", got)
 	}
 	requireMode(t, filepath.Join(dir, "stream.json"), 0600)
+
+	writeLoose(t, filepath.Join(dir, "locked.json"))
+	if _, err := WriteLockedPrivateInRoot(root, "locked.json", []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	requireMode(t, filepath.Join(dir, "locked.json"), 0600)
+	writeLoose(t, filepath.Join(dir, "stream.json"))
+	writeStreamInRoot(t, root, "stream.json", "new", NewPrivateLockedFileWriterInRoot)
+	requireMode(t, filepath.Join(dir, "stream.json"), 0600)
+}
+
+// The ordinary writers back FileStorage, which holds data that other processes may read through group
+// permissions, so, like WriteLocked and NewLockedFileWriter, they keep the mode of an existing file and never call
+// chmod.
+func TestRootedWritersLeaveExistingModeAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("flock is not implemented on windows")
+	}
+	orig := chmodFile
+	chmodFile = func(*os.File, os.FileMode) error { return syscall.ENOTSUP }
+	defer func() { chmodFile = orig }()
+
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	path := filepath.Join(dir, "export.bin")
+	if err := os.WriteFile(path, []byte("old"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := WriteLockedInRoot(root, "export.bin", []byte("new")); err != nil {
+		t.Fatalf("WriteLockedInRoot() = %v", err)
+	}
+	requireMode(t, path, 0640)
+	writeStreamInRoot(t, root, "export.bin", "streamed", NewLockedFileWriterInRoot)
+	requireMode(t, path, 0640)
+	if got, _ := os.ReadFile(path); string(got) != "streamed" {
+		t.Errorf("content %q, want streamed", got)
+	}
+
+	// A new file gets the mode its path-based counterpart gives it: 0600 from WriteLocked.
+	if _, err := WriteLockedInRoot(root, "new.json", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	requireMode(t, filepath.Join(dir, "new.json"), 0600)
 }
 
 // As with WriteFilePrivate, a file mounted on its own cannot be replaced by rename, so the write falls back to

@@ -152,27 +152,51 @@ func CreatePrivateInRoot(root *os.Root, name string) (*os.File, error) {
 	return f, nil
 }
 
-// WriteLockedInRoot is WriteLocked for name inside root.
+// WriteLockedInRoot is WriteLocked for name inside root: a new file is created with mode 0600 and an existing file
+// keeps its mode.
 func WriteLockedInRoot(root *os.Root, name string, data []byte) (int, error) {
+	return writeLockedInRoot(root, name, data, false)
+}
+
+// WriteLockedPrivateInRoot is WriteLockedPrivate for name inside root: an existing file with looser permissions is
+// tightened to PrivateFileMode before the data is written.
+func WriteLockedPrivateInRoot(root *os.Root, name string, data []byte) (int, error) {
+	return writeLockedInRoot(root, name, data, true)
+}
+
+func writeLockedInRoot(root *os.Root, name string, data []byte, private bool) (int, error) {
 	file, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE, PrivateFileMode)
 	if err != nil {
 		return 0, fmt.Errorf("opening %s: %w", name, err)
 	}
 	defer file.Close()
 
-	// the mode above only applies to a new file; tighten one that already existed with looser permissions
-	if err := restrictMode(file); err != nil {
-		return 0, err
+	if private {
+		// the mode above only applies to a new file; tighten one that already existed with looser permissions
+		if err := restrictMode(file); err != nil {
+			return 0, err
+		}
 	}
 
 	return WriteLockedFD(file, data)
 }
 
-// NewLockedFileWriterInRoot is NewLockedFileWriter for name inside root.
+// NewLockedFileWriterInRoot is NewLockedFileWriter for name inside root: a new file is created with mode 0666 less
+// the umask and an existing file keeps its mode.
 func NewLockedFileWriterInRoot(root *os.Root, name string) (io.WriteCloser, error) {
-	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY, PrivateFileMode)
+	return newLockedFileWriterInRoot(root, name, 0666, false)
+}
+
+// NewPrivateLockedFileWriterInRoot is NewPrivateLockedFileWriter for name inside root: a new file is created with
+// PrivateFileMode and an existing file with looser permissions is tightened to it.
+func NewPrivateLockedFileWriterInRoot(root *os.Root, name string) (io.WriteCloser, error) {
+	return newLockedFileWriterInRoot(root, name, PrivateFileMode, true)
+}
+
+func newLockedFileWriterInRoot(root *os.Root, name string, mode os.FileMode, private bool) (io.WriteCloser, error) {
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY, mode)
 	if err != nil {
 		return nil, err
 	}
-	return lockForWriting(f)
+	return lockForWriting(f, private)
 }
