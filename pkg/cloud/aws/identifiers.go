@@ -14,13 +14,15 @@ var (
 	// Glue/Athena database and table names (1-255 chars). Hyphens are valid in Glue names and appear in
 	// CUR-generated databases such as athenacurcfn_<report-name>.
 	athenaNameRx = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
-	// Athena table columns generated from CUR 1.0 (resource_tags_user_*, resource_tags_aws_*).
+	// Athena table columns generated from CUR 1.0 (resource_tags_user_*, resource_tags_aws_*). The report normalizes
+	// tag keys to lower case letters, digits and underscores when it builds these column names, so the Unicode
+	// characters a tag key may hold never appear in them.
 	athenaColumnRx = regexp.MustCompile(`^[A-Za-z0-9_]{1,255}$`)
-	// S3 Select column headers for CUR tag columns (resourceTags/user:<key>). AWS allows Unicode letters and
-	// numbers in tag keys (for example "équipe"), plus spaces and + - = . _ : / @. Quotes, backticks,
-	// semicolons, backslashes and control characters are not letters or numbers, so none of them can close
-	// the quoted identifier.
-	s3SelectTagColumnRx = regexp.MustCompile(`^[\p{L}\p{N} _.:/=+@-]{1,300}$`)
+	// S3 Select column headers for CUR tag columns (resourceTags/user:<key>). This is the AWS tag key grammar:
+	// Unicode letters, numbers and separators (for example "équipe", or a no-break space) plus + - = . _ : / @.
+	// Quotes, backticks, semicolons, backslashes and control characters are none of those, so none of them can
+	// close the quoted identifier.
+	s3SelectTagColumnRx = regexp.MustCompile(`^[\p{L}\p{N}\p{Z}_.:/=+@-]{1,300}$`)
 )
 
 // quoteAthenaIdentifier validates an Athena database, table or column name and returns it double-quoted.
