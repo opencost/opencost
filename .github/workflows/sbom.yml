@@ -61,7 +61,8 @@ jobs:
             echo "::error::The binary-sboms artifact of the release build has no release-version.txt"
             exit 1
           fi
-          version="$(head -n1 "${VERSION_FILE}")"
+          # First line only; the check below then allows only X.Y.Z.
+          version="$(head -n 1 "${VERSION_FILE}")"
           if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::release-version.txt in the binary-sboms artifact does not hold an X.Y.Z version"
             exit 1
