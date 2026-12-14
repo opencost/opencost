@@ -868,6 +868,13 @@ func (s *MCPServer) QueryCloudCosts(ctx context.Context, query *OpenCostQueryReq
 
 	// 4. Apply filtering and aggregation from CloudCostParams
 	if query.CloudCostParams != nil {
+		// Reject a filter that does not parse. Dropping it would return the
+		// unfiltered costs as if they matched the filter.
+		if filterString := query.CloudCostParams.Filter; filterString != "" {
+			if _, err := cloudcostfilter.NewCloudCostFilterParser().Parse(filterString); err != nil {
+				return nil, fmt.Errorf("invalid cloud cost filter '%s': %w", filterString, err)
+			}
+		}
 		request = s.buildCloudCostQueryRequest(request, query.CloudCostParams)
 	}
 
