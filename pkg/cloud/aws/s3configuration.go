@@ -98,7 +98,7 @@ func (s3c *S3Configuration) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 
 	fmap := f.(map[string]interface{})

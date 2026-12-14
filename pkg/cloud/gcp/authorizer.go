@@ -3,6 +3,7 @@ package gcp
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/opencost/opencost/pkg/cloud"
 	"google.golang.org/api/option"
@@ -79,6 +80,28 @@ func (gkc *ServiceAccountKey) Sanitize() cloud.Config {
 	return &ServiceAccountKey{
 		Key: redactedMap,
 	}
+}
+
+// secrets returns the credential material of the key, which must never appear in an error or a log line: the
+// sensitive fields, the lines of a private key, and the whole key document as JSON.
+func (gkc *ServiceAccountKey) secrets() []string {
+	var secrets []string
+	for _, field := range []string{"private_key", "private_key_id", "client_secret", "refresh_token"} {
+		if v := gkc.Key[field]; v != "" {
+			secrets = append(secrets, v)
+		}
+	}
+	// libraries report a malformed PEM by line, so each key line is a secret on its own
+	for _, line := range strings.Split(gkc.Key["private_key"], "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) >= 16 && !strings.HasPrefix(line, "-----") {
+			secrets = append(secrets, line)
+		}
+	}
+	if b, err := json.Marshal(gkc.Key); err == nil {
+		secrets = append(secrets, string(b))
+	}
+	return secrets
 }
 
 func (gkc *ServiceAccountKey) CreateGCPClientOptions() ([]option.ClientOption, error) {

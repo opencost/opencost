@@ -620,6 +620,68 @@ func TestNodeClassPriceFromCSVAveragesNodes(t *testing.T) {
 	}
 }
 
+// A GPU row that carries a Region is keyed by region and GPU type, so pricing a
+// node that has that GPU must find it. The region-qualified row wins over a
+// region-less one, which is the precedence nodePricing already uses for nodes.
+func TestNodePriceFromCSVWithRegionAndGPU(t *testing.T) {
+	const header = "EndTimestamp,InstanceID,Region,AssetClass,InstanceIDField,InstanceType,MarketPriceHourly,Version\n"
+	csvData := header +
+		"2019-04-17 23:34:22 UTC,node-a,regionone,node,metadata.name,,0.10,\n" +
+		"2019-04-17 23:34:22 UTC,node-a,regiontwo,node,metadata.name,,0.20,\n" +
+		"2019-04-17 23:34:22 UTC,Quadro_RTX_4000,regionone,gpu,nvidia.com/gpu_type,,0.75,\n" +
+		"2019-04-17 23:34:22 UTC,Quadro_RTX_4000,regiontwo,gpu,nvidia.com/gpu_type,,1.50,\n"
+
+	csvPath := filepath.Join(t.TempDir(), "pricing.csv")
+	if err := os.WriteFile(csvPath, []byte(csvData), 0o600); err != nil {
+		t.Fatalf("failed to write CSV: %s", err)
+	}
+
+	c := &provider.CSVProvider{CSVLocation: csvPath}
+	if err := c.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData: %s", err)
+	}
+
+	testCases := []struct {
+		region      string
+		wantGPUCost float64
+		wantCost    float64 // the node's price plus its two GPUs
+	}{
+		{region: "regionone", wantGPUCost: 0.75, wantCost: 0.10 + 2*0.75},
+		{region: "regiontwo", wantGPUCost: 1.50, wantCost: 0.20 + 2*1.50},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.region, func(t *testing.T) {
+			n := &clustercache.Node{}
+			n.Name = "node-a"
+			n.Labels = map[string]string{
+				v1.LabelTopologyRegion: tc.region,
+				"nvidia.com/gpu_type":  "Quadro_RTX_4000",
+			}
+			n.Status.Capacity = v1.ResourceList{"nvidia.com/gpu": *resource.NewScaledQuantity(2, 0)}
+
+			node, _, err := c.NodePricing(c.GetKey(n.Labels, n))
+			if err != nil {
+				t.Fatalf("NodePricing: %s", err)
+			}
+			gotGPUCost, err := strconv.ParseFloat(node.GPUCost, 64)
+			if err != nil {
+				t.Fatalf("failed to parse gpu cost '%s': %s", node.GPUCost, err)
+			}
+			if math.Abs(gotGPUCost-tc.wantGPUCost) > 1e-6 {
+				t.Errorf("Wanted gpu cost '%f' got gpu cost '%f'", tc.wantGPUCost, gotGPUCost)
+			}
+			gotCost, err := strconv.ParseFloat(node.Cost, 64)
+			if err != nil {
+				t.Fatalf("failed to parse price '%s': %s", node.Cost, err)
+			}
+			if math.Abs(gotCost-tc.wantCost) > 1e-6 {
+				t.Errorf("Wanted price '%f' got price '%f'", tc.wantCost, gotCost)
+			}
+		})
+	}
+}
+
 type FakeClusterMap struct {
 	clusters.ClusterMap
 }

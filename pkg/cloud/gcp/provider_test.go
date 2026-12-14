@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -561,6 +563,35 @@ func TestGCP_UpdateConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assertKeyFileMode(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	assert.NoError(t, err)
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	}
+}
+
+func TestGCP_UpdateConfig_WritesKeyPrivately(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CONFIG_PATH", dir)
+	keyPath := filepath.Join(dir, "key.json")
+
+	// a pre-existing key file with loose permissions is tightened
+	assert.NoError(t, os.WriteFile(keyPath, []byte("old"), 0644))
+	assert.NoError(t, os.Chmod(keyPath, 0644))
+
+	gcp := &GCP{Config: &mockConfig{}}
+	input := `{"projectID":"test","billingDataDataset":"test.dataset","key":{"type":"service_account"}}`
+	_, err := gcp.UpdateConfig(strings.NewReader(input), BigqueryUpdateType)
+	assert.NoError(t, err)
+	assert.True(t, gcp.ServiceKeyProvided)
+	assertKeyFileMode(t, keyPath)
+	written, err := os.ReadFile(keyPath)
+	assert.NoError(t, err)
+	assert.JSONEq(t, `{"type":"service_account"}`, string(written))
 }
 
 func TestGCP_ClusterInfo(t *testing.T) {
@@ -1164,6 +1195,38 @@ func TestGCP_fetchAndParsePage_Non200Status(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "500") {
 		t.Errorf("expected error to include status code 500, got %q", err.Error())
+	}
+}
+
+func TestGCP_fetchAndParsePage_ErrorsDoNotLeakAPIKey(t *testing.T) {
+	const apiKey = "AIzaSyFAKEAPIKEY-0123456789"
+
+	// a failed request: net/http puts the full URL, including the key parameter, into the error
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL + "?currencyCode=USD&key=" + apiKey
+	client := srv.Client()
+	srv.Close()
+
+	gcp := &GCP{APIKey: apiKey}
+	_, _, err := gcp.fetchAndParsePage(client, url, map[string]models.Key{}, map[string]models.PVKey{})
+	if err == nil {
+		t.Fatal("expected a connection error")
+	}
+	if strings.Contains(err.Error(), apiKey) {
+		t.Errorf("error leaks the API key: %s", err)
+	}
+
+	// an error body from the API that echoes the key
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"error":{"code":400,"message":"API key not valid: %s"}}`, apiKey)
+	}))
+	defer srv.Close()
+	_, _, err = gcp.fetchAndParsePage(srv.Client(), srv.URL, map[string]models.Key{}, map[string]models.PVKey{})
+	if err == nil {
+		t.Fatal("expected an error response")
+	}
+	if strings.Contains(err.Error(), apiKey) {
+		t.Errorf("error leaks the API key: %s", err)
 	}
 }
 

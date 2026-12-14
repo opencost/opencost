@@ -195,29 +195,29 @@ func newGroupOp(symbol string) *GroupOp {
 	}
 }
 
-// Add appends a text op as part of the group
+// isGroupable determines if a group operation can fold a comparison operation (and value) into
+// the group.
+func isGroupable(groupOp *GroupOp, compOp *ComparisonOp) bool {
+	// just a simple xor between negation and comparison type
+	return (groupOp.Symbol == "|") != compOp.isNegated()
+}
+
+// Add appends a text op as part of the group, merging it into an existing comparison
+// on the same identifier if it's possible.
 func (a *GroupOp) Add(m TextOp) {
-	// this merges identical comparisons - this is a bit of a pre-optimization for Close()
-	// that combines ie: (foo:"bar" + foo:"baz") into (foo:"bar","baz")
 	if compOp, ok := m.(*ComparisonOp); ok {
-		sym := compOp.Symbol
-		left := compOp.Left
-		r := compOp.Right
-
-		// look for identical symbol and identifiers, also ensure there isn't a repeat
-		// value.
-		for _, op := range a.Ops {
-			if currOp, ook := op.(*ComparisonOp); ook {
-				if currOp.Symbol != sym || !currOp.Left.Equal(left) || currOp.Right == r {
-					continue
-				}
-				if slices.Contains(currOp.Other, r) {
+		if isGroupable(a, compOp) {
+			for _, op := range a.Ops {
+				currOp, ok := op.(*ComparisonOp)
+				if !ok {
 					continue
 				}
 
-				// found a match, merge comparison operands
-				currOp.Other = append(currOp.Other, r)
-				return
+				// merge the operation if we can and return
+				if currOp.isMergeable(compOp) {
+					currOp.merge(compOp)
+					return
+				}
 			}
 		}
 	}
@@ -258,6 +258,26 @@ func newComparisonOp(symbol string, left ast.Identifier, right string) *Comparis
 
 func (a *ComparisonOp) String() string {
 	return writeOp(a.Symbol, a.Left, a.Right, a.Other...)
+}
+
+// isNegated reports whether the comparison is a negated operator, ie: !: or !~:
+func (a *ComparisonOp) isNegated() bool {
+	return strings.HasPrefix(a.Symbol, "!")
+}
+
+// this assumes that the group comparison op is groupable with another
+func (a *ComparisonOp) isMergeable(other *ComparisonOp) bool {
+	return a.Symbol == other.Symbol && a.Left.Equal(other.Left)
+}
+
+// merge appends every value of other not already held by the comparison. Repeated
+// values are dropped, as and/or are idempotent.
+func (a *ComparisonOp) merge(other *ComparisonOp) {
+	for _, v := range append([]string{other.Right}, other.Other...) {
+		if v != a.Right && !slices.Contains(a.Other, v) {
+			a.Other = append(a.Other, v)
+		}
+	}
 }
 
 // NotOp is a negation that contains a single op to negate.

@@ -1724,3 +1724,47 @@ func TestProcessMCPRequest_DeadlineExceeded(t *testing.T) {
 		})
 	}
 }
+
+// Oversized windows and step counts are rejected before the (here nil) cost model is touched.
+func TestQueries_RejectWindowsOverTheLimit(t *testing.T) {
+	t.Setenv("MAX_QUERY_WINDOW", "30d")
+	t.Setenv("MAX_QUERY_STEPS", "100")
+	s := &MCPServer{}
+	ctx := context.Background()
+
+	tooLong := "2020-01-01T00:00:00Z,2024-01-01T00:00:00Z"
+
+	_, err := s.QueryAssets(ctx, &OpenCostQueryRequest{QueryType: AssetQueryType, Window: tooLong})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum query window")
+
+	_, err = s.QueryAllocations(ctx, &OpenCostQueryRequest{QueryType: AllocationQueryType, Window: tooLong})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum query window")
+
+	_, err = s.QueryEfficiency(ctx, &OpenCostQueryRequest{QueryType: EfficiencyQueryType, Window: tooLong})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum query window")
+
+	cs := &MCPServer{cloudQuerier: &dummyQuerier{}}
+	_, err = cs.QueryCloudCosts(ctx, &OpenCostQueryRequest{QueryType: CloudCostQueryType, Window: tooLong})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum query window")
+
+	// a legal window with a step that would split it into too many sets
+	_, err = s.QueryAllocations(ctx, &OpenCostQueryRequest{
+		QueryType:        AllocationQueryType,
+		Window:           "10d",
+		AllocationParams: &AllocationQuery{Step: time.Minute},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum of 100")
+
+	_, err = s.QueryEfficiency(ctx, &OpenCostQueryRequest{
+		QueryType:        EfficiencyQueryType,
+		Window:           "10d",
+		EfficiencyParams: &EfficiencyQuery{Step: time.Minute},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum of 100")
+}

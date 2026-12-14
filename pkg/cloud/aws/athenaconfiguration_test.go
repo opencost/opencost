@@ -2,6 +2,7 @@ package aws
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -178,6 +179,66 @@ func TestAthenaConfiguration_Validate(t *testing.T) {
 				t.Errorf("errors do not match: Actual: '%s', Expected: '%s", actualString, expectedString)
 			}
 		})
+	}
+}
+
+func TestAthenaConfiguration_Validate_Identifiers(t *testing.T) {
+	valid := func() AthenaConfiguration {
+		return AthenaConfiguration{
+			Bucket:     "s3://my-bucket/athena-results/",
+			Region:     "region",
+			Database:   "athenacurcfn_my-report",
+			Catalog:    "AwsDataCatalog",
+			Table:      "my_table",
+			Workgroup:  "primary",
+			Account:    "account",
+			Authorizer: &ServiceAccount{},
+		}
+	}
+	base := valid()
+	if err := base.Validate(); err != nil {
+		t.Fatalf("expected valid config, got %s", err)
+	}
+
+	payloads := []string{"x; DROP y", `x"y`, "x'y", "x`y", "x -- y", "x/**/y", "tablé", "x\ny", strings.Repeat("a", 2000)}
+	setters := map[string]func(*AthenaConfiguration, string){
+		"database": func(c *AthenaConfiguration, v string) { c.Database = v },
+		"table":    func(c *AthenaConfiguration, v string) { c.Table = v },
+	}
+	for field, set := range setters {
+		for _, payload := range payloads {
+			c := valid()
+			set(&c, payload)
+			err := c.Validate()
+			if err == nil {
+				t.Errorf("%s %q must be rejected", field, payload)
+				continue
+			}
+			if !strings.Contains(err.Error(), "invalid "+field) {
+				t.Errorf("%s: unexpected error %q", field, err)
+			}
+			if strings.Contains(err.Error(), "DROP") {
+				t.Errorf("%s: error must not echo the value: %q", field, err)
+			}
+		}
+	}
+}
+
+// Catalog, workgroup and output location are passed to the Athena API as typed parameters and never reach query
+// text, so a value outside the identifier allowlists must not make an existing configuration invalid.
+func TestAthenaConfiguration_Validate_APIParametersNotRestricted(t *testing.T) {
+	c := AthenaConfiguration{
+		Bucket:     "s3://my bucket/athena results/\u00e9",
+		Region:     "region",
+		Database:   "database",
+		Catalog:    "my catalog",
+		Table:      "table",
+		Workgroup:  "work group",
+		Account:    "account",
+		Authorizer: &ServiceAccount{},
+	}
+	if err := c.Validate(); err != nil {
+		t.Errorf("expected API parameters to be accepted, got %s", err)
 	}
 }
 
