@@ -172,8 +172,9 @@ func (*CustomProvider) GetOrphanedResources() ([]models.OrphanedResource, error)
 }
 
 // setPricingFromConfig updates cp's spot/GPU label matchers and node pricing keys from p.
-// Combined spot+GPU nodes look up "default,spot,gpu", which uses SpotCPU, SpotRAM, and SpotGPU
-// (falling back to GPU when SpotGPU is empty).
+// Combined spot+GPU nodes look up "default,spot,gpu", using SpotCPU, SpotRAM, and SpotGPU.
+// File-backed ProviderConfig configs backfill an omitted spotGPU via updateDefaultsOnEmpty;
+// falling back to GPU here handles direct CustomPricing values that leave SpotGPU empty.
 func (cp *CustomProvider) setPricingFromConfig(p *models.CustomPricing) {
 	cp.SpotLabel = p.SpotLabel
 	cp.SpotLabelValue = p.SpotLabelValue

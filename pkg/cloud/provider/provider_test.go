@@ -475,6 +475,88 @@ func TestCustomProviderNodePricingSpotGPU(t *testing.T) {
 	}
 }
 
+func TestCustomProviderNodePricingSpotGPUWithProviderConfig(t *testing.T) {
+	tests := []struct {
+		name       string
+		configJSON string
+		wantGPU    string
+	}{
+		{
+			name: "file-backed config with explicit spotGPU",
+			configJSON: `{
+				"CPU": "0.02",
+				"RAM": "0.003",
+				"GPU": "0.5",
+				"spotCPU": "0.01",
+				"spotRAM": "0.002",
+				"spotGPU": "0.25",
+				"spotLabel": "node.kubernetes.io/instance-type",
+				"spotLabelValue": "spot"
+			}`,
+			wantGPU: "0.25",
+		},
+		{
+			name: "file-backed config omitting spotGPU uses DefaultPricing migration",
+			configJSON: `{
+				"CPU": "0.02",
+				"RAM": "0.003",
+				"GPU": "0.5",
+				"spotCPU": "0.01",
+				"spotRAM": "0.002",
+				"spotLabel": "node.kubernetes.io/instance-type",
+				"spotLabelValue": "spot"
+			}`,
+			wantGPU: DefaultPricing().SpotGPU,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Single-segment path avoids MemoryStorage slash/backslash mismatch on Windows.
+			t.Setenv(coreenv.ConfigPathEnvVar, ".")
+			confMan := config.NewConfigFileManager(storage.NewMemoryStorage())
+			cfgFile := confMan.ConfigFileAt(coreenv.GetPathFromConfig("default.json"))
+			if err := cfgFile.Write([]byte(tt.configJSON)); err != nil {
+				t.Fatalf("writing config JSON: %v", err)
+			}
+
+			cp := &CustomProvider{
+				Config: NewProviderConfig(confMan, "default.json"),
+			}
+			if err := cp.DownloadPricingData(); err != nil {
+				t.Fatalf("DownloadPricingData returned error: %v", err)
+			}
+
+			labels := map[string]string{"node.kubernetes.io/instance-type": "spot"}
+			key := cp.GetKey(labels, &clustercache.Node{
+				Labels: labels,
+				Status: v1.NodeStatus{
+					Capacity: v1.ResourceList{
+						"nvidia.com/gpu": resource.MustParse("2"),
+					},
+				},
+			})
+
+			node, _, err := cp.NodePricing(key)
+			if err != nil {
+				t.Fatalf("NodePricing returned error: %v", err)
+			}
+			if node.VCPUCost != "0.01" {
+				t.Errorf("VCPUCost = %q, want %q", node.VCPUCost, "0.01")
+			}
+			if node.RAMCost != "0.002" {
+				t.Errorf("RAMCost = %q, want %q", node.RAMCost, "0.002")
+			}
+			if node.GPUCost != tt.wantGPU {
+				t.Errorf("GPUCost = %q, want %q", node.GPUCost, tt.wantGPU)
+			}
+			if node.GPU != "2" {
+				t.Errorf("GPU = %q, want %q", node.GPU, "2")
+			}
+		})
+	}
+}
+
 func TestCSVProviderRefreshCustomPricing(t *testing.T) {
 	c := &CSVProvider{}
 	if err := c.RefreshCustomPricing(); err != nil {
