@@ -163,3 +163,18 @@ jobs:
           image: ${{ steps.tags.outputs.IMAGE_TAG_VERSION }}
           workflow-path: .github/workflows/build-and-publish-release.yml
           run-started-at: ${{ github.run_started_at }}
+
+  notify-failure:
+    name: Email the maintainers if the release build fails
+    needs: [build-and-publish-opencost]
+    if: failure()
+    permissions: {}
+    uses: ./.github/workflows/notify-failure.yaml
+    with:
+      to: ${{ vars.MAINTAINERS_EMAIL }}
+      from: ${{ vars.NOTIFY_EMAIL_FROM }}
+      smtp_server: ${{ vars.SMTP_SERVER }}
+      smtp_port: ${{ vars.SMTP_PORT || '465' }}
+    secrets:
+      smtp_username: ${{ secrets.SMTP_USERNAME }}
+      smtp_password: ${{ secrets.SMTP_PASSWORD }}

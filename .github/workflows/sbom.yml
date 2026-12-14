@@ -207,3 +207,18 @@ jobs:
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "📦 SBOMs have been attached to the GitHub release" >> $GITHUB_STEP_SUMMARY
           fi
+
+  notify-failure:
+    name: Email the maintainers if SBOM generation fails
+    needs: [generate-sbom]
+    if: failure() && github.event_name != 'pull_request'
+    permissions: {}
+    uses: ./.github/workflows/notify-failure.yaml
+    with:
+      to: ${{ vars.MAINTAINERS_EMAIL }}
+      from: ${{ vars.NOTIFY_EMAIL_FROM }}
+      smtp_server: ${{ vars.SMTP_SERVER }}
+      smtp_port: ${{ vars.SMTP_PORT || '465' }}
+    secrets:
+      smtp_username: ${{ secrets.SMTP_USERNAME }}
+      smtp_password: ${{ secrets.SMTP_PASSWORD }}
