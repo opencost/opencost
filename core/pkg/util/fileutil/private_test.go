@@ -1,6 +1,7 @@
 package fileutil
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -212,6 +213,47 @@ func TestCreatePrivate_ChmodPermissionDeniedIsTolerated(t *testing.T) {
 		t.Fatalf("NewLockedFileWriter must tolerate a chmod permission error: %s", err)
 	}
 	w.Close()
+}
+
+func TestRestrictPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "billing.csv")
+	if err := os.WriteFile(path, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestrictPath(path); err != nil {
+		t.Fatalf("RestrictPath() = %v", err)
+	}
+	requireMode(t, path, PrivateFileMode)
+}
+
+func TestRestrictPath_MissingFileIsAnError(t *testing.T) {
+	err := RestrictPath(filepath.Join(t.TempDir(), "missing"))
+	if err == nil {
+		t.Fatal("expected an error for a file that does not exist")
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("error %v does not wrap fs.ErrNotExist", err)
+	}
+}
+
+func TestRestrictPath_PermissionDeniedIsTolerated(t *testing.T) {
+	orig := chmodPath
+	chmodPath = func(string, os.FileMode) error { return fs.ErrPermission }
+	defer func() { chmodPath = orig }()
+
+	if err := RestrictPath("/shared/volume/file"); err != nil {
+		t.Errorf("a permission error must be tolerated, got %v", err)
+	}
+}
+
+func TestRestrictPath_OtherErrorsAreReturned(t *testing.T) {
+	orig := chmodPath
+	chmodPath = func(string, os.FileMode) error { return syscall.EIO }
+	defer func() { chmodPath = orig }()
+
+	if err := RestrictPath("/some/file"); !errors.Is(err, syscall.EIO) {
+		t.Errorf("expected EIO to be returned, got %v", err)
+	}
 }
 
 func TestCreatePrivate_OtherChmodErrorsFail(t *testing.T) {

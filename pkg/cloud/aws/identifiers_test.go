@@ -34,7 +34,7 @@ func TestValidateIdentifier(t *testing.T) {
 	valid := map[*regexp.Regexp][]string{
 		athenaNameRx:        {"database", "my_table", "athenacurcfn_my-report", "T1", strings.Repeat("a", 255)},
 		athenaColumnRx:      {"resource_tags_user_team", "resource_tags_aws_eks_cluster_name"},
-		s3SelectTagColumnRx: {"resourceTags/user:team", "resourceTags/user:kubernetes.io/name", "resourceTags/aws:eks:cluster-name", "resourceTags/user:a b", "resourceTags/user:\u00e9quipe"},
+		s3SelectTagColumnRx: {"resourceTags/user:team", "resourceTags/user:kubernetes.io/name", "resourceTags/aws:eks:cluster-name", "resourceTags/user:a b", "resourceTags/user:\u00e9quipe", "resourceTags/user:a\u00a0b", "resourceTags/user:a\u3000b"},
 	}
 	for rx, values := range valid {
 		for _, v := range values {
@@ -85,7 +85,7 @@ func TestQuoteS3SelectColumn(t *testing.T) {
 		t.Errorf("got %q, %v", got, err)
 	}
 	// AWS allows Unicode letters and digits in tag keys, which must keep working.
-	for _, good := range []string{"resourceTags/user:\u00e9quipe", "resourceTags/user:\u56e2\u961f", "resourceTags/user:\u041a\u043e\u043c\u0430\u043d\u0434\u0430", "resourceTags/user:team 2/\u00fcber"} {
+	for _, good := range []string{"resourceTags/user:a\u00a0b", "resourceTags/user:a\u2003b", "resourceTags/user:\u00e9quipe", "resourceTags/user:\u56e2\u961f", "resourceTags/user:\u041a\u043e\u043c\u0430\u043d\u0434\u0430", "resourceTags/user:team 2/\u00fcber"} {
 		got, err := quoteS3SelectColumn(good)
 		if err != nil || got != `s."`+good+`"` {
 			t.Errorf("column %q must be accepted, got %q, %v", good, got, err)

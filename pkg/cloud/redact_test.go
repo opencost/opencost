@@ -152,6 +152,26 @@ func TestRedactText_Cases(t *testing.T) {
 			in:     `{"Authorization":"Bearer abcDEF123456"}`,
 			absent: []string{"abcDEF123456"},
 		},
+		"authorization json member basic": {
+			in:     `{"Authorization":"Basic dXNlcjpwYXNz"}`,
+			absent: []string{"dXNlcjpwYXNz"},
+		},
+		"authorization json member shared key": {
+			in:     `{"Authorization": "SharedKey acct:` + redactFakeKey + `=="}`,
+			absent: []string{redactFakeKey},
+		},
+		"authorization single quoted": {
+			in:     `map[Authorization:'Basic dXNlcjpwYXNz' Accept:'*/*']`,
+			absent: []string{"dXNlcjpwYXNz"},
+		},
+		"authorization inside an escaped json string": {
+			in:     `{"error":"{\"Authorization\":\"Basic dXNlcjpwYXNz\",\"Accept\":\"*/*\"}"}`,
+			absent: []string{"dXNlcjpwYXNz"},
+		},
+		"authorization quoted value with a custom scheme": {
+			in:     `{"Authorization":"Negotiate YIIabc123secretticket"}`,
+			absent: []string{"YIIabc123secretticket"},
+		},
 		"bearer token without header": {
 			in:     "token Bearer abcDEF123456 rejected",
 			absent: []string{"abcDEF123456"},
@@ -199,6 +219,10 @@ func TestRedactText_Cases(t *testing.T) {
 	})
 	t.Run("empty secret is ignored", func(t *testing.T) {
 		require.Equal(t, "plain", RedactText("plain", ""))
+	})
+	t.Run("text around a quoted authorization value is kept", func(t *testing.T) {
+		got := RedactText(`{"Authorization":"Basic dXNlcjpwYXNz","Accept":"*/*"}`)
+		require.Contains(t, got, `"Accept":"*/*"`)
 	})
 }
 

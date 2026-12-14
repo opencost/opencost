@@ -91,8 +91,15 @@ var (
 		`sig|se|st|sp|sv|sr|spr|sip|si|ss|srt|skoid|sktid|skt|ske|sks|skv|saoid|suoid|scid|sdd|ses|tn|` +
 		`access_token|client_secret|client_assertion|password|accountkey|sharedaccesssignature|sas_token` +
 		`)=[^&;\s"')]*`)
-	// authHeaderRe finds Authorization header values in any scheme.
-	authHeaderRe = regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*)(?:(?:bearer|basic|sharedkeylite|sharedkey)\s+)?[^\s,;"']+`)
+	// authHeaderRe finds Authorization header values in any scheme. The value may be unquoted (a header dump), quoted
+	// (a JSON member or a logged map) or quoted inside an escaped JSON string, in which case it is taken through its
+	// closing quote, scheme and spaces included.
+	authHeaderRe = regexp.MustCompile(`(?i)(authorization[\\"']*\s*[:=]\s*)(?:` +
+		`\\+"(?:[^"\\]|\\[^"])*\\+"` + // escaped JSON string: \"Basic dXNlcjpwYXNz\"
+		`|"(?:[^"\\]|\\.)*"` + // "double quoted"
+		`|'(?:[^'\\]|\\.)*'` + // 'single quoted'
+		`|(?:(?:bearer|basic|sharedkeylite|sharedkey)\s+)?[^\s,;"'\\]+` + // unquoted
+		`)`)
 	// bearerRe finds bearer tokens that appear without their header name.
 	bearerRe = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*`)
 	// jwtRe finds JSON web tokens, which is the shape of Azure AD access tokens.
