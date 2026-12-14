@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,6 +124,7 @@ type GCP struct {
 	ClusterAccountID        string
 	ClusterProjectID        string
 	clusterProvisioner      string
+	computeService          *compute.Service
 }
 
 type gcpAllocation struct {
@@ -368,35 +370,76 @@ func (gcp *GCP) isAddressOrphaned(address *compute.Address) bool {
 	return len(address.Users) == 0
 }
 
-func (gcp *GCP) getAllDisks() (*compute.DiskAggregatedList, error) {
-	projID, err := gcp.MetadataClient.ProjectID()
+func (gcp *GCP) diskService(ctx context.Context) (*compute.Service, error) {
+	if gcp.computeService != nil {
+		return gcp.computeService, nil
+	}
+
+	client, err := google.DefaultClient(ctx, compute.ComputeReadonlyScope)
+	if err != nil {
+		return nil, err
+	}
+	return compute.New(client)
+}
+
+func (gcp *GCP) getAllDisks(ctx context.Context) (*compute.DiskAggregatedList, error) {
+	projID, err := gcp.MetadataClient.ProjectIDWithContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	client, err := google.DefaultClient(context.TODO(),
-		"https://www.googleapis.com/auth/compute.readonly")
+	svc, err := gcp.diskService(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	svc, err := compute.New(client)
+	// A scope can span pages, so its disks are accumulated rather than replaced.
+	var res *compute.DiskAggregatedList
+	items := map[string]compute.DisksScopedList{}
+	var unreachables []string
+	err = svc.Disks.AggregatedList(projID).Pages(ctx, func(page *compute.DiskAggregatedList) error {
+		for scope, scoped := range page.Items {
+			if prev, ok := items[scope]; ok {
+				scoped.Disks = append(prev.Disks, scoped.Disks...)
+				if prev.Warning != nil && listingIncomplete(prev.Warning.Code) {
+					scoped.Warning = prev.Warning
+				}
+			}
+			if len(scoped.Disks) > 0 && scoped.Warning != nil && scoped.Warning.Code == "NO_RESULTS_ON_PAGE" {
+				scoped.Warning = nil
+			}
+			items[scope] = scoped
+		}
+		unreachables = append(unreachables, page.Unreachables...)
+		if res != nil && res.Warning != nil && (page.Warning == nil || listingIncomplete(res.Warning.Code)) {
+			page.Warning = res.Warning
+		}
+		res = page
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing GCP disks: %w", err)
 	}
 
-	res, err := svc.Disks.AggregatedList(projID).Do()
-
-	if err != nil {
-		return nil, err
-	}
-
+	slices.Sort(unreachables)
+	res.Items = items
+	res.Unreachables = slices.Compact(unreachables)
+	res.NextPageToken = ""
 	return res, nil
+}
+
+// listingIncomplete reports whether a disk listing warning means disks may be missing,
+// which a later page must not overwrite.
+func listingIncomplete(code string) bool {
+	return code == "PARTIAL_SUCCESS" || code == "UNREACHABLE"
 }
 
 // GetDisks returns the GCP disks backing PVs. Useful because sometimes k8s will not clean up PVs correctly. Requires a json config in /var/configs with key region.
 func (gcp *GCP) GetDisks() ([]byte, error) {
-	res, err := gcp.getAllDisks()
+	ctx, cancel := context.WithTimeout(context.Background(), env.GetDiskListingTimeout())
+	defer cancel()
+
+	res, err := gcp.getAllDisks(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +469,10 @@ func (gcp *GCP) isDiskOrphaned(disk *compute.Disk) (bool, error) {
 }
 
 func (gcp *GCP) GetOrphanedResources() ([]models.OrphanedResource, error) {
-	disks, err := gcp.getAllDisks()
+	ctx, cancel := context.WithTimeout(context.Background(), env.GetDiskListingTimeout())
+	defer cancel()
+
+	disks, err := gcp.getAllDisks(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -634,92 +680,24 @@ func (gcp *GCP) parsePage(r io.Reader, inputKeys map[string]models.Key, pvKeys m
 				usageType := strings.ToLower(product.Category.UsageType)
 				instanceType := strings.ToLower(product.Category.ResourceGroup)
 
-				if instanceType == "ssd" && strings.Contains(product.Description, "SSD backed") && !strings.Contains(product.Description, "Regional") { // TODO: support regional
-					lastRateIndex := len(product.PricingInfo[0].PricingExpression.TieredRates) - 1
-					var nanos float64
-					if lastRateIndex > -1 && len(product.PricingInfo) > 0 {
-						nanos = product.PricingInfo[0].PricingExpression.TieredRates[lastRateIndex].UnitPrice.Nanos
-					} else {
-						continue
-					}
-					hourlyPrice := (nanos * math.Pow10(-9)) / 730
-
-					for _, sr := range product.ServiceRegions {
-						region := sr
-						candidateKey := region + "," + "ssd"
-						if _, ok := pvKeys[candidateKey]; ok {
-							product.PV = &models.PV{
-								Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
-							}
-							gcpPricingList[candidateKey] = product
+				// Persistent disk capacity SKUs (all disk types, zonal and regional).
+				if product.Category != nil && product.Category.ResourceFamily == "Storage" {
+					if keyToken, ok := diskKeyTokenFromSKU(product.Description); ok {
+						hourlyPrice, ok := skuHourlyPricePerGiB(product)
+						if !ok {
 							continue
 						}
-					}
-					continue
-				} else if instanceType == "ssd" && strings.Contains(product.Description, "SSD backed") && strings.Contains(product.Description, "Regional") { // TODO: support regional
-					lastRateIndex := len(product.PricingInfo[0].PricingExpression.TieredRates) - 1
-					var nanos float64
-					if lastRateIndex > -1 && len(product.PricingInfo) > 0 {
-						nanos = product.PricingInfo[0].PricingExpression.TieredRates[lastRateIndex].UnitPrice.Nanos
-					} else {
+						for _, region := range product.ServiceRegions {
+							candidateKey := region + "," + keyToken
+							if _, ok := pvKeys[candidateKey]; ok {
+								product.PV = &models.PV{
+									Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
+								}
+								gcpPricingList[candidateKey] = product
+							}
+						}
 						continue
 					}
-					hourlyPrice := (nanos * math.Pow10(-9)) / 730
-
-					for _, sr := range product.ServiceRegions {
-						region := sr
-						candidateKey := region + "," + "ssd" + "," + "regional"
-						if _, ok := pvKeys[candidateKey]; ok {
-							product.PV = &models.PV{
-								Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
-							}
-							gcpPricingList[candidateKey] = product
-							continue
-						}
-					}
-					continue
-				} else if instanceType == "pdstandard" && !strings.Contains(product.Description, "Regional") { // TODO: support regional
-					lastRateIndex := len(product.PricingInfo[0].PricingExpression.TieredRates) - 1
-					var nanos float64
-					if lastRateIndex > -1 && len(product.PricingInfo) > 0 {
-						nanos = product.PricingInfo[0].PricingExpression.TieredRates[lastRateIndex].UnitPrice.Nanos
-					} else {
-						continue
-					}
-					hourlyPrice := (nanos * math.Pow10(-9)) / 730
-					for _, sr := range product.ServiceRegions {
-						region := sr
-						candidateKey := region + "," + "pdstandard"
-						if _, ok := pvKeys[candidateKey]; ok {
-							product.PV = &models.PV{
-								Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
-							}
-							gcpPricingList[candidateKey] = product
-							continue
-						}
-					}
-					continue
-				} else if instanceType == "pdstandard" && strings.Contains(product.Description, "Regional") { // TODO: support regional
-					lastRateIndex := len(product.PricingInfo[0].PricingExpression.TieredRates) - 1
-					var nanos float64
-					if lastRateIndex > -1 && len(product.PricingInfo) > 0 {
-						nanos = product.PricingInfo[0].PricingExpression.TieredRates[lastRateIndex].UnitPrice.Nanos
-					} else {
-						continue
-					}
-					hourlyPrice := (nanos * math.Pow10(-9)) / 730
-					for _, sr := range product.ServiceRegions {
-						region := sr
-						candidateKey := region + "," + "pdstandard" + "," + "regional"
-						if _, ok := pvKeys[candidateKey]; ok {
-							product.PV = &models.PV{
-								Cost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
-							}
-							gcpPricingList[candidateKey] = product
-							continue
-						}
-					}
-					continue
 				}
 
 				if (instanceType == "ram" || instanceType == "cpu") && strings.Contains(strings.ToUpper(product.Description), "CUSTOM") {
@@ -1119,6 +1097,7 @@ func (gcp *GCP) DownloadPricingData() error {
 	inputkeys := make(map[string]models.Key)
 
 	defaultRegion := "" // Sometimes, PVs may be missing the region label. In that case assume that they are in the same region as the nodes
+	nodeRegions := make(map[string]struct{})
 	for _, n := range nodeList {
 		labels := n.Labels
 		if _, ok := labels["cloud.google.com/gke-nodepool"]; ok { // The node is part of a GKE nodepool, so you're paying a cluster management cost
@@ -1128,33 +1107,13 @@ func (gcp *GCP) DownloadPricingData() error {
 		r, _ := util.GetRegion(labels)
 		if r != "" {
 			defaultRegion = r
+			nodeRegions[r] = struct{}{}
 		}
 		key := gcp.GetKey(labels, n)
 		inputkeys[key.Features()] = key
 	}
 
-	pvList := gcp.Clientset.GetAllPersistentVolumes()
-	storageClasses := gcp.Clientset.GetAllStorageClasses()
-	storageClassMap := make(map[string]map[string]string)
-	for _, storageClass := range storageClasses {
-		params := storageClass.Parameters
-		storageClassMap[storageClass.Name] = params
-		if storageClass.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" || storageClass.Annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true" {
-			storageClassMap["default"] = params
-			storageClassMap[""] = params
-		}
-	}
-
-	pvkeys := make(map[string]models.PVKey)
-	for _, pv := range pvList {
-		params, ok := storageClassMap[pv.Spec.StorageClassName]
-		if !ok {
-			log.DedupedWarningf(5, "Unable to find params for storageClassName %s", pv.Name)
-			continue
-		}
-		key := gcp.GetPVKey(pv, params, defaultRegion)
-		pvkeys[key.Features()] = key
-	}
+	pvkeys := gcp.pvPricingKeys(nodeRegions, defaultRegion)
 
 	reserved, err := gcp.getReservedInstances()
 	if err != nil {
@@ -1484,6 +1443,125 @@ func (gcp *GCP) getReservedInstances() ([]*GCPReservedInstance, error) {
 	return results, nil
 }
 
+// pvPricingKeys returns the PV pricing keys to request from the billing catalog: one for
+// each persistent volume in the cluster, plus every supported disk type in each of the
+// given regions. Pricing is downloaded again only for an unknown node type or on
+// /refreshPricing, so without the latter a PV whose disk type first appears after the
+// download would keep the default storage price until then.
+func (gcp *GCP) pvPricingKeys(regions map[string]struct{}, defaultRegion string) map[string]models.PVKey {
+	pvList := gcp.Clientset.GetAllPersistentVolumes()
+	storageClasses := gcp.Clientset.GetAllStorageClasses()
+	storageClassMap := make(map[string]map[string]string)
+	for _, storageClass := range storageClasses {
+		params := storageClass.Parameters
+		storageClassMap[storageClass.Name] = params
+		if storageClass.Annotations["storageclass.kubernetes.io/is-default-class"] == "true" || storageClass.Annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true" {
+			storageClassMap["default"] = params
+			storageClassMap[""] = params
+		}
+	}
+
+	pvkeys := make(map[string]models.PVKey)
+	for _, pv := range pvList {
+		params, ok := storageClassMap[pv.Spec.StorageClassName]
+		if !ok {
+			log.DedupedWarningf(5, "Unable to find params for storageClassName %s", pv.Name)
+			continue
+		}
+		key := gcp.GetPVKey(pv, params, defaultRegion)
+		pvkeys[key.Features()] = key
+	}
+
+	for region := range regions {
+		for _, dt := range gcpDiskTypes {
+			replicationTypes := []string{"none"}
+			if dt.hasRegional {
+				replicationTypes = append(replicationTypes, "regional-pd")
+			}
+			for _, rt := range replicationTypes {
+				key := &pvKey{
+					StorageClass:           dt.storageClassType,
+					StorageClassParameters: map[string]string{"type": dt.storageClassType, "replication-type": rt},
+					DefaultRegion:          region,
+				}
+				if _, ok := pvkeys[key.Features()]; !ok {
+					pvkeys[key.Features()] = key
+				}
+			}
+		}
+	}
+	return pvkeys
+}
+
+// gcpDiskType describes a Compute Engine disk type: the StorageClass "type" parameter
+// that provisions it, the token that represents it in PV pricing keys, and the
+// Cloud Billing Catalog description of its capacity SKU.
+type gcpDiskType struct {
+	storageClassType string // StorageClass parameter "type", e.g. "pd-balanced"
+	keyToken         string // token in PV pricing keys, e.g. "pdbalanced"
+	skuDescription   string // capacity SKU description, without the " in <location>" suffix
+	hasRegional      bool   // also sold as a regional disk, described as "Regional " + skuDescription
+}
+
+// gcpDiskTypes lists the disk types whose capacity is priced from the billing catalog.
+// Capacity only: provisioned IOPS and throughput charges (pd-extreme, Hyperdisk) are not included.
+// Note that the catalog files most of these under resourceGroup "SSD", so they are matched by
+// description, not by resource group.
+var gcpDiskTypes = []gcpDiskType{
+	{storageClassType: "pd-standard", keyToken: "pdstandard", skuDescription: "Storage PD Capacity", hasRegional: true},
+	{storageClassType: "pd-balanced", keyToken: "pdbalanced", skuDescription: "Balanced PD Capacity", hasRegional: true},
+	{storageClassType: "pd-ssd", keyToken: "ssd", skuDescription: "SSD backed PD Capacity", hasRegional: true},
+	{storageClassType: "pd-extreme", keyToken: "pdextreme", skuDescription: "Extreme PD Capacity"},
+	{storageClassType: "hyperdisk-balanced", keyToken: "hyperdiskbalanced", skuDescription: "Hyperdisk Balanced Capacity"},
+	{storageClassType: "hyperdisk-balanced-high-availability", keyToken: "hyperdiskbalancedha", skuDescription: "Hyperdisk Balanced High Availability Capacity"},
+	{storageClassType: "hyperdisk-extreme", keyToken: "hyperdiskextreme", skuDescription: "Hyperdisk Extreme Capacity"},
+	{storageClassType: "hyperdisk-ml", keyToken: "hyperdiskml", skuDescription: "Hyperdisk ML Capacity"},
+	{storageClassType: "hyperdisk-throughput", keyToken: "hyperdiskthroughput", skuDescription: "Hyperdisk Throughput Capacity"},
+}
+
+const regionalDiskKeySuffix = ",regional"
+
+// diskKeyTokenFromSKU returns the PV pricing key token for a disk capacity SKU description,
+// with ",regional" appended for regional disks, or false if the SKU is not disk capacity.
+// Descriptions are matched exactly, apart from a " in <location>" suffix, so that look-alikes
+// such as "Hyperdisk Balanced Capacity Confidential Mode" or "Extreme PD IOPS" don't match.
+func diskKeyTokenFromSKU(description string) (string, bool) {
+	matches := func(base string) bool {
+		return description == base || strings.HasPrefix(description, base+" in ")
+	}
+	for _, dt := range gcpDiskTypes {
+		if matches(dt.skuDescription) {
+			return dt.keyToken, true
+		}
+		if dt.hasRegional && matches("Regional "+dt.skuDescription) {
+			return dt.keyToken + regionalDiskKeySuffix, true
+		}
+	}
+	return "", false
+}
+
+// skuHourlyPricePerGiB converts a capacity SKU's monthly price per GiB (its last pricing tier)
+// to a price per GiB-hour.
+func skuHourlyPricePerGiB(product *GCPPricing) (float64, bool) {
+	if len(product.PricingInfo) == 0 || product.PricingInfo[0] == nil || product.PricingInfo[0].PricingExpression == nil {
+		return 0, false
+	}
+	rates := product.PricingInfo[0].PricingExpression.TieredRates
+	if len(rates) == 0 || rates[len(rates)-1] == nil || rates[len(rates)-1].UnitPrice == nil {
+		return 0, false
+	}
+	unitPrice := rates[len(rates)-1].UnitPrice
+	units := 0.0
+	if unitPrice.Units != "" {
+		var err error
+		units, err = strconv.ParseFloat(unitPrice.Units, 64)
+		if err != nil {
+			return 0, false
+		}
+	}
+	return (units + unitPrice.Nanos*1e-9) / 730, true
+}
+
 type pvKey struct {
 	ProviderID             string
 	Labels                 map[string]string
@@ -1517,15 +1595,18 @@ func (gcp *GCP) GetPVKey(pv *clustercache.PersistentVolume, parameters map[strin
 func (key *pvKey) Features() string {
 	// TODO: regional cluster pricing.
 	storageClass := key.StorageClassParameters["type"]
-	if storageClass == "pd-ssd" {
-		storageClass = "ssd"
-	} else if storageClass == "pd-standard" {
-		storageClass = "pdstandard"
+	hasRegional := true // unknown types keep the previous behavior
+	for _, dt := range gcpDiskTypes {
+		if dt.storageClassType == storageClass {
+			storageClass = dt.keyToken
+			hasRegional = dt.hasRegional
+			break
+		}
 	}
 	replicationType := ""
 	if rt, ok := key.StorageClassParameters["replication-type"]; ok {
-		if rt == "regional-pd" {
-			replicationType = ",regional"
+		if rt == "regional-pd" && hasRegional {
+			replicationType = regionalDiskKeySuffix
 		}
 	}
 	region, _ := util.GetRegion(key.Labels)
