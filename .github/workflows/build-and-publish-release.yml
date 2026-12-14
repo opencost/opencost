@@ -180,6 +180,7 @@ jobs:
     permissions:
       contents: read
       attestations: read
+      packages: read # install-crane logs crane in to ghcr.io with this token
     env:
       RELEASE_VERSION: ${{ needs.build-and-publish-opencost.outputs.release_version }}
       IMAGE_REPO: ${{ needs.build-and-publish-opencost.outputs.image_repo }}
@@ -198,8 +199,18 @@ jobs:
         with:
           cosign-release: v3.1.6
 
+      # This job runs only for a tag push, so the workflow's commit is the
+      # release commit.
+      - name: Check out the install-crane action
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: .github/actions/install-crane
+          persist-credentials: false
+
       - name: Install crane
-        uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
+        uses: ./.github/actions/install-crane
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check that the release tags point at the signed digest
         run: |
@@ -255,6 +266,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: read # install-crane logs crane in to ghcr.io with this token
     env:
       RELEASE_VERSION: ${{ needs.build-and-publish-opencost.outputs.release_version }}
       IMAGE_REPO: ${{ needs.build-and-publish-opencost.outputs.image_repo }}
@@ -272,7 +284,9 @@ jobs:
           persist-credentials: false
 
       - name: Install crane
-        uses: imjasonh/setup-crane@59c71e96a00b28651f10369ba3359a6d730740a0 # v0.6
+        uses: ./.github/actions/install-crane
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build the release OpenVEX document
         id: vex
