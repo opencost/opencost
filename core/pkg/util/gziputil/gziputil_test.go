@@ -130,6 +130,29 @@ func TestLimitReaderMaxInt64(t *testing.T) {
 	}
 }
 
+// TestLimitReaderNearMaxInt64 starts a reader one byte short of a math.MaxInt64 limit, which
+// cannot be reached by reading, to check that the byte count does not overflow.
+func TestLimitReaderNearMaxInt64(t *testing.T) {
+	var le *LimitError
+	r := &limitedReader{r: strings.NewReader("ab"), limit: math.MaxInt64, read: math.MaxInt64 - 1}
+	buf := make([]byte, 10)
+	n, err := r.Read(buf)
+	if n != 1 || !errors.As(err, &le) || le.Limit != math.MaxInt64 {
+		t.Fatalf("first read = (%d, %v), want (1, *LimitError)", n, err)
+	}
+	n, err = r.Read(buf)
+	if n != 0 || !errors.As(err, &le) {
+		t.Fatalf("second read = (%d, %v), want (0, *LimitError)", n, err)
+	}
+
+	// Exactly at the limit is not an error.
+	r = &limitedReader{r: strings.NewReader("a"), limit: math.MaxInt64, read: math.MaxInt64 - 1}
+	got, err := io.ReadAll(r)
+	if err != nil || string(got) != "a" {
+		t.Fatalf("at the limit: got (%q, %v), want (\"a\", nil)", got, err)
+	}
+}
+
 func TestNewReader(t *testing.T) {
 	for _, tt := range sizes {
 		t.Run(tt.name, func(t *testing.T) {

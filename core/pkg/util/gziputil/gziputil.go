@@ -24,10 +24,12 @@ func (e *LimitError) Error() string {
 }
 
 // limitedReader reads from r and returns a *LimitError once r yields more than limit bytes.
+// read never exceeds limit; exceeded records that r went past it.
 type limitedReader struct {
-	r     io.Reader
-	limit int64
-	read  int64
+	r        io.Reader
+	limit    int64
+	read     int64
+	exceeded bool
 }
 
 // LimitReader returns a reader that yields the first limit bytes of r. When r holds more than
@@ -41,20 +43,24 @@ func LimitReader(r io.Reader, limit int64) io.Reader {
 }
 
 func (l *limitedReader) Read(p []byte) (int, error) {
-	if l.read > l.limit {
+	if l.exceeded {
 		return 0, &LimitError{Limit: l.limit}
 	}
-	// Read at most one byte past the limit: enough to tell whether there is more. remaining is
-	// not negative here, and adding the extra byte only after the comparison means no limit, up to
-	// math.MaxInt64, can overflow.
-	if remaining := l.limit - l.read; int64(len(p)) > remaining {
+	// remaining is never negative, because read never exceeds limit. Read at most one byte past
+	// it: enough to tell whether there is more. remaining+1 cannot overflow, because it is at most
+	// len(p). Comparing n with remaining, rather than adding n to read first, keeps read from
+	// overflowing for any limit up to math.MaxInt64.
+	remaining := l.limit - l.read
+	if int64(len(p)) > remaining {
 		p = p[:remaining+1]
 	}
 	n, err := l.r.Read(p)
-	l.read += int64(n)
-	if l.read > l.limit {
-		return n - int(l.read-l.limit), &LimitError{Limit: l.limit}
+	if int64(n) > remaining {
+		l.read = l.limit
+		l.exceeded = true
+		return int(remaining), &LimitError{Limit: l.limit}
 	}
+	l.read += int64(n)
 	return n, err
 }
 
