@@ -433,7 +433,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         (output / "collector-live-requests.txt").write_text(logs.stdout + logs.stderr, encoding="utf-8")
         if "url:/api/v1/nodes/node-000000/proxy/stats/summary" not in logs.stdout + logs.stderr:
             raise ValueError("Collector did not request the kubelet summary path")
-        (output / "bingen-results.json").write_text(json.dumps({"results": [{"output": "collector-wal", "source": "collector", "status": "failed", "detail": "live update checks ran; restore and downstream validation are not yet implemented"}]}, indent=2) + "\n", encoding="utf-8")
+        (output / "bingen-results.json").write_text(json.dumps({"results": [{"output": "collector-wal", "source": "collector", "status": "failed", "detail": "live update checks ran; restore and downstream validation did not complete"}]}, indent=2) + "\n", encoding="utf-8")
     if scenario == "spot-price":
         spot_config = json.loads((context / "default.json").read_text(encoding="utf-8"))
         spot_config.update({"spotLabel": "cost.example.com/lifecycle", "spotLabelValue": "spot"})
@@ -596,48 +596,6 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         control[control.index("--csv") + 1] = str(output / "export.csv")
         run(*control)
     run(*validator)
-    if bingen_export:
-        exporter = cluster_name + "-bingen-export"
-        create(exporter, "--tmpfs", "/tmp", "-e", "KUBECONFIG=/kubeconfig", "-e", "KUBERNETES_PORT=1",
-               "-e", "INGEST_POD_UID=true", "-e", f'PROMETHEUS_QUERY_RESOLUTION_SECONDS={scenario_inputs.get("resolution_seconds", 300)}',
-               "-e", "CLUSTER_ID=pilot", "-e", "USE_CUSTOM_PROVIDER=true", "-e", "CONFIG_PATH=/models",
-               "-e", f"COLLECTOR_DATA_SOURCE_ENABLED={'true' if source == 'collector' else 'false'}",
-               "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", *extra_env,
-               "--entrypoint", "/bingen-export", image_tag, "--anchor", anchor,
-               "--cluster-name", "pilot", "--output", "/bingen-output")
-        run("docker", "cp", str(temporary / "helper-config"), f"{exporter}:/kubeconfig")
-        export_binary = temporary / "bingen-export"
-        shutil.copyfile(bingen_export, export_binary)
-        export_binary.chmod(0o755)
-        run("docker", "cp", str(export_binary), f"{exporter}:/bingen-export")
-        if source == "collector":
-            run("docker", "cp", str(wal / "Opencost"), f"{exporter}:/models/Opencost")
-        try:
-            run("docker", "start", "-a", exporter)
-        finally:
-            subprocess.run(("docker", "cp", f"{exporter}:/bingen-output", str(output / "bingen-output")), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        run(sys.executable, str(ROOT / "verify_bingen.py"), "--output", str(output), "--decoder", str(bingen_inspect))
-        if scenario == "baseline":
-            result_path = output / "bingen-results.json"
-            results = json.loads(result_path.read_text(encoding="utf-8"))
-            try:
-                if not native_replay_agent:
-                    raise ValueError("native KubeModel check requires the dedicated replay agent")
-                native_image = cluster_name + "-native-agent:local"
-                shutil.copyfile(native_replay_agent, context / "opencost")
-                (context / "opencost").chmod(0o755)
-                run("docker", "build", "--network", "none", "--tag", native_image, str(context))
-                image_tags.append(native_image)
-                check_native(run, env, create, containers, cluster_name, network, temporary, output, images,
-                             native_image, source, stats if source == "collector" else None, scenario_fixture, bingen_inspect,
-                             json.loads((output / "scenario.json").read_text(encoding="utf-8")))
-            except Exception as error:
-                results["results"].append({"output": "native-kubemodel", "source": source, "status": "failed", "detail": f"{type(error).__name__}: {error}"})
-                raise
-            else:
-                results["results"].append({"output": "native-kubemodel", "source": source, "status": "passed", "detail": "native agent export passed the independent full-model validator for a completed UTC hour"})
-            finally:
-                result_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     if restart_check and not csv_disabled:
         before_restart = run("docker", "logs", agent, capture_output=True, text=True)
         run("docker", "restart", agent, stdout=subprocess.DEVNULL)
@@ -662,6 +620,51 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
             print("EXPECTED FAILURE issue #4374: native CSV restart appended the incomplete current UTC day")
         else:
             print("Native CSV remained unchanged after restart")
+    if bingen_export:
+        exporter = cluster_name + "-bingen-export"
+        create(exporter, "--tmpfs", "/tmp", "-e", "KUBECONFIG=/kubeconfig", "-e", "KUBERNETES_PORT=1",
+               "-e", "INGEST_POD_UID=true", "-e", f'PROMETHEUS_QUERY_RESOLUTION_SECONDS={scenario_inputs.get("resolution_seconds", 300)}',
+               "-e", "CLUSTER_ID=pilot", "-e", "USE_CUSTOM_PROVIDER=true", "-e", "CONFIG_PATH=/models",
+               "-e", f"COLLECTOR_DATA_SOURCE_ENABLED={'true' if source == 'collector' else 'false'}",
+               "-e", f"PROMETHEUS_SERVER_ENDPOINT=http://{prometheus}:9090", *extra_env,
+               "--entrypoint", "/bingen-export", image_tag, "--anchor", anchor,
+               "--cluster-name", "pilot", "--output", "/bingen-output")
+        run("docker", "cp", str(temporary / "helper-config"), f"{exporter}:/kubeconfig")
+        export_binary = temporary / "bingen-export"
+        shutil.copyfile(bingen_export, export_binary)
+        export_binary.chmod(0o755)
+        run("docker", "cp", str(export_binary), f"{exporter}:/bingen-export")
+        if source == "collector":
+            run("docker", "cp", str(wal / "Opencost"), f"{exporter}:/models/Opencost")
+        try:
+            run("docker", "start", "-a", exporter)
+        finally:
+            subprocess.run(("docker", "cp", f"{exporter}:/bingen-output", str(output / "bingen-output")), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run(sys.executable, str(ROOT / "verify_bingen.py"), "--output", str(output), "--decoder", str(bingen_inspect))
+        if scenario == "baseline":
+            current = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            if current != anchor_time:
+                raise ValueError("anchor-bound checks crossed UTC midnight")
+            result_path = output / "bingen-results.json"
+            results = json.loads(result_path.read_text(encoding="utf-8"))
+            try:
+                if not native_replay_agent:
+                    raise ValueError("native KubeModel check requires the dedicated replay agent")
+                native_image = cluster_name + "-native-agent:local"
+                shutil.copyfile(native_replay_agent, context / "opencost")
+                (context / "opencost").chmod(0o755)
+                run("docker", "build", "--network", "none", "--tag", native_image, str(context))
+                image_tags.append(native_image)
+                check_native(run, env, create, containers, cluster_name, network, temporary, output, images,
+                             native_image, source, stats if source == "collector" else None, scenario_fixture, bingen_inspect,
+                             json.loads((output / "scenario.json").read_text(encoding="utf-8")))
+            except Exception as error:
+                results["results"].append({"output": "native-kubemodel", "source": source, "status": "failed", "detail": f"{type(error).__name__}: {error}"})
+                raise
+            else:
+                results["results"].append({"output": "native-kubemodel", "source": source, "status": "passed", "detail": "native agent export passed the independent full-model validator for a completed UTC hour"})
+            finally:
+                result_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     if scenario == "prometheus-backend-error":
         run("docker", "stop", "--time", "10", prometheus, stdout=subprocess.DEVNULL)
         error_start = (anchor_time - datetime.timedelta(hours=23, minutes=55)).strftime("%Y-%m-%dT%H:%M:%SZ")

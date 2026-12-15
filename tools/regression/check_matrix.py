@@ -74,10 +74,8 @@ def main():
         seen_outputs.add(key)
         output_states[key] = output["status"]
         if output["status"] == "expected-failure":
-            if output["output"] != "network-insight" or output["check"] != f"cluster-{output['source']}-network-cost" or not output["detail"].startswith("issue #4375: "):
-                raise ValueError(f"unrecognized Bingen expected failure: {output!r}")
-            print(f"{output['check']}/{output['output']}/{output['source']}: expected failure: {output['detail']}")
-        elif output["status"] == "failed":
+            raise ValueError(f"unrecognized Bingen expected failure: {output!r}")
+        if output["status"] == "failed":
             errors.append(f"{output['check']}/{output['output']}/{output['source']}: {output['detail']}")
     for case in cases:
         if case["status"] != "implemented" or not case.get("bingenOutputs"):

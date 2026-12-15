@@ -10,7 +10,7 @@ from pathlib import Path
 from bingen_baseline import validate_allocation_and_asset, validate_independent_allocation_and_asset
 from bingen_controls import check_controls
 from bingen_kubemodel import validate_kubemodel
-from bingen_network import validate_network_with_known_defect
+from bingen_network import validate_network
 from bingen_readback import read_compute_store
 
 
@@ -30,13 +30,13 @@ def main():
         decoded = read_compute_store(store, args.decoder, scenario["anchor"], scenario["clusterUid"], output / "bingen-decoded")
         validate_independent_allocation_and_asset(decoded, fixture, scenario)
         validate_kubemodel(decoded["kubemodel"], fixture, scenario)
-        network_failure = validate_network_with_known_defect(decoded, fixture, scenario)
+        validate_network(decoded, fixture, scenario)
         start = (datetime.datetime.fromisoformat(scenario["anchor"].replace("Z", "+00:00")) - datetime.timedelta(days=1)).date().isoformat()
         with (output / "export.csv").open(newline="", encoding="utf-8") as stream:
             rows = [row for row in csv.DictReader(stream) if row["Date"] == start]
         if len(rows) != 1:
             raise ValueError(f"completed-day CSV rows: expected 1, got {len(rows)}")
-        validate_allocation_and_asset(decoded, fixture, scenario, load("allocation.json"), load("summary.json"), load("assets.json"), rows[0])
+        validate_allocation_and_asset(decoded, fixture, scenario, load("allocation.json"), load("summary.json"), load("assets.json"), rows[0], load("allocation-idle-node.json"))
         paths = {
             "allocation": next(store.glob("federated/pilot/etl/bingen/allocations/1d/*")),
             "asset": next(store.glob("federated/pilot/etl/bingen/assets/1d/*")),
@@ -50,14 +50,10 @@ def main():
             "kubemodel": (lambda values: validate_kubemodel(values["kubemodel"], fixture, scenario), "KubeModel cluster uid"),
         }
         if scenario["scenario"] == "network-cost":
-            controls["network-insight"] = (lambda values: validate_network_with_known_defect(values, fixture, scenario), "network workload namespace")
+            controls["network-insight"] = (lambda values: validate_network(values, fixture, scenario), "network workload namespace")
         for kind, (validator, rejection) in controls.items():
             check_controls(args.decoder, kind, paths[kind], decoded, validator, rejection, output / "bingen-controls" / kind)
-            status = "expected-failure" if kind == "network-insight" and network_failure else "passed"
-            record(kind, status, network_failure["assertion"] if status == "expected-failure" else "independent values, corruption and wrong-value controls checked")
-        if network_failure:
-            with (output / "expected-failures.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(network_failure) + "\n")
+            record(kind, "passed", "independent values, corruption and wrong-value controls checked")
     except Exception as error:
         record("compute-export", "failed", f"{type(error).__name__}: {error}")
         raise

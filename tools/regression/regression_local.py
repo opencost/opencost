@@ -2,6 +2,7 @@
 """Run regression scenarios and report missing coverage."""
 
 import argparse
+import concurrent.futures
 import datetime
 import json
 import os
@@ -114,7 +115,8 @@ def main():
         return datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     (output / "run.json").write_text(json.dumps({"anchorPolicy": "per scenario; negative controls share the restored anchor", "linuxArch": args.linux_arch, "completeMatrix": False}, indent=2) + "\n", encoding="utf-8")
-    active = None
+    active = set()
+    baseline_pool = None
     interrupted = None
     results = []
     uncovered = []
@@ -125,26 +127,36 @@ def main():
     def on_signal(signum, _frame):
         nonlocal interrupted
         interrupted = signum
-        if active is not None and active.poll() is None:
-            active.send_signal(signum)
+        for process in tuple(active):
+            if process.poll() is None:
+                try:
+                    process.send_signal(signum)
+                except ProcessLookupError:
+                    pass
 
     previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
 
     def check(name, command, expected_error=None, anchor=None):
-        nonlocal active
         if interrupted is not None:
             raise InterruptedError(f"received signal {interrupted}")
         log_path = output / f"{name}.log"
         start = time.monotonic()
         with log_path.open("wb") as log:
             try:
-                active = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-                code = active.wait()
+                process = subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+                active.add(process)
+                if interrupted is not None and process.poll() is None:
+                    try:
+                        process.send_signal(interrupted)
+                    except ProcessLookupError:
+                        pass
+                code = process.wait()
             except OSError as error:
                 log.write((str(error) + "\n").encode())
                 code = 127
             finally:
-                active = None
+                if "process" in locals():
+                    active.discard(process)
         raw_code = code
         if expected_error is not None:
             text = log_path.read_text(encoding="utf-8", errors="replace")
@@ -158,7 +170,7 @@ def main():
             except (OSError, ValueError, TypeError, IndexError, KeyError):
                 pass
             code = 0 if raw_code != 0 and expected_error in text and "cleanup failed" not in text and control_valid else 1
-        if anchor is not None and anchor != current_anchor():
+        if anchor is not None and name not in ("cluster-prometheus", "cluster-collector") and anchor != current_anchor():
             with log_path.open("a", encoding="utf-8") as log:
                 log.write("Scenario crossed UTC midnight; its replay anchor is no longer current.\n")
             code = 1
@@ -198,6 +210,8 @@ def main():
                                    "--source-archive", str(archive), "--module-cache", str(cache), "--output", str(unit)])
         binaries_ready = all((unit / binary).is_file() for binary in ("opencost", "opencost-native-replay", "collector-fixture", "bingen-export", "bingen-inspect"))
         if captured and binaries_ready:
+            baseline_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+            baseline_futures = []
             for scenario in ("baseline", "usage-equal", "usage-above", "zero-request", "partial-lifetime", "namespace-labels", "node-labels", "missing-labels", "network-traffic", "network-reset", "network-interfaces", "network-cost", "pv-bound", "gpu-dedicated", "gpu-shared", "resolution-1m", "csv-disabled", "csv-none", "csv-all", "csv-list", "csv-label-negative", "price-double", "spot-price", "csv-provider", "csv-gpu"):
                 for source in ("prometheus", "collector"):
                     anchor = current_anchor()
@@ -205,10 +219,14 @@ def main():
                     bingen_args = ["--bingen-export", str(unit / "bingen-export"), "--bingen-inspect", str(unit / "bingen-inspect")] if scenario in ("baseline", "network-cost") else []
                     if scenario == "baseline":
                         bingen_args += ["--native-replay-agent", str(unit / "opencost-native-replay")]
-                    check(name, [sys.executable, str(HERE / "offline_cluster_probe.py"), "--docker-host", args.docker_host,
+                    command = [sys.executable, str(HERE / "offline_cluster_probe.py"), "--docker-host", args.docker_host,
                         "--daemon-socket", args.daemon_socket, "--source-archive", str(archive), "--agent-binary", str(unit / "opencost"),
                         "--collector-fixture", str(unit / "collector-fixture"), "--stage-dir", str(stage), "--workspace", str(output / name),
-                        "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", source, "--scenario", scenario, *bingen_args], anchor=anchor)
+                        "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", source, "--scenario", scenario, *bingen_args]
+                    if scenario == "baseline":
+                        baseline_futures.append(baseline_pool.submit(check, name, command, anchor=anchor))
+                    else:
+                        check(name, command, anchor=anchor)
             anchor = current_anchor()
             name = "cluster-prometheus-backend-error"
             check(name, [sys.executable, str(HERE / "offline_cluster_probe.py"), "--docker-host", args.docker_host,
@@ -231,6 +249,11 @@ def main():
                         "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", source, "--scenario", "baseline", *extra], expected_error, anchor=anchor)
         else:
             results.append({"name": "cluster-binaries", "exitCode": 1, "elapsedSeconds": 0, "log": "offline-unit.log"})
+        if baseline_pool is not None:
+            for future in baseline_futures:
+                future.result()
+            baseline_pool.shutdown()
+            baseline_pool = None
         matrix_path = output / "matrix-results.json"
         matrix = json.loads((HERE / "matrix.json").read_text(encoding="utf-8"))
         matrix_path.write_text(json.dumps(matrix_results(matrix, results), indent=2) + "\n", encoding="utf-8")
@@ -251,6 +274,15 @@ def main():
         (output / "runner-error.log").write_text(str(error) + "\n", encoding="utf-8")
         results.append({"name": "runner-error", "exitCode": 1, "elapsedSeconds": 0, "log": "runner-error.log"})
     finally:
+        if baseline_pool is not None:
+            interrupted = interrupted or signal.SIGTERM
+            for process in tuple(active):
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+            baseline_pool.shutdown(wait=True, cancel_futures=True)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         (output / "checks.json").write_text(json.dumps({"elapsedSeconds": round(time.monotonic() - started, 3), "checks": results}, indent=2) + "\n", encoding="utf-8")

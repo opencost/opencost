@@ -116,7 +116,7 @@ class MatrixResultTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('unsupported scenario cannot pass', result.stderr)
 
-    def test_network_bingen_known_defect_is_reported_not_passed(self):
+    def test_network_bingen_old_defect_is_not_accepted(self):
         matrix = json.loads((HERE / 'matrix.json').read_text(encoding='utf-8'))
         report = RUNNER.matrix_results(matrix, [{
             'name': 'cluster-prometheus-network-cost', 'exitCode': 0,
@@ -128,8 +128,7 @@ class MatrixResultTest(unittest.TestCase):
             path.write_text(json.dumps(report), encoding='utf-8')
             result = subprocess.run([sys.executable, str(HERE / 'check_matrix.py'), '--results', str(path), '--implemented-only'], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('cluster-prometheus-network-cost/network-insight/prometheus: expected failure: issue #4375', result.stdout)
-            self.assertIn('bingen-network-insights/prometheus: expected failure', result.stdout)
+            self.assertIn('unrecognized Bingen expected failure', result.stderr)
 
     def test_gate_rejects_an_unrecognized_bingen_expected_failure(self):
         report = {'results': [], 'bingenOutputs': [{
@@ -152,22 +151,23 @@ class MatrixResultTest(unittest.TestCase):
         cases = {(row['id'], row['source']): row['status'] for row in result['results']}
         self.assertEqual(cases[('bingen-kubemodel', 'prometheus')], 'missing')
 
-    def test_network_bingen_junit_is_skipped_not_passed(self):
+    def test_network_bingen_junit_reports_failure_not_passed(self):
         checks = [{
             'name': 'cluster-prometheus-network-cost', 'exitCode': 0, 'elapsedSeconds': 1.2, 'log': 'cluster-prometheus-network-cost.log',
             'bingenResults': [
                 {'output': 'allocation', 'source': 'prometheus', 'status': 'passed', 'detail': 'independent values checked'},
-                {'output': 'network-insight', 'source': 'prometheus', 'status': 'expected-failure', 'detail': 'issue #4375: bytes are GiB'},
+                {'output': 'network-insight', 'source': 'prometheus', 'status': 'failed', 'detail': 'wrong network bytes'},
             ],
         }]
         tree = RUNNER.build_junit(checks, [], [], ['bingen-collector-wal/prometheus'])
         root = tree.getroot()
         self.assertEqual(root.get('tests'), '4')
-        self.assertEqual(root.get('skipped'), '2')
+        self.assertEqual(root.get('skipped'), '1')
+        self.assertEqual(root.get('failures'), '1')
         cases = {case.get('name'): case for case in root.findall('testcase')}
         network = cases['cluster-prometheus-network-cost: bingen-network-insight/prometheus']
-        self.assertEqual(network.find('skipped').get('message'), 'issue #4375: bytes are GiB')
-        self.assertIsNone(network.find('failure'))
+        self.assertEqual(network.find('failure').get('message'), 'wrong network bytes')
+        self.assertIsNone(network.find('skipped'))
         self.assertIsNone(cases['cluster-prometheus-network-cost: bingen-allocation/prometheus'].find('skipped'))
         self.assertIsNotNone(cases['unsupported: bingen-collector-wal/prometheus'].find('skipped'))
 

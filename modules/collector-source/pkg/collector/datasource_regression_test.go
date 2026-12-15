@@ -2,15 +2,15 @@ package collector
 
 import "testing"
 
-func TestNativeReplayIsolationKeepsDefaultScraping(t *testing.T) {
+func TestLiveScrapeEnabledForReplayFlag(t *testing.T) {
 	original := regressionReplayOnly
 	defer func() { regressionReplayOnly = original }()
 	regressionReplayOnly = ""
 	if !liveScrapeEnabled() {
-		t.Fatal("ordinary agent builds must retain live Collector scraping")
+		t.Fatal("empty replay flag must enable live scraping")
 	}
 	regressionReplayOnly = "true"
 	if liveScrapeEnabled() {
-		t.Fatal("the dedicated native replay agent must not mix live scrapes with replay")
+		t.Fatal("true replay flag must disable live scraping")
 	}
 }

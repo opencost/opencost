@@ -74,12 +74,17 @@ def validate_independent_allocation_and_asset(decoded, fixture, scenario):
     node_total = asset["CPUCost"] + asset["RAMCost"]
     _number("workload CPU and RAM total", workload, expected["cpu_cost"] + expected["memory_cost"])
     _number("node total", node_total, expected["node_total"])
-    _number("workload plus fixture idle", workload + expected["idle_total"], node_total)
     return window, allocation, asset_key, asset, properties, pod, container
 
 
-def validate_allocation_and_asset(decoded, fixture, scenario, api_allocation, api_summary, api_assets, csv_row):
+def validate_allocation_and_asset(decoded, fixture, scenario, api_allocation, api_summary, api_assets, csv_row, api_idle):
     window, allocation, asset_key, asset, properties, pod, container = validate_independent_allocation_and_asset(decoded, fixture, scenario)
+    _equal("idle API status", api_idle["code"], 200)
+    _equal("idle API set count", len(api_idle["data"]), 1)
+    idle = api_idle["data"][0]["__idle__"]
+    _equal("idle API window", idle["window"], window)
+    for component, raw in (("cpuCost", "CPUCost"), ("ramCost", "RAMCost")):
+        _number(f"node {component} less workload equals idle", idle[component], _api_rounded(asset[raw] - allocation[component]), 1e-9)
     _equal("allocation API status", api_allocation["code"], 200)
     _equal("allocation API set count", len(api_allocation["data"]), 1)
     api_key = f"default/{pod}/{container}"

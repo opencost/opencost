@@ -5,20 +5,24 @@ on:
   merge_group:
     types: [checks_requested]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 300
     env:
       DOCKER_HOST: unix:///var/run/docker.sock
     steps:
-      - uses: actions/checkout@v6.0.2
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache: false
@@ -34,7 +38,7 @@ jobs:
           python3 tools/regression/regression_local.py --docker-host "$DOCKER_HOST" --stage-dir "$REGRESSION_WORKSPACE/stage" --module-cache "$REGRESSION_WORKSPACE/go-modules" --workspace "$REGRESSION_WORKSPACE" --output "$REGRESSION_WORKSPACE/results" --linux-arch amd64 --implemented-only
       - name: Retain results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: local-regression-results
           path: |
