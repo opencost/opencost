@@ -144,3 +144,57 @@ func TestAllocationSet_AggregateBy_ShareEvenWithPartialFilter(t *testing.T) {
 		})
 	}
 }
+
+// A negative cost (e.g. a credit) in a partially filtered group must not make
+// the shares of disjoint filters add up to more than the group's share.
+func TestAllocationSet_AggregateBy_ShareEvenWithPartialFilterAndNegativeCost(t *testing.T) {
+	start := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
+
+	newSet := func() *AllocationSet {
+		as := NewAllocationSet(start, start.Add(time.Hour))
+		for _, p := range []struct{ ns, pod string }{
+			{"team-a", "a1"}, {"team-a", "a2"}, {"team-a", "a3"}, {"team-b", "b1"}, {"monitoring", "m1"},
+		} {
+			props := &AllocationProperties{
+				Cluster:   "cluster1",
+				Node:      "node1",
+				Namespace: p.ns,
+				Pod:       p.pod,
+				Container: "main",
+			}
+			alloc := NewMockUnitAllocation("cluster1/node1/"+p.ns+"/"+p.pod+"/main", start, time.Hour, props)
+			if p.pod == "a3" {
+				// a credit: the allocation's total cost becomes negative
+				alloc.CPUCost -= 2 * alloc.TotalCost()
+			}
+			as.Set(alloc)
+		}
+		return as
+	}
+	monitoringCost := newSet().Allocations["cluster1/node1/monitoring/m1/main"].TotalCost()
+
+	sum := 0.0
+	for _, pod := range []string{"a1", "a2", "a3"} {
+		as := newSet()
+		err := as.AggregateBy([]string{AllocationNamespaceProp}, &AllocationAggregationOptions{
+			Share:            ops.Eq(allocation.FieldNamespace, "monitoring"),
+			SharedNamespaces: []string{"monitoring"},
+			ShareSplit:       ShareEven,
+			ShareIdle:        ShareNone,
+			Filter:           ops.Eq(allocation.FieldPod, pod),
+		})
+		if err != nil {
+			t.Fatalf("AggregateBy: %v", err)
+		}
+		if teamA, ok := as.Allocations["team-a"]; ok {
+			if teamA.SharedCost < 0 {
+				t.Errorf("pod %s: negative shared cost %.6f", pod, teamA.SharedCost)
+			}
+			sum += teamA.SharedCost
+		}
+	}
+	// team-a's share of the two groups is half of monitoring
+	if want := monitoringCost / 2; math.Abs(sum-want) > 1e-9 {
+		t.Errorf("shared cost over disjoint filters = %.6f, want team-a's share %.6f", sum, want)
+	}
+}

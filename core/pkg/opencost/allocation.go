@@ -1997,6 +1997,34 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 		}
 	}
 
+	// (6b) Shared allocations never pass through the filter in step 3, so
+	// their idle filtration coefficients are still complete. Their cost is
+	// distributed over the results in step 8, though, and only the part that
+	// goes to the retained results stays in a filtered response. Scale their
+	// idle filtration coefficients by that same part, so that disjoint filters
+	// do not each keep the full idle cost of the shared workloads.
+	if idleFiltrationCoefficients != nil && shareSet.Length() > 0 {
+		retained := 0.0
+		for name := range aggSet.Allocations {
+			if coeff, ok := shareCoefficients[name]; ok {
+				retained += coeff
+			}
+		}
+		retained = math.Max(0, math.Min(1, retained))
+
+		for _, sharedAlloc := range shareSet.Allocations {
+			idleId, err := sharedAlloc.getIdleId(options)
+			if err != nil {
+				continue
+			}
+			if resourceCoeffs, ok := idleFiltrationCoefficients[idleId][sharedAlloc.Name]; ok {
+				for resource := range resourceCoeffs {
+					resourceCoeffs[resource] *= retained
+				}
+			}
+		}
+	}
+
 	// groupingIdleFiltrationCoeffs is used to track per-resource idle
 	// coefficients on a cluster-by-cluster or node-by-node basis depending
 	// on the IdleByNode option. It is, essentially, an aggregation of
@@ -2287,10 +2315,14 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 				group = &evenGroup{}
 				evenGroups[name] = group
 			}
-			group.cost += cost
+			// Only positive costs weigh: a negative cost (e.g. a credit)
+			// would make the matched fractions of disjoint filters add up to
+			// more than the group's share.
+			weight := math.Max(0, cost)
+			group.cost += weight
 			group.count++
 			if matches {
-				group.matchedCost += cost
+				group.matchedCost += weight
 				group.matchedCount++
 			}
 			continue
@@ -2314,8 +2346,8 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 
 	if shareType == ShareEven && len(evenGroups) > 0 {
 		// Each group's even share is prorated to the fraction of the group
-		// that passes the filter (by cost, or by allocation count for a group
-		// without cost). The remainder goes to "__filtered__", which is
+		// that passes the filter (by positive cost, or by allocation count
+		// for a group without positive cost). The remainder goes to "__filtered__", which is
 		// dropped, so disjoint filters never count the same share twice.
 		total = float64(len(evenGroups))
 		for name, group := range evenGroups {
@@ -2326,8 +2358,6 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 				} else {
 					fraction = float64(group.matchedCount) / float64(group.count)
 				}
-				// guard against negative costs (e.g. credits) within a group
-				fraction = math.Max(0, math.Min(1, fraction))
 			}
 			if fraction > 0 {
 				coeffs[name] = fraction
