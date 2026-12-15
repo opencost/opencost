@@ -693,7 +693,7 @@ func queryActiveTime(ctx *Context, start, end time.Time) (map[string]float64, er
 
 	query := fmt.Sprintf(`
 		avg by (model_name, namespace) (
-			avg_over_time((%s > 0)[%ds:] @ %d)
+			avg_over_time((%s > bool 0)[%ds:] @ %d)
 		) * %d
 	`, clusterScopedMetric(ctx, "vllm:num_requests_running"), windowSeconds, endUnix, windowSeconds)
 

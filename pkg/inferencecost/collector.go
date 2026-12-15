@@ -939,9 +939,6 @@ func busyFraction(mc *InferenceCost) float64 {
 // call. The counts are returned rather than stored on the Collector because the
 // Collector is shared with concurrent API queries, which would overwrite them.
 func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *source.InferenceDimensionResult) ([]*InferenceCost, map[string]float64) {
-	if len(modelCosts) == 0 {
-		return nil, map[string]float64{}
-	}
 	if dimTokens == nil {
 		dimTokens = &source.InferenceDimensionResult{
 			Values: make(map[source.InferenceDimensionKey]*source.InferenceDimensionTokens),

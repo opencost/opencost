@@ -453,27 +453,28 @@ func TestExporter_CoverageAndEstimatedShare(t *testing.T) {
 	}
 }
 
-// TestExporter_IdentityCoverage_EmptyWorkloadOrTenantExcluded verifies that
-// empty WorkloadID or TenantID is not counted as real identity in identity coverage.
-func TestExporter_IdentityCoverage_EmptyWorkloadOrTenantExcluded(t *testing.T) {
+// TestExporter_IdentityCoverage_MissingWorkloadOrTenantExcluded verifies that
+// configured-but-missing WorkloadID (__unidentified__) or TenantID is not counted
+// as real identity in identity coverage.
+func TestExporter_IdentityCoverage_MissingWorkloadOrTenantExcluded(t *testing.T) {
 	e, reg := newTestExporter(t)
 	now := time.Now()
 	mc := sampleMetric(AllocationMethodComputeTime)
 
-	// dimEmptyWorkload has real tenant-a but empty workload
-	dimEmptyWorkload := &InferenceCost{
+	// dimMissingWorkload has real tenant-a but missing configured workload
+	dimMissingWorkload := &InferenceCost{
 		Properties: InferenceCostProperties{
 			ModelName:  "meta-llama/Llama-3.1-8B",
 			Namespace:  "llm-prod",
 			TenantID:   "tenant-a",
-			WorkloadID: "", // empty workload
+			WorkloadID: "__unidentified__",
 		},
 		PromptTokens:     500000,
 		GenerationTokens: 100000,
 		TotalTokens:      600000,
 	}
-	dimEmptyWorkload.Window.Start = now.Add(-1 * time.Hour)
-	dimEmptyWorkload.Window.End = now
+	dimMissingWorkload.Window.Start = now.Add(-1 * time.Hour)
+	dimMissingWorkload.Window.End = now
 
 	// dimReal has both real tenant and real workload
 	dimReal := &InferenceCost{
@@ -490,7 +491,7 @@ func TestExporter_IdentityCoverage_EmptyWorkloadOrTenantExcluded(t *testing.T) {
 	dimReal.Window.Start = now.Add(-1 * time.Hour)
 	dimReal.Window.End = now
 
-	e.Export([]*InferenceCost{mc}, []*InferenceCost{dimEmptyWorkload, dimReal})
+	e.Export([]*InferenceCost{mc}, []*InferenceCost{dimMissingWorkload, dimReal})
 
 	mfs, _ := reg.Gather()
 	found := false
@@ -498,9 +499,51 @@ func TestExporter_IdentityCoverage_EmptyWorkloadOrTenantExcluded(t *testing.T) {
 		if mf.GetName() == "llm_dimension_identity_coverage" {
 			found = true
 			val := mf.GetMetric()[0].GetGauge().GetValue()
-			// 600k real / 1200k total = 0.5 (empty workload row is excluded from realTokens)
+			// 600k real / 1200k total = 0.5 (__unidentified__ workload row is excluded from realTokens)
 			if !floatEq(val, 0.5) {
 				t.Errorf("identity coverage want 0.5, got %f", val)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("llm_dimension_identity_coverage not found")
+	}
+}
+
+// TestExporter_IdentityCoverage_DisabledWorkloadLabelAccepted verifies that when
+// workload grouping is disabled (WorkloadID is empty), real tenant tokens count as
+// real identity for identity coverage.
+func TestExporter_IdentityCoverage_DisabledWorkloadLabelAccepted(t *testing.T) {
+	e, reg := newTestExporter(t)
+	now := time.Now()
+	mc := sampleMetric(AllocationMethodComputeTime)
+
+	// dimDisabledWorkload has real tenant-a and disabled workload (empty string)
+	dimDisabledWorkload := &InferenceCost{
+		Properties: InferenceCostProperties{
+			ModelName:  "meta-llama/Llama-3.1-8B",
+			Namespace:  "llm-prod",
+			TenantID:   "tenant-a",
+			WorkloadID: "", // disabled workload grouping
+		},
+		PromptTokens:     500000,
+		GenerationTokens: 100000,
+		TotalTokens:      600000,
+	}
+	dimDisabledWorkload.Window.Start = now.Add(-1 * time.Hour)
+	dimDisabledWorkload.Window.End = now
+
+	e.Export([]*InferenceCost{mc}, []*InferenceCost{dimDisabledWorkload})
+
+	mfs, _ := reg.Gather()
+	found := false
+	for _, mf := range mfs {
+		if mf.GetName() == "llm_dimension_identity_coverage" {
+			found = true
+			val := mf.GetMetric()[0].GetGauge().GetValue()
+			// 600k real / 600k total = 1.0 (disabled workload is accepted when tenant is real)
+			if !floatEq(val, 1.0) {
+				t.Errorf("identity coverage want 1.0, got %f", val)
 			}
 		}
 	}

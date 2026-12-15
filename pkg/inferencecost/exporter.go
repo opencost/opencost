@@ -245,7 +245,7 @@ func (e *Exporter) Export(metrics []*InferenceCost, dimMetrics ...[]*InferenceCo
 					sumEstComp += dm.EstimatedCompletionTokens
 					tot := dm.PromptTokens + dm.GenerationTokens
 					allAttributed += tot
-					if isRealIdentity(dm.Properties.TenantID) && isRealIdentity(dm.Properties.WorkloadID) {
+					if isRealIdentity(dm.Properties.TenantID) && isRealWorkloadIdentity(dm.Properties.WorkloadID) {
 						realTokens += tot
 					}
 				}
@@ -269,6 +269,14 @@ func (e *Exporter) Export(metrics []*InferenceCost, dimMetrics ...[]*InferenceCo
 // a missing-identity or synthetic sentinel).
 func isRealIdentity(id string) bool {
 	return id != "" && id != "__unidentified__" && id != "__unmetered__" && id != idleTenantSentinel
+}
+
+// isRealWorkloadIdentity reports whether id is a genuine workload identity or
+// disabled (empty). When workload grouping is disabled, WorkloadID is empty and
+// is considered identified; when configured but missing, it is normalized to
+// "__unidentified__".
+func isRealWorkloadIdentity(id string) bool {
+	return id != "__unidentified__" && id != "__unmetered__" && id != idleTenantSentinel
 }
 
 func totalCostForBasis(m *InferenceCost, basis CostBasis) float64 {

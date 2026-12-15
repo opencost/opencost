@@ -257,6 +257,9 @@ func TestQueryInferenceActiveTime_MetricSelection(t *testing.T) {
 	if !strings.Contains(queries[0], "vllm:num_requests_running") {
 		t.Errorf("active time query does not read vllm:num_requests_running: %s", queries[0])
 	}
+	if !strings.Contains(queries[0], "> bool 0") {
+		t.Errorf("active time query does not use boolean comparison '> bool 0': %s", queries[0])
+	}
 	if !strings.Contains(queries[0], "avg_over_time") {
 		t.Errorf("active time query does not use avg_over_time: %s", queries[0])
 	}

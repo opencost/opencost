@@ -1438,6 +1438,34 @@ func TestBuildDimensionCosts_UnmatchedKeys_CountedAndLogged(t *testing.T) {
 	}
 }
 
+func TestBuildDimensionCosts_EmptyModelCosts_CountsUnmatchedKeys(t *testing.T) {
+	cfg := baseConfig()
+	cfg.AttributionEnabled = true
+	c := &Collector{config: cfg}
+
+	dimTokens := &source.InferenceDimensionResult{
+		Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+			{
+				Producer:     "gateway-a",
+				TenantID:     "tenant-a",
+				ServingModel: "llama-3-70b",
+				Namespace:    "llm-prod",
+			}: {
+				PromptTokens:     1000,
+				CompletionTokens: 500,
+			},
+		},
+	}
+
+	results, unmatched := c.BuildDimensionCosts([]*InferenceCost{}, dimTokens)
+	if len(results) != 0 {
+		t.Fatalf("expected 0 dimension cost results when modelCosts is empty, got %d", len(results))
+	}
+	if unmatched["gateway-a"] != 1 {
+		t.Errorf("expected 1 unmatched key for producer 'gateway-a' when modelCosts is empty, got %f", unmatched["gateway-a"])
+	}
+}
+
 func TestBuildDimensionCosts_MissingIdentityKeptDistinct(t *testing.T) {
 	// Producer A: tenant "none" is a genuine tenant (sentinel is "unattributed")
 	// Producer B: tenant "none" is its sentinel (sentinel is "none")
