@@ -19,4 +19,5 @@ const (
 	FieldCategory          CloudCostField = CloudCostField(fieldstrings.FieldCategory)
 	FieldService           CloudCostField = CloudCostField(fieldstrings.FieldService)
 	FieldLabel             CloudCostField = CloudCostField(fieldstrings.FieldLabel)
+	FieldProviderProperty  CloudCostField = CloudCostField(fieldstrings.FieldProviderProperty)
 )

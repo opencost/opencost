@@ -10,6 +10,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util/json"
+	"github.com/opencost/opencost/pkg/env"
 )
 
 const azureDateLayout = "2006-01-02"
@@ -32,6 +33,9 @@ type BillingRowValues struct {
 	AdditionalInfo    map[string]any
 	Cost              float64
 	NetCost           float64
+	// ProviderProperties holds additional billing fields of the row (e.g. resource group, meter,
+	// charge type). It is only filled when provider properties are enabled.
+	ProviderProperties map[string]string
 }
 
 func (brv *BillingRowValues) IsCompute(category string) bool {
@@ -69,7 +73,33 @@ type BillingExportParser struct {
 	Cost              int
 	NetCost           int
 	DateFormat        string
+	// ProviderProperties maps a provider property key to its column index. Only columns present
+	// in the export are included; it is empty when provider properties are disabled.
+	ProviderProperties map[string]int
 }
+
+// azureProviderPropertyColumns lists the optional export columns kept as provider properties, in
+// order of preference per property (lower-case header names, as in the export's English headers).
+var azureProviderPropertyColumns = []struct {
+	key     string
+	headers []string
+}{
+	{key: "resourceGroup", headers: []string{"resourcegroup", "resourcegroupname"}},
+	{key: "meterId", headers: []string{"meterid"}},
+	{key: "meterCategory", headers: []string{"metercategory"}},
+	{key: "meterSubCategory", headers: []string{"metersubcategory"}},
+	{key: "meterName", headers: []string{"metername"}},
+	{key: "productName", headers: []string{"productname", "product"}},
+	{key: "chargeType", headers: []string{"chargetype"}},
+	{key: "pricingModel", headers: []string{"pricingmodel"}},
+	{key: "unitOfMeasure", headers: []string{"unitofmeasure"}},
+	{key: "benefitName", headers: []string{"benefitname", "reservationname"}},
+	{key: "publisherType", headers: []string{"publishertype"}},
+}
+
+// azureProviderPropertyLowerCase lists provider properties whose values are case-insensitive in
+// Azure and are lower-cased, so that one resource group is not split by the export's mixed casing.
+var azureProviderPropertyLowerCase = map[string]bool{"resourceGroup": true}
 
 // match "SubscriptionGuid" in "Abonnement-GUID (SubscriptionGuid)"
 var getParenContentRegEx = regexp.MustCompile("\\((.*?)\\)")
@@ -207,6 +237,19 @@ func NewBillingParseSchema(headers []string) (*BillingExportParser, error) {
 		abp.Cost = abp.NetCost
 	}
 
+	// Set optional provider property columns
+	abp.ProviderProperties = map[string]int{}
+	if env.IsCloudCostProviderPropertiesEnabled() {
+		for _, column := range azureProviderPropertyColumns {
+			for _, header := range column.headers {
+				if i, ok := headerIndexes[header]; ok {
+					abp.ProviderProperties[column.key] = i
+					break
+				}
+			}
+		}
+	}
+
 	return abp, nil
 }
 
@@ -269,20 +312,39 @@ func (bep *BillingExportParser) ParseRow(start, end time.Time, record []string) 
 		}
 	}
 
+	var providerProperties map[string]string
+	if len(bep.ProviderProperties) > 0 {
+		providerProperties = make(map[string]string, len(bep.ProviderProperties))
+		for key, index := range bep.ProviderProperties {
+			if index >= len(record) {
+				continue
+			}
+			value := strings.TrimSpace(record[index])
+			if value == "" {
+				continue
+			}
+			if azureProviderPropertyLowerCase[key] {
+				value = strings.ToLower(value)
+			}
+			providerProperties[key] = value
+		}
+	}
+
 	return &BillingRowValues{
-		Date:              usageDate,
-		MeterCategory:     record[bep.MeterCategory],
-		SubscriptionID:    record[bep.SubscriptionID],
-		SubscriptionName:  record[bep.SubscriptionName],
-		InvoiceEntityID:   record[bep.InvoiceEntityID],
-		InvoiceEntityName: record[bep.InvoiceEntityName],
-		Region:            record[bep.Region],
-		InstanceID:        record[bep.InstanceID],
-		Service:           record[bep.Service],
-		Tags:              tags,
-		AdditionalInfo:    additionalInfo,
-		Cost:              cost,
-		NetCost:           netCost,
+		ProviderProperties: providerProperties,
+		Date:               usageDate,
+		MeterCategory:      record[bep.MeterCategory],
+		SubscriptionID:     record[bep.SubscriptionID],
+		SubscriptionName:   record[bep.SubscriptionName],
+		InvoiceEntityID:    record[bep.InvoiceEntityID],
+		InvoiceEntityName:  record[bep.InvoiceEntityName],
+		Region:             record[bep.Region],
+		InstanceID:         record[bep.InstanceID],
+		Service:            record[bep.Service],
+		Tags:               tags,
+		AdditionalInfo:     additionalInfo,
+		Cost:               cost,
+		NetCost:            netCost,
 	}
 }
 

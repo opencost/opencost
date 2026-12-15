@@ -18,6 +18,11 @@ func (apt *CloudCostProperty) IsLabel() bool {
 	return strings.HasPrefix(string(*apt), "label:")
 }
 
+// IsProviderProperty returns true if the property has a provider property prefix
+func (apt *CloudCostProperty) IsProviderProperty() bool {
+	return strings.HasPrefix(string(*apt), CloudCostProviderPropertyPrefix)
+}
+
 // GetLabel returns the label string associated with the label property if it exists.
 // Otherwise, empty string is returned.
 func (apt *CloudCostProperty) GetLabel() string {
@@ -40,6 +45,12 @@ const (
 	CloudCostServiceProp           string = "service"
 	CloudCostLabelProp             string = "label"
 	CloudCostLabelSetProp          string = "labelSet"
+
+	// CloudCostProviderPropertyProp is the property name of the ProviderProperties map, which holds
+	// additional, provider-specific billing fields (e.g. an Azure resource group or meter, a GCP SKU).
+	// A single key is aggregated with "property:<key>".
+	CloudCostProviderPropertyProp   string = "property"
+	CloudCostProviderPropertyPrefix string = CloudCostProviderPropertyProp + ":"
 )
 
 func ParseCloudProperties(props []string) ([]CloudCostProperty, error) {
@@ -88,6 +99,14 @@ func ParseCloudCostProperty(text string) (CloudCostProperty, error) {
 	if strings.HasPrefix(text, "label:") {
 		label := strings.TrimSpace(strings.TrimPrefix(text, "label:"))
 		return CloudCostProperty(fmt.Sprintf("label:%s", label)), nil
+	}
+
+	if strings.HasPrefix(text, CloudCostProviderPropertyPrefix) {
+		key := strings.TrimSpace(strings.TrimPrefix(text, CloudCostProviderPropertyPrefix))
+		if key == "" {
+			return "", fmt.Errorf("invalid cloud cost property: %s: missing key", text)
+		}
+		return CloudCostProperty(CloudCostProviderPropertyPrefix + key), nil
 	}
 
 	return "", fmt.Errorf("invalid cloud cost property: %s", text)
@@ -175,6 +194,11 @@ type CloudCostProperties struct {
 	Service           string          `json:"service,omitempty"`
 	Category          string          `json:"category,omitempty"`
 	Labels            CloudCostLabels `json:"labels,omitempty"`
+	// ProviderProperties holds additional provider-specific billing fields as key/value pairs, e.g.
+	// "resourceGroup" or "meterName" for Azure and "skuDescription" for GCP. They can be used in
+	// aggregations ("property:<key>") and filters ("property[<key>]"). It is only populated when
+	// CLOUD_COST_PROVIDER_PROPERTIES_ENABLED is set, and is empty otherwise.
+	ProviderProperties CloudCostLabels `json:"providerProperties,omitempty"` // @bingen:field[version=4]
 }
 
 func (ccp *CloudCostProperties) Equal(that *CloudCostProperties) bool {
@@ -188,7 +212,8 @@ func (ccp *CloudCostProperties) Equal(that *CloudCostProperties) bool {
 		ccp.AvailabilityZone == that.AvailabilityZone &&
 		ccp.Service == that.Service &&
 		ccp.Category == that.Category &&
-		ccp.Labels.Equal(that.Labels)
+		ccp.Labels.Equal(that.Labels) &&
+		ccp.ProviderProperties.Equal(that.ProviderProperties)
 }
 
 func (ccp *CloudCostProperties) Clone() *CloudCostProperties {
@@ -204,7 +229,16 @@ func (ccp *CloudCostProperties) Clone() *CloudCostProperties {
 		Service:           ccp.Service,
 		Category:          ccp.Category,
 		Labels:            ccp.Labels.Clone(),
+		// keep nil as nil so that properties without provider properties stay unchanged
+		ProviderProperties: cloneOrNil(ccp.ProviderProperties),
 	}
+}
+
+func cloneOrNil(ccl CloudCostLabels) CloudCostLabels {
+	if ccl == nil {
+		return nil
+	}
+	return ccl.Clone()
 }
 
 // Intersection ensure the values of two CloudCostAggregateProperties are maintain only if they are equal
@@ -252,6 +286,9 @@ func (ccp *CloudCostProperties) Intersection(that *CloudCostProperties) *CloudCo
 		intersectionCCP.Category = ccp.Category
 	}
 	intersectionCCP.Labels = ccp.Labels.Intersection(that.Labels)
+	if len(ccp.ProviderProperties) > 0 && len(that.ProviderProperties) > 0 {
+		intersectionCCP.ProviderProperties = ccp.ProviderProperties.Intersection(that.ProviderProperties)
+	}
 
 	return intersectionCCP
 }
@@ -322,6 +359,11 @@ func (ccp *CloudCostProperties) GenerateKeys(props []string) []string {
 					propVal = labelValue
 				}
 			}
+		case strings.HasPrefix(prop, CloudCostProviderPropertyPrefix):
+			key := strings.TrimPrefix(prop, CloudCostProviderPropertyPrefix)
+			if value, ok := ccp.ProviderProperties[key]; ok && value != "" {
+				propVal = value
+			}
 		default:
 			// This case should never be reached, as input up until this point
 			// should be checked and rejected if invalid. But if we do get a
@@ -360,6 +402,18 @@ func (ccp *CloudCostProperties) hashKey() string {
 	for _, k := range labelKeys {
 		builder.WriteString(k)
 		builder.WriteString(ccp.Labels[k])
+	}
+
+	// Provider properties are only written when present, so the key of a CloudCost without
+	// provider properties is identical to the key it had before this field existed.
+	if len(ccp.ProviderProperties) > 0 {
+		builder.WriteString("\x00providerProperties")
+		propertyKeys := maps.Keys(ccp.ProviderProperties)
+		sort.Strings(propertyKeys)
+		for _, k := range propertyKeys {
+			builder.WriteString(k)
+			builder.WriteString(ccp.ProviderProperties[k])
+		}
 	}
 	hasher := fnv.New64a()
 	hasher.Write([]byte(builder.String()))

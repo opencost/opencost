@@ -244,6 +244,7 @@ The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (5m), `WriteTimeou
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CLOUD_COST_ENABLED` | `false` | Enable cloud cost ingestion |
+| `CLOUD_COST_PROVIDER_PROPERTIES_ENABLED` | `false` | Keep provider-specific billing fields (Azure resource group, meter, charge type, pricing model, unit; GCP SKU) in `properties.providerProperties`, usable as `aggregate=property:<key>` and `filter=property[<key>]:"..."`. Increases the number of stored cloud cost items; totals are unchanged |
 | `CARBON_ESTIMATES_ENABLED` | `false` | Enable carbon estimation |
 | `COLLECTOR_DATA_SOURCE_ENABLED` | `false` | Use collector instead of Prometheus |
 
