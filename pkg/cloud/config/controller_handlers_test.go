@@ -13,6 +13,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/azure"
 	"github.com/opencost/opencost/pkg/cloud/gcp"
 	"github.com/opencost/opencost/pkg/cloud/ibm"
+	"github.com/opencost/opencost/pkg/cloud/magalu"
 )
 
 func Test_ParseConfig_InvalidType(t *testing.T) {
@@ -21,6 +22,17 @@ func Test_ParseConfig_InvalidType(t *testing.T) {
 	_, err := ParseConfig("invalid_type", body)
 	if err == nil {
 		t.Fatalf("expected error, got none")
+	}
+}
+
+func TestParseMagaluUsageConfig(t *testing.T) {
+	config, err := ParseConfig(MagaluUsageConfigType, strings.NewReader(`{"accountID":"account-1","apiKey":"secret"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, ok := config.(*magalu.UsageConfiguration)
+	if !ok || parsed.AccountID != "account-1" || parsed.APIKey != "secret" {
+		t.Fatalf("unexpected config: %#v", config)
 	}
 }
 

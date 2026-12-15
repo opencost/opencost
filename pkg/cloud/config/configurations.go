@@ -11,6 +11,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/azure"
 	"github.com/opencost/opencost/pkg/cloud/gcp"
 	"github.com/opencost/opencost/pkg/cloud/ibm"
+	"github.com/opencost/opencost/pkg/cloud/magalu"
 	"github.com/opencost/opencost/pkg/cloud/oracle"
 	"github.com/opencost/opencost/pkg/cloud/stackit"
 )
@@ -72,6 +73,7 @@ type Configurations struct {
 	OCI     *OCIConfigs     `json:"oci,omitempty"`
 	STACKIT *STACKITConfigs `json:"stackit,omitempty"`
 	IBM     *IBMConfigs     `json:"ibm,omitempty"`
+	Magalu  *MagaluConfigs  `json:"magalu,omitempty"`
 }
 
 // UnmarshalJSON custom json unmarshalling to maintain support for MultiCloudConfig format
@@ -132,6 +134,9 @@ func (c *Configurations) Equals(that *Configurations) bool {
 	if !c.IBM.Equals(that.IBM) {
 		return false
 	}
+	if !c.Magalu.Equals(that.Magalu) {
+		return false
+	}
 
 	return true
 }
@@ -178,6 +183,11 @@ func (c *Configurations) Insert(keyedConfig cloud.Config) error {
 			c.IBM = &IBMConfigs{}
 		}
 		c.IBM.UsageAPI = append(c.IBM.UsageAPI, keyedConfig.(*ibm.UsageConfiguration))
+	case *magalu.UsageConfiguration:
+		if c.Magalu == nil {
+			c.Magalu = &MagaluConfigs{}
+		}
+		c.Magalu.UsageAPI = append(c.Magalu.UsageAPI, keyedConfig.(*magalu.UsageConfiguration))
 	default:
 		return fmt.Errorf("Configurations: Insert: failed to insert config of type: %T", keyedConfig)
 	}
@@ -228,6 +238,11 @@ func (c *Configurations) ToSlice() []cloud.KeyedConfig {
 
 	if c.IBM != nil {
 		for _, usageConfig := range c.IBM.UsageAPI {
+			keyedConfigs = append(keyedConfigs, usageConfig)
+		}
+	}
+	if c.Magalu != nil {
+		for _, usageConfig := range c.Magalu.UsageAPI {
 			keyedConfigs = append(keyedConfigs, usageConfig)
 		}
 	}
@@ -413,6 +428,25 @@ func (ic *IBMConfigs) Equals(that *IBMConfigs) bool {
 	for i, thisUsage := range ic.UsageAPI {
 		thatUsage := that.UsageAPI[i]
 		if !thisUsage.Equals(thatUsage) {
+			return false
+		}
+	}
+	return true
+}
+
+type MagaluConfigs struct {
+	UsageAPI []*magalu.UsageConfiguration `json:"usageApi,omitempty"`
+}
+
+func (mc *MagaluConfigs) Equals(that *MagaluConfigs) bool {
+	if mc == nil || that == nil {
+		return mc == nil && that == nil
+	}
+	if len(mc.UsageAPI) != len(that.UsageAPI) {
+		return false
+	}
+	for i, config := range mc.UsageAPI {
+		if !config.Equals(that.UsageAPI[i]) {
 			return false
 		}
 	}

@@ -7,8 +7,43 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/aws"
 	"github.com/opencost/opencost/pkg/cloud/azure"
 	"github.com/opencost/opencost/pkg/cloud/gcp"
+	"github.com/opencost/opencost/pkg/cloud/magalu"
 	"github.com/opencost/opencost/pkg/cloud/oracle"
 )
+
+func TestMagaluConfigurationRoundTrip(t *testing.T) {
+	config := &magalu.UsageConfiguration{AccountID: "account-1", APIKey: "secret"}
+	configs := &Configurations{}
+	if err := configs.Insert(config); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(configs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Configurations
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !configs.Equals(&decoded) || len(decoded.ToSlice()) != 1 {
+		t.Fatalf("Magalu config did not round trip: %s", encoded)
+	}
+	if typ, err := ConfigTypeFromConfig(config); err != nil || typ != MagaluUsageConfigType {
+		t.Fatalf("wrong config type: %q, %v", typ, err)
+	}
+	status := Status{ConfigType: MagaluUsageConfigType, Config: config, Key: config.Key()}
+	encoded, err = json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedStatus Status
+	if err := json.Unmarshal(encoded, &decodedStatus); err != nil {
+		t.Fatal(err)
+	}
+	if !config.Equals(decodedStatus.Config) {
+		t.Fatalf("status config did not round trip: %#v", decodedStatus.Config)
+	}
+}
 
 var (
 	azureMultiCloudConf = MultiCloudConfig{

@@ -15,6 +15,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/azure"
 	"github.com/opencost/opencost/pkg/cloud/gcp"
 	"github.com/opencost/opencost/pkg/cloud/ibm"
+	"github.com/opencost/opencost/pkg/cloud/magalu"
 )
 
 var protocol = proto.HTTP()
@@ -162,6 +163,12 @@ func ParseConfig(configType string, body io.Reader) (cloud.KeyedConfig, error) {
 		err = json.Unmarshal(bytes, config)
 		if err != nil {
 			return nil, fmt.Errorf("error unmarshalling IBM Usage Configuration: %w", err)
+		}
+		return config, nil
+	case MagaluUsageConfigType:
+		config := &magalu.UsageConfiguration{}
+		if err = json.Unmarshal(bytes, config); err != nil {
+			return nil, fmt.Errorf("error unmarshalling Magalu Usage Configuration: %w", err)
 		}
 		return config, nil
 
