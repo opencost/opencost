@@ -430,7 +430,21 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 			id := seriesIdentity(r.Metric)
 			st, ok := states[id]
 			if !ok {
-				st = &seriesState{result: r, prev: startValues[id]}
+				baseline, hasBaseline := startValues[id]
+				if !hasBaseline {
+					if len(r.Values) > 1 {
+						// When no baseline sample was observed before startUnix (e.g.
+						// a sparse series that was idle throughout the lookback), do not
+						// treat an existing counter as starting from zero (which would count
+						// its entire lifetime cumulative value as new tokens). Instead,
+						// anchor to its first in-window sample so only observed in-window
+						// increments are counted.
+						baseline = r.Values[0].Value
+					} else {
+						baseline = 0
+					}
+				}
+				st = &seriesState{result: r, prev: baseline}
 				states[id] = st
 			}
 			st.total += counterIncrease(st.prev, r.Values)
