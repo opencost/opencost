@@ -7,6 +7,8 @@ on:
     paths:
       - 'modules/pricing/public/**'
 
+permissions: {}
+
 concurrency:
   group: tag-public-pricing
   cancel-in-progress: false
@@ -19,7 +21,7 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -46,8 +48,10 @@ jobs:
           echo "Next tag: $NEXT"
 
       - name: Push tag
+        env:
+          NEXT_TAG: ${{ steps.version.outputs.tag }}
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "${{ steps.version.outputs.tag }}"
-          git push origin "${{ steps.version.outputs.tag }}"
+          git tag "$NEXT_TAG"
+          git push origin "$NEXT_TAG"
