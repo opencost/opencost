@@ -1380,6 +1380,21 @@ func (a *Allocation) add(that *Allocation) {
 
 	if a.GPUAllocation == nil && that.GPUAllocation != nil {
 		a.GPUAllocation = that.GPUAllocation.Clone()
+	} else if a.GPUAllocation != nil && that.GPUAllocation != nil {
+		// Keep GPU identity when the receiver only has usage data.
+		if a.GPUAllocation.GPUDevice == "" {
+			a.GPUAllocation.GPUDevice = that.GPUAllocation.GPUDevice
+		}
+		if a.GPUAllocation.GPUModel == "" {
+			a.GPUAllocation.GPUModel = that.GPUAllocation.GPUModel
+		}
+		if a.GPUAllocation.GPUUUID == "" {
+			a.GPUAllocation.GPUUUID = that.GPUAllocation.GPUUUID
+		}
+		if a.GPUAllocation.IsGPUShared == nil && that.GPUAllocation.IsGPUShared != nil {
+			shared := *that.GPUAllocation.IsGPUShared
+			a.GPUAllocation.IsGPUShared = &shared
+		}
 	}
 
 	// Convert cumulative request and usage back into rates
