@@ -1,6 +1,9 @@
 package provider
 
 import (
+	"encoding/json"
+	"os"
+	"reflect"
 	"testing"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
@@ -12,6 +15,47 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
+
+func TestMagaluDefaultPricingMatchesConfig(t *testing.T) {
+	data, err := os.ReadFile("../../../configs/magalu.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packaged models.CustomPricing
+	if err := json.Unmarshal(data, &packaged); err != nil {
+		t.Fatal(err)
+	}
+	if defaults := magalu.DefaultPricing(); !reflect.DeepEqual(defaults, &packaged) {
+		t.Fatalf("Magalu Go defaults differ from configs/magalu.json: got %+v, want %+v", defaults, &packaged)
+	}
+}
+
+func TestMagaluProviderConfigDefaults(t *testing.T) {
+	t.Setenv("CONFIG_PATH", t.TempDir())
+	manager := config.NewConfigFileManager(storage.NewMemoryStorage())
+	pc := NewProviderConfig(manager, "magalu.json")
+	pricing, err := pc.GetCustomPricingData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pricing.Provider != "Magalu" || pricing.CurrencyCode != "BRL" || pricing.CPU != magalu.DefaultPricing().CPU || pricing.NatGatewayEgress != "0" || pricing.NatGatewayIngress != "0" {
+		t.Fatalf("missing config used non-Magalu defaults: %+v", pricing)
+	}
+
+	manager = config.NewConfigFileManager(storage.NewMemoryStorage())
+	file := manager.ConfigFileAt(coreenv.GetPathFromConfig("magalu.json"))
+	if err := file.Write([]byte(`{"provider":"Magalu","CPU":"0.1","natGatewayIngress":"0.02"}`)); err != nil {
+		t.Fatal(err)
+	}
+	pc = NewProviderConfig(manager, "magalu.json")
+	pricing, err = pc.GetCustomPricingData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pricing.CPU != "0.1" || pricing.RAM != magalu.DefaultPricing().RAM || pricing.SpotGPU != "6" || pricing.NatGatewayEgress != "0" || pricing.NatGatewayIngress != "0.02" {
+		t.Fatalf("persisted config defaults or overrides are wrong: %+v", pricing)
+	}
+}
 
 func TestNewProviderMagaluOverrideWithoutNodes(t *testing.T) {
 	for _, providerName := range []string{"Magalu", "mgc"} {

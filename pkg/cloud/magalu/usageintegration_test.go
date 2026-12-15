@@ -4,9 +4,33 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/opencost/opencost/pkg/cloud"
 )
+
+func TestUsageIntegrationConcurrentStatus(t *testing.T) {
+	ui := &UsageIntegration{}
+	start := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = ui.GetCloudCost(start, start.AddDate(0, 0, 1))
+		}()
+		go func() {
+			defer wg.Done()
+			_ = ui.GetStatus()
+		}()
+	}
+	wg.Wait()
+	if got := ui.GetStatus(); got != cloud.InvalidConfiguration {
+		t.Fatalf("status = %q, want %q", got, cloud.InvalidConfiguration)
+	}
+}
 
 const testAccountID = "81591409-07b2-4185-bf91-4d36b97c23c9"
 

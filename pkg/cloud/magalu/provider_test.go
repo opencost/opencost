@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
@@ -30,8 +31,13 @@ func TestParseCatalogAndPricing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if node.Cost != "1.25" || node.Region != "br-se1" || node.ProviderID != "VM-SE" {
+	if node.Cost != "1.25" || node.Region != "br-se1" || node.ProviderID != "VM-SE" || node.GPU != "" {
 		t.Fatalf("unexpected node price: %+v", node)
+	}
+	c.nodes[0].GPU = 1
+	node, _, err = m.NodePricing(testNodeKey("br-se1", "vm.small", ""))
+	if err != nil || node.GPU != "1" {
+		t.Fatalf("GPU node price: node=%+v err=%v", node, err)
 	}
 	if metadata.Currency != "BRL" {
 		t.Fatalf("currency = %q, want BRL", metadata.Currency)
@@ -256,6 +262,26 @@ func TestNetworkAndLoadBalancerPricingRejectMalformedRates(t *testing.T) {
 }
 
 type staticProviderConfig struct{ pricing *models.CustomPricing }
+
+func TestGetConfigDoesNotMutateSharedPricing(t *testing.T) {
+	shared := &models.CustomPricing{}
+	m := &Magalu{Config: staticProviderConfig{pricing: shared}}
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := m.GetConfig()
+			if err != nil || c.CurrencyCode != "BRL" || c.Discount != "0%" || c.NatGatewayEgress != "0" {
+				t.Errorf("Magalu getter defaults: config=%+v err=%v", c, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if shared.CurrencyCode != "" || shared.Discount != "" || shared.NatGatewayEgress != "" {
+		t.Fatalf("GetConfig modified cached pricing: %+v", shared)
+	}
+}
 
 func (c staticProviderConfig) ConfigFileManager() *config.ConfigFileManager { return nil }
 func (c staticProviderConfig) GetCustomPricingData() (*models.CustomPricing, error) {

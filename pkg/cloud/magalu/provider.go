@@ -116,7 +116,11 @@ func (m *Magalu) NodePricing(key models.Key) (*models.Node, models.PricingMetada
 		return nil, meta, fmt.Errorf("Magalu: expected one node SKU for region %q and identity %q, found %d", region, matchIdentity, len(matches))
 	}
 	p := matches[0]
-	return &models.Node{Cost: strconv.FormatFloat(p.Hourly, 'f', -1, 64), VCPU: strconv.Itoa(p.VCPU), RAM: strconv.FormatFloat(p.RAM, 'f', -1, 64), RAMBytes: strconv.FormatInt(int64(p.RAM*1024*1024*1024), 10), Storage: strconv.FormatFloat(p.Disk, 'f', -1, 64), GPU: strconv.Itoa(p.GPU), InstanceType: p.Flavor, Region: p.Region, ProviderID: p.SKU, PricingType: models.DefaultPrices}, meta, nil
+	gpu := ""
+	if p.GPU > 0 {
+		gpu = strconv.Itoa(p.GPU)
+	}
+	return &models.Node{Cost: strconv.FormatFloat(p.Hourly, 'f', -1, 64), VCPU: strconv.Itoa(p.VCPU), RAM: strconv.FormatFloat(p.RAM, 'f', -1, 64), RAMBytes: strconv.FormatInt(int64(p.RAM*1024*1024*1024), 10), Storage: strconv.FormatFloat(p.Disk, 'f', -1, 64), GPU: gpu, InstanceType: p.Flavor, Region: p.Region, ProviderID: p.SKU, PricingType: models.DefaultPrices}, meta, nil
 }
 
 func (m *Magalu) PVPricing(key models.PVKey) (*models.PV, error) {
@@ -240,32 +244,14 @@ func (m *Magalu) GetConfig() (*models.CustomPricing, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.CurrencyCode == "" {
-		c.CurrencyCode = "BRL"
-	}
+	copy := *c
+	c = &copy
+	ApplyPricingDefaults(c)
 	if c.Discount == "" {
 		c.Discount = "0%"
 	}
 	if c.NegotiatedDiscount == "" {
 		c.NegotiatedDiscount = "0%"
-	}
-	if c.ZoneNetworkEgress == "" {
-		c.ZoneNetworkEgress = "0"
-	}
-	if c.RegionNetworkEgress == "" {
-		c.RegionNetworkEgress = "0"
-	}
-	if c.InternetNetworkEgress == "" {
-		c.InternetNetworkEgress = "0"
-	}
-	if c.NatGatewayEgress == "" {
-		c.NatGatewayEgress = "0"
-	}
-	if c.NatGatewayIngress == "" {
-		c.NatGatewayIngress = "0"
-	}
-	if c.DefaultLBPrice == "" {
-		c.DefaultLBPrice = "0"
 	}
 	return c, nil
 }

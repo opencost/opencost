@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/opencost"
@@ -17,9 +18,16 @@ const consumptionURL = "https://api.magalu.cloud/consumption/usage"
 
 type UsageIntegration struct {
 	UsageConfiguration
-	ConnectionStatus cloud.ConnectionStatus
+	statusMu         sync.RWMutex
+	connectionStatus cloud.ConnectionStatus
 	client           *http.Client
 	endpoint         string
+}
+
+func (ui *UsageIntegration) setStatus(status cloud.ConnectionStatus) {
+	ui.statusMu.Lock()
+	ui.connectionStatus = status
+	ui.statusMu.Unlock()
 }
 
 type consumptionPage struct {
@@ -50,7 +58,7 @@ type consumptionRow struct {
 
 func (ui *UsageIntegration) GetCloudCost(start, end time.Time) (*opencost.CloudCostSetRange, error) {
 	if err := ui.Validate(); err != nil {
-		ui.ConnectionStatus = cloud.InvalidConfiguration
+		ui.setStatus(cloud.InvalidConfiguration)
 		return nil, err
 	}
 	ccsr, err := opencost.NewCloudCostSetRange(start, end, opencost.AccumulateOptionDay, ui.Key())
@@ -77,35 +85,35 @@ func (ui *UsageIntegration) GetCloudCost(start, end time.Time) (*opencost.CloudC
 		}
 		request, err := http.NewRequest(http.MethodGet, endpoint+"?"+query.Encode(), nil)
 		if err != nil {
-			ui.ConnectionStatus = cloud.FailedConnection
+			ui.setStatus(cloud.FailedConnection)
 			return nil, fmt.Errorf("create Magalu consumption request: %w", err)
 		}
 		request.Header.Set("x-api-key", ui.APIKey)
 		response, err := client.Do(request)
 		if err != nil {
-			ui.ConnectionStatus = cloud.FailedConnection
+			ui.setStatus(cloud.FailedConnection)
 			return nil, fmt.Errorf("query Magalu consumption: %w", err)
 		}
 		if response.StatusCode != http.StatusOK {
 			response.Body.Close()
-			ui.ConnectionStatus = cloud.FailedConnection
+			ui.setStatus(cloud.FailedConnection)
 			return nil, fmt.Errorf("Magalu consumption returned HTTP %d", response.StatusCode)
 		}
 		var page consumptionPage
 		err = json.NewDecoder(response.Body).Decode(&page)
 		response.Body.Close()
 		if err != nil {
-			ui.ConnectionStatus = cloud.ParseError
+			ui.setStatus(cloud.ParseError)
 			return nil, fmt.Errorf("decode Magalu consumption page: %w", err)
 		}
 		if page.Meta.Page.Total < 0 || (len(page.Results) == 0 && offset < page.Meta.Page.Total) {
-			ui.ConnectionStatus = cloud.ParseError
+			ui.setStatus(cloud.ParseError)
 			return nil, fmt.Errorf("Magalu consumption pagination stopped before all records were returned")
 		}
 		for _, row := range page.Results {
 			cc, err := ui.cloudCostFromRow(row)
 			if err != nil {
-				ui.ConnectionStatus = cloud.ParseError
+				ui.setStatus(cloud.ParseError)
 				return nil, err
 			}
 			ccsr.LoadCloudCost(cc)
@@ -115,10 +123,10 @@ func (ui *UsageIntegration) GetCloudCost(start, end time.Time) (*opencost.CloudC
 			break
 		}
 	}
-	if ccsr.IsEmpty() && ui.ConnectionStatus != cloud.SuccessfulConnection {
-		ui.ConnectionStatus = cloud.MissingData
+	if ccsr.IsEmpty() && ui.GetStatus() != cloud.SuccessfulConnection {
+		ui.setStatus(cloud.MissingData)
 	} else {
-		ui.ConnectionStatus = cloud.SuccessfulConnection
+		ui.setStatus(cloud.SuccessfulConnection)
 	}
 	return ccsr, nil
 }
@@ -179,10 +187,12 @@ func (ui *UsageIntegration) cloudCostFromRow(row consumptionRow) (*opencost.Clou
 }
 
 func (ui *UsageIntegration) GetStatus() cloud.ConnectionStatus {
-	if ui.ConnectionStatus == "" {
+	ui.statusMu.RLock()
+	defer ui.statusMu.RUnlock()
+	if ui.connectionStatus == "" {
 		return cloud.InitialStatus
 	}
-	return ui.ConnectionStatus
+	return ui.connectionStatus
 }
 
 func (ui *UsageIntegration) RefreshStatus() cloud.ConnectionStatus { return ui.GetStatus() }
