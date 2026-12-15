@@ -1,6 +1,8 @@
 package inferencecost
 
 import (
+	"math"
+
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -300,18 +302,13 @@ func collapseUsers(rows []*InferenceCost) []*InferenceCost {
 			workload:  r.Properties.WorkloadID,
 		}
 		if existing, ok := merged[k]; ok {
-			mergeDimensionRow(existing, r)
+			mergeInferenceCost(existing, r)
 			continue
 		}
-		clone := *r
+		clone := cloneInferenceCost(r)
 		clone.Properties.UserID = ""
-		clone.InputCost = copyCostMap(r.InputCost)
-		clone.OutputCost = copyCostMap(r.OutputCost)
-		clone.CostPerMillionTokens = copyCostMap(r.CostPerMillionTokens)
-		clone.InputCostPerMillionTokens = copyCostMap(r.InputCostPerMillionTokens)
-		clone.OutputCostPerMillionTokens = copyCostMap(r.OutputCostPerMillionTokens)
-		merged[k] = &clone
-		out = append(out, &clone)
+		merged[k] = clone
+		out = append(out, clone)
 	}
 	return out
 }
@@ -327,9 +324,24 @@ func copyCostMap(src map[CostBasis]float64) map[CostBasis]float64 {
 	return dst
 }
 
-// mergeDimensionRow sums src's additive fields into dst. Derived per-million
-// rates are recomputed from the summed totals so they stay consistent.
-func mergeDimensionRow(dst, src *InferenceCost) {
+// cloneInferenceCost returns a deep copy of src, copying all cost maps so that
+// subsequent modifications do not corrupt the original record.
+func cloneInferenceCost(src *InferenceCost) *InferenceCost {
+	if src == nil {
+		return nil
+	}
+	clone := *src
+	clone.InputCost = copyCostMap(src.InputCost)
+	clone.OutputCost = copyCostMap(src.OutputCost)
+	clone.CostPerMillionTokens = copyCostMap(src.CostPerMillionTokens)
+	clone.InputCostPerMillionTokens = copyCostMap(src.InputCostPerMillionTokens)
+	clone.OutputCostPerMillionTokens = copyCostMap(src.OutputCostPerMillionTokens)
+	return &clone
+}
+
+// mergeInferenceCost sums src's additive fields into dst and recomputes derived
+// per-million rates and cache savings fraction from the summed totals.
+func mergeInferenceCost(dst, src *InferenceCost) {
 	dst.AllocationTotalCost += src.AllocationTotalCost
 	dst.UsageTotalCost += src.UsageTotalCost
 	dst.PromptTokens += src.PromptTokens
@@ -355,6 +367,9 @@ func mergeDimensionRow(dst, src *InferenceCost) {
 		}
 		dst.CostPerMillionTokens[CostBasisAllocation] = dst.AllocationTotalCost / dst.TotalTokens * 1_000_000
 		dst.CostPerMillionTokens[CostBasisUsage] = dst.UsageTotalCost / dst.TotalTokens * 1_000_000
+	} else if dst.CostPerMillionTokens != nil {
+		dst.CostPerMillionTokens[CostBasisAllocation] = 0
+		dst.CostPerMillionTokens[CostBasisUsage] = 0
 	}
 
 	if dst.PromptTokens > 0 {
@@ -363,6 +378,9 @@ func mergeDimensionRow(dst, src *InferenceCost) {
 		}
 		dst.InputCostPerMillionTokens[CostBasisAllocation] = dst.InputCost[CostBasisAllocation] / dst.PromptTokens * 1_000_000
 		dst.InputCostPerMillionTokens[CostBasisUsage] = dst.InputCost[CostBasisUsage] / dst.PromptTokens * 1_000_000
+	} else if dst.InputCostPerMillionTokens != nil {
+		dst.InputCostPerMillionTokens[CostBasisAllocation] = 0
+		dst.InputCostPerMillionTokens[CostBasisUsage] = 0
 	}
 
 	if dst.GenerationTokens > 0 {
@@ -371,7 +389,30 @@ func mergeDimensionRow(dst, src *InferenceCost) {
 		}
 		dst.OutputCostPerMillionTokens[CostBasisAllocation] = dst.OutputCost[CostBasisAllocation] / dst.GenerationTokens * 1_000_000
 		dst.OutputCostPerMillionTokens[CostBasisUsage] = dst.OutputCost[CostBasisUsage] / dst.GenerationTokens * 1_000_000
+	} else if dst.OutputCostPerMillionTokens != nil {
+		dst.OutputCostPerMillionTokens[CostBasisAllocation] = 0
+		dst.OutputCostPerMillionTokens[CostBasisUsage] = 0
 	}
 
+	dst.CachedTokens += src.CachedTokens
+	dst.EffectiveInputTokens += src.EffectiveInputTokens
+	if dst.PromptTokens > 0 {
+		dst.CacheSavingsFraction = math.Min(1.0, math.Max(0.0, dst.CachedTokens/dst.PromptTokens))
+	} else {
+		dst.CacheSavingsFraction = 0
+	}
+
+	dst.ActiveTime += src.ActiveTime
+	dst.ActiveTimeKnown = dst.ActiveTimeKnown || src.ActiveTimeKnown
+	dst.InputProcessingTime += src.InputProcessingTime
+	dst.OutputProcessingTime += src.OutputProcessingTime
+	dst.PrefixCachingEnabled = dst.PrefixCachingEnabled || src.PrefixCachingEnabled
+	dst.CacheConfigKnown = dst.CacheConfigKnown || src.CacheConfigKnown
+
 	dst.Approximate = dst.Approximate || src.Approximate
+}
+
+// mergeDimensionRow is an alias for mergeInferenceCost.
+func mergeDimensionRow(dst, src *InferenceCost) {
+	mergeInferenceCost(dst, src)
 }

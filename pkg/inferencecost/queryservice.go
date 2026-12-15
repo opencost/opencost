@@ -229,9 +229,9 @@ func (qs *QueryService) shouldSubStep(req *QueryRequest) bool {
 }
 
 // attributionSubStep returns the sub-step duration for a step of the given
-// length: the configured maximum (default 5m), enlarged when the step would
-// otherwise exceed maxAttributionSubSteps sub-steps. A step shorter than the
-// maximum returns its own duration (computed in a single pass).
+// length: maxStep (or default 5m if non-positive), enlarged when the step
+// would otherwise exceed maxAttributionSubSteps sub-steps. A step shorter
+// than the maximum returns its own duration (computed in a single pass).
 //
 // When enlargement is needed it rounds UP to a whole multiple of the
 // configured maximum, never to a fractional duration: sub-step boundaries
@@ -240,10 +240,10 @@ func (qs *QueryService) shouldSubStep(req *QueryRequest) bool {
 // configured value that is not — because each sub-window issues its own
 // allocation query and a boundary that straddles a resolution bucket makes
 // the per-sub-window costs non-additive (see computeStepWindow).
-func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration {
+func attributionSubStep(stepDur time.Duration, maxStep time.Duration) time.Duration {
 	sub := defaultMaxAttributionStep
-	if qs.collector != nil && qs.collector.config != nil && qs.collector.config.MaxAttributionStep > 0 {
-		sub = qs.collector.config.MaxAttributionStep
+	if maxStep > 0 {
+		sub = maxStep
 	}
 	if stepDur > sub {
 		if n := math.Ceil(stepDur.Seconds() / sub.Seconds()); n > maxAttributionSubSteps {
@@ -254,6 +254,14 @@ func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration 
 		return stepDur
 	}
 	return sub
+}
+
+func (qs *QueryService) attributionSubStep(stepDur time.Duration) time.Duration {
+	var maxStep time.Duration
+	if qs.collector != nil && qs.collector.config != nil {
+		maxStep = qs.collector.config.MaxAttributionStep
+	}
+	return attributionSubStep(stepDur, maxStep)
 }
 
 // nextSubStepBoundary returns the first sub-step grid boundary strictly
