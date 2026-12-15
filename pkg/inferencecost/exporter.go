@@ -245,7 +245,7 @@ func (e *Exporter) Export(metrics []*InferenceCost, dimMetrics ...[]*InferenceCo
 					sumEstComp += dm.EstimatedCompletionTokens
 					tot := dm.PromptTokens + dm.GenerationTokens
 					allAttributed += tot
-					if dm.Properties.TenantID != "__unidentified__" && dm.Properties.WorkloadID != "__unidentified__" {
+					if isRealIdentity(dm.Properties.TenantID) && isRealIdentity(dm.Properties.WorkloadID) {
 						realTokens += tot
 					}
 				}
@@ -263,6 +263,12 @@ func (e *Exporter) Export(metrics []*InferenceCost, dimMetrics ...[]*InferenceCo
 			e.estimatedTokenShare.WithLabelValues(m.Properties.ModelName, m.Properties.Namespace).Set((sumEstPrompt + sumEstComp) / allAttributed)
 		}
 	}
+}
+
+// isRealIdentity reports whether id is a genuine identity (non-empty and not
+// a missing-identity or synthetic sentinel).
+func isRealIdentity(id string) bool {
+	return id != "" && id != "__unidentified__" && id != "__unmetered__" && id != idleTenantSentinel
 }
 
 func totalCostForBasis(m *InferenceCost, basis CostBasis) float64 {

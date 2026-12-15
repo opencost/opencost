@@ -453,6 +453,62 @@ func TestExporter_CoverageAndEstimatedShare(t *testing.T) {
 	}
 }
 
+// TestExporter_IdentityCoverage_EmptyWorkloadOrTenantExcluded verifies that
+// empty WorkloadID or TenantID is not counted as real identity in identity coverage.
+func TestExporter_IdentityCoverage_EmptyWorkloadOrTenantExcluded(t *testing.T) {
+	e, reg := newTestExporter(t)
+	now := time.Now()
+	mc := sampleMetric(AllocationMethodComputeTime)
+
+	// dimEmptyWorkload has real tenant-a but empty workload
+	dimEmptyWorkload := &InferenceCost{
+		Properties: InferenceCostProperties{
+			ModelName:  "meta-llama/Llama-3.1-8B",
+			Namespace:  "llm-prod",
+			TenantID:   "tenant-a",
+			WorkloadID: "", // empty workload
+		},
+		PromptTokens:     500000,
+		GenerationTokens: 100000,
+		TotalTokens:      600000,
+	}
+	dimEmptyWorkload.Window.Start = now.Add(-1 * time.Hour)
+	dimEmptyWorkload.Window.End = now
+
+	// dimReal has both real tenant and real workload
+	dimReal := &InferenceCost{
+		Properties: InferenceCostProperties{
+			ModelName:  "meta-llama/Llama-3.1-8B",
+			Namespace:  "llm-prod",
+			TenantID:   "tenant-b",
+			WorkloadID: "w2",
+		},
+		PromptTokens:     500000,
+		GenerationTokens: 100000,
+		TotalTokens:      600000,
+	}
+	dimReal.Window.Start = now.Add(-1 * time.Hour)
+	dimReal.Window.End = now
+
+	e.Export([]*InferenceCost{mc}, []*InferenceCost{dimEmptyWorkload, dimReal})
+
+	mfs, _ := reg.Gather()
+	found := false
+	for _, mf := range mfs {
+		if mf.GetName() == "llm_dimension_identity_coverage" {
+			found = true
+			val := mf.GetMetric()[0].GetGauge().GetValue()
+			// 600k real / 1200k total = 0.5 (empty workload row is excluded from realTokens)
+			if !floatEq(val, 0.5) {
+				t.Errorf("identity coverage want 0.5, got %f", val)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("llm_dimension_identity_coverage not found")
+	}
+}
+
 // --- user_id gating on /metrics ---
 
 // sampleDimRow builds a dimension row for the export tests: a 1-hour window
