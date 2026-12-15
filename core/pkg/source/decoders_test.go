@@ -179,27 +179,27 @@ func TestDecodeInferenceCacheConfigResult(t *testing.T) {
 
 func TestDecodeInferenceDimensionResult(t *testing.T) {
 	cases := []struct {
-		name             string
-		metric           map[string]any
-		values           []*util.Vector
-		expectedKey      InferenceDimensionKey
-		expectedPrompt   float64
-		expectedComp     float64
-		expectedEstP     float64
-		expectedEstC     float64
+		name           string
+		metric         map[string]any
+		values         []*util.Vector
+		expectedKey    InferenceDimensionKey
+		expectedPrompt float64
+		expectedComp   float64
+		expectedEstP   float64
+		expectedEstC   float64
 	}{
 		{
 			name: "full attribution metrics with all labels and explicit tokens",
 			metric: map[string]any{
-				"producer":                  "litellm-gateway",
-				"user_id":                   "alice",
-				"tenant_id":                 "acme-corp",
-				"workload_id":               "rag-v1",
-				"serving_model":             "llama-3-70b",
-				"namespace":                 "llm-d-prod",
-				"prompt_tokens":             150.0,
-				"completion_tokens":         50.0,
-				"estimated_prompt_tokens":   30.0,
+				"producer":                    "litellm-gateway",
+				"user_id":                     "alice",
+				"tenant_id":                   "acme-corp",
+				"workload_id":                 "rag-v1",
+				"serving_model":               "llama-3-70b",
+				"namespace":                   "llm-d-prod",
+				"prompt_tokens":               150.0,
+				"completion_tokens":           50.0,
+				"estimated_prompt_tokens":     30.0,
 				"estimated_completion_tokens": 10.0,
 			},
 			values: vecs(200),
