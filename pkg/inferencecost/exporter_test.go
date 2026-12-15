@@ -636,3 +636,33 @@ func TestExporter_DimensionRowsWithIdenticalLabelsSum(t *testing.T) {
 		t.Errorf("identical-label rows want summed value 5.0, got %f (series: %v)", got, series)
 	}
 }
+
+// collapseUsers must deep-copy cost maps so that merging rows for different
+// users does not mutate the source rows passed to the exporter.
+func TestCollapseUsers_DoesNotMutateSourceMaps(t *testing.T) {
+	alice := sampleDimRow("alice", 2.0)
+	alice.InputCost = map[CostBasis]float64{CostBasisAllocation: 1.0, CostBasisUsage: 0.5}
+	alice.OutputCost = map[CostBasis]float64{CostBasisAllocation: 1.0, CostBasisUsage: 0.5}
+
+	bob := sampleDimRow("bob", 4.0)
+	bob.InputCost = map[CostBasis]float64{CostBasisAllocation: 2.0, CostBasisUsage: 1.0}
+	bob.OutputCost = map[CostBasis]float64{CostBasisAllocation: 2.0, CostBasisUsage: 1.0}
+
+	got := collapseUsers([]*InferenceCost{alice, bob})
+	if len(got) != 1 {
+		t.Fatalf("expected 1 merged row, got %d", len(got))
+	}
+
+	// Merged row should have summed input/output costs
+	if got[0].InputCost[CostBasisAllocation] != 3.0 {
+		t.Errorf("merged InputCost[allocation] want 3.0, got %f", got[0].InputCost[CostBasisAllocation])
+	}
+
+	// Original alice row must not be modified by merging
+	if alice.InputCost[CostBasisAllocation] != 1.0 {
+		t.Errorf("alice InputCost[allocation] was mutated; want 1.0, got %f", alice.InputCost[CostBasisAllocation])
+	}
+	if alice.OutputCost[CostBasisAllocation] != 1.0 {
+		t.Errorf("alice OutputCost[allocation] was mutated; want 1.0, got %f", alice.OutputCost[CostBasisAllocation])
+	}
+}

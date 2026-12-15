@@ -305,10 +305,26 @@ func collapseUsers(rows []*InferenceCost) []*InferenceCost {
 		}
 		clone := *r
 		clone.Properties.UserID = ""
+		clone.InputCost = copyCostMap(r.InputCost)
+		clone.OutputCost = copyCostMap(r.OutputCost)
+		clone.CostPerMillionTokens = copyCostMap(r.CostPerMillionTokens)
+		clone.InputCostPerMillionTokens = copyCostMap(r.InputCostPerMillionTokens)
+		clone.OutputCostPerMillionTokens = copyCostMap(r.OutputCostPerMillionTokens)
 		merged[k] = &clone
 		out = append(out, &clone)
 	}
 	return out
+}
+
+func copyCostMap(src map[CostBasis]float64) map[CostBasis]float64 {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[CostBasis]float64, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 // mergeDimensionRow sums src's additive fields into dst. Derived per-million
@@ -339,6 +355,22 @@ func mergeDimensionRow(dst, src *InferenceCost) {
 		}
 		dst.CostPerMillionTokens[CostBasisAllocation] = dst.AllocationTotalCost / dst.TotalTokens * 1_000_000
 		dst.CostPerMillionTokens[CostBasisUsage] = dst.UsageTotalCost / dst.TotalTokens * 1_000_000
+	}
+
+	if dst.PromptTokens > 0 {
+		if dst.InputCostPerMillionTokens == nil {
+			dst.InputCostPerMillionTokens = make(map[CostBasis]float64)
+		}
+		dst.InputCostPerMillionTokens[CostBasisAllocation] = dst.InputCost[CostBasisAllocation] / dst.PromptTokens * 1_000_000
+		dst.InputCostPerMillionTokens[CostBasisUsage] = dst.InputCost[CostBasisUsage] / dst.PromptTokens * 1_000_000
+	}
+
+	if dst.GenerationTokens > 0 {
+		if dst.OutputCostPerMillionTokens == nil {
+			dst.OutputCostPerMillionTokens = make(map[CostBasis]float64)
+		}
+		dst.OutputCostPerMillionTokens[CostBasisAllocation] = dst.OutputCost[CostBasisAllocation] / dst.GenerationTokens * 1_000_000
+		dst.OutputCostPerMillionTokens[CostBasisUsage] = dst.OutputCost[CostBasisUsage] / dst.GenerationTokens * 1_000_000
 	}
 
 	dst.Approximate = dst.Approximate || src.Approximate
