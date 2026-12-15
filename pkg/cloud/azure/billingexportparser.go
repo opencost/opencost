@@ -73,9 +73,10 @@ type BillingExportParser struct {
 	Cost              int
 	NetCost           int
 	DateFormat        string
-	// ProviderProperties maps a provider property key to its column index. Only columns present
-	// in the export are included; it is empty when provider properties are disabled.
-	ProviderProperties map[string]int
+	// ProviderProperties maps a provider property key to the indexes of its columns that are
+	// present in the export, in order of preference; for each row the first non-empty value is
+	// used. It is empty when provider properties are disabled.
+	ProviderProperties map[string][]int
 }
 
 // azureProviderPropertyColumns lists the optional export columns kept as provider properties, in
@@ -238,13 +239,12 @@ func NewBillingParseSchema(headers []string) (*BillingExportParser, error) {
 	}
 
 	// Set optional provider property columns
-	abp.ProviderProperties = map[string]int{}
+	abp.ProviderProperties = map[string][]int{}
 	if env.IsCloudCostProviderPropertiesEnabled() {
 		for _, column := range azureProviderPropertyColumns {
 			for _, header := range column.headers {
 				if i, ok := headerIndexes[header]; ok {
-					abp.ProviderProperties[column.key] = i
-					break
+					abp.ProviderProperties[column.key] = append(abp.ProviderProperties[column.key], i)
 				}
 			}
 		}
@@ -315,11 +315,17 @@ func (bep *BillingExportParser) ParseRow(start, end time.Time, record []string) 
 	var providerProperties map[string]string
 	if len(bep.ProviderProperties) > 0 {
 		providerProperties = make(map[string]string, len(bep.ProviderProperties))
-		for key, index := range bep.ProviderProperties {
-			if index >= len(record) {
-				continue
+		for key, indexes := range bep.ProviderProperties {
+			// use the first non-empty value of the property's columns, e.g. reservationName
+			// when an export has both benefitName and reservationName but benefitName is empty
+			value := ""
+			for _, index := range indexes {
+				if index < len(record) {
+					if value = strings.TrimSpace(record[index]); value != "" {
+						break
+					}
+				}
 			}
-			value := strings.TrimSpace(record[index])
 			if value == "" {
 				continue
 			}

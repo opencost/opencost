@@ -109,3 +109,32 @@ func TestBillingExportParser_ProviderPropertiesMissingColumnsAndEmptyValues(t *t
 		t.Errorf("empty benefitName must be left out: %v", row.ProviderProperties)
 	}
 }
+
+func TestBillingExportParser_ProviderPropertiesFallbackColumn(t *testing.T) {
+	t.Setenv(env.CloudCostProviderPropertiesEnabledEnvVar, "true")
+	// an export with both benefitName and reservationName, as in test_azure_billing.csv
+	headers := append(append([]string(nil), providerPropertyTestHeaders...), "reservationName")
+	abp, err := NewBillingParseSchema(headers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	// benefitName is preferred when set
+	record := append(append([]string(nil), providerPropertyTestRow...), "RI_FALLBACK")
+	if got := abp.ParseRow(start, end, record).ProviderProperties["benefitName"]; got != "VM_RI_01" {
+		t.Errorf("benefitName = %q, want %q", got, "VM_RI_01")
+	}
+
+	// reservationName is used when benefitName is empty on the row
+	record[15] = ""
+	if got := abp.ParseRow(start, end, record).ProviderProperties["benefitName"]; got != "RI_FALLBACK" {
+		t.Errorf("benefitName = %q, want fallback %q", got, "RI_FALLBACK")
+	}
+
+	// left out when both are empty
+	record[len(record)-1] = ""
+	if _, ok := abp.ParseRow(start, end, record).ProviderProperties["benefitName"]; ok {
+		t.Error("benefitName must be left out when all its columns are empty")
+	}
+}
