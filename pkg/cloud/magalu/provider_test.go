@@ -11,6 +11,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 const testCatalog = `[
@@ -74,6 +75,42 @@ func TestNodePricingRejectsMissingOrAmbiguousMatches(t *testing.T) {
 	}
 }
 
+func TestGetKeyUsesSKUAndNodeCapacity(t *testing.T) {
+	c, err := parseCatalog([]byte(testCatalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.nodes = append(c.nodes, nodePrice{SKU: "VM-OTHER", Flavor: "vm.small", Region: "br-se1", Hourly: 2, VCPU: 2, RAM: 4})
+	m := &Magalu{catalog: c}
+	labels := map[string]string{
+		"topology.kubernetes.io/region":    "SE1",
+		"node.kubernetes.io/instance-type": "vm.small",
+		"magalu.cloud/sku":                 "VM-SE",
+	}
+	key := m.GetKey(labels, &clustercache.Node{SpecProviderID: "VM-OTHER"})
+	if key.ID() != "VM-SE" {
+		t.Fatalf("key ID = %q, want label SKU", key.ID())
+	}
+	priced, _, err := m.NodePricing(key)
+	if err != nil || priced.ProviderID != "VM-SE" {
+		t.Fatalf("SKU should take precedence over ambiguous flavor: node=%+v err=%v", priced, err)
+	}
+
+	capacity := v1.ResourceList{"cpu": resource.MustParse("2"), "memory": resource.MustParse("4Gi")}
+	key = m.GetKey(map[string]string{
+		"topology.kubernetes.io/region":    "br-se1-a",
+		"node.kubernetes.io/instance-type": "unknown",
+	}, &clustercache.Node{Status: v1.NodeStatus{Capacity: capacity}})
+	if key.Features() != "br-se1,unknown,,2,4.000" {
+		t.Fatalf("capacity key features = %q", key.Features())
+	}
+	c.nodes = c.nodes[:len(c.nodes)-1]
+	priced, _, err = m.NodePricing(key)
+	if err != nil || priced.ProviderID != "VM-SE" {
+		t.Fatalf("CPU/RAM fallback failed: node=%+v err=%v", priced, err)
+	}
+}
+
 func TestPVPricingZoneAndDuplicateSKUs(t *testing.T) {
 	c := &catalog{volumes: []volumePrice{
 		{SKU: "BRSE102006001G", Type: "cloud_nvme20k", Region: "br-se1", Hourly: 0.00121917808219176},
@@ -126,6 +163,29 @@ func TestGetPVKeyPreservesCSIHandle(t *testing.T) {
 	key := m.GetPVKey(pv, nil, "br-ne1")
 	if key.ID() != "br-se1/disk-123" {
 		t.Fatalf("PV key ID = %q, want CSI volume handle", key.ID())
+	}
+}
+
+func TestGetPVKeyRegionAndVolumeType(t *testing.T) {
+	m := &Magalu{}
+	for _, tc := range []struct {
+		name, handle, volumeType, wantRegion, wantType string
+	}{
+		{"CSI region", "br-se1/disk-123", "cloud_nvme20k", "br-se1", "cloud_nvme20k"},
+		{"short CSI region", "NE1/disk-456", "", "br-ne1", "cloud_nvme5k"},
+		{"unknown CSI region", "disk-789", "", "br-ne1", "cloud_nvme5k"},
+		{"no CSI handle", "", "", "br-ne1", "cloud_nvme5k"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pv := &clustercache.PersistentVolume{Spec: v1.PersistentVolumeSpec{StorageClassName: "fast"}}
+			if tc.handle != "" {
+				pv.Spec.CSI = &v1.CSIPersistentVolumeSource{VolumeHandle: tc.handle}
+			}
+			key := m.GetPVKey(pv, map[string]string{"type": tc.volumeType}, "br-ne1")
+			if key.ID() != tc.handle || key.GetStorageClass() != "fast" || key.Features() != tc.wantRegion+","+tc.wantType {
+				t.Fatalf("PV key: ID=%q class=%q features=%q", key.ID(), key.GetStorageClass(), key.Features())
+			}
+		})
 	}
 }
 
@@ -210,11 +270,8 @@ func (c staticProviderConfig) UpdateFromMap(map[string]string) (*models.CustomPr
 
 func TestDownloadPricingDataRetainsLastValidCatalog(t *testing.T) {
 	status := http.StatusOK
+	body := testCatalog
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		body := testCatalog
-		if status != http.StatusOK {
-			body = "unavailable"
-		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: req}, nil
 	})}
 	m := &Magalu{client: client, catalogURL: "https://catalog.invalid/skus"}
@@ -229,6 +286,13 @@ func TestDownloadPricingDataRetainsLastValidCatalog(t *testing.T) {
 	if m.catalog != loaded || !m.PricingSourceStatus()[MagaluCatalogPricing].Available {
 		t.Fatal("last valid catalog was not retained")
 	}
+	status, body = http.StatusOK, "{"
+	if err := m.DownloadPricingData(); err == nil {
+		t.Fatal("expected malformed catalog error")
+	}
+	if m.catalog != loaded || !m.PricingSourceStatus()[MagaluCatalogPricing].Available {
+		t.Fatal("malformed refresh replaced the last valid catalog")
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -238,6 +302,59 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { re
 func TestCatalogRejectsIncompleteData(t *testing.T) {
 	if _, err := parseCatalog([]byte(`[]`)); err == nil {
 		t.Fatal("expected empty catalog error")
+	}
+	if _, err := parseCatalog([]byte(`{`)); err == nil {
+		t.Fatal("expected malformed catalog error")
+	}
+}
+
+func TestCatalogSkipsInvalidSKUs(t *testing.T) {
+	var groups []skuGroup
+	if err := json.Unmarshal([]byte(testCatalog), &groups); err != nil {
+		t.Fatal(err)
+	}
+	invalidPrice := groups[0].SKUs[0]
+	invalidPrice.Hourly = "NaN"
+	negativePrice := groups[0].SKUs[0]
+	negativePrice.Hourly = "-1"
+	missingFlavor := groups[0].SKUs[0]
+	missingFlavor.Flavor = ""
+	groups[0].SKUs = append(groups[0].SKUs, invalidPrice, negativePrice, missingFlavor)
+	wrongUnit := groups[2].SKUs[0]
+	wrongUnit.PriceUnit = "instances*seconds"
+	missingSKU := groups[2].SKUs[0]
+	missingSKU.SKU = ""
+	groups[2].SKUs = append(groups[2].SKUs, wrongUnit, missingSKU)
+	data, err := json.Marshal(groups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := parseCatalog(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.nodes) != 2 || len(c.volumes) != 1 {
+		t.Fatalf("invalid SKUs were included: %d nodes, %d volumes", len(c.nodes), len(c.volumes))
+	}
+}
+
+func TestAllNodePricingRequiresCatalog(t *testing.T) {
+	m := &Magalu{}
+	if nodes, err := m.AllNodePricing(); err == nil || nodes != nil {
+		t.Fatalf("unloaded catalog: nodes=%v err=%v", nodes, err)
+	}
+	c, err := parseCatalog([]byte(testCatalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.catalog = c
+	nodes, err := m.AllNodePricing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prices, ok := nodes.([]nodePrice)
+	if !ok || len(prices) != 2 || prices[0].SKU != "VM-SE" || prices[1].SKU != "K8S-NE" {
+		t.Fatalf("unexpected node prices: %v", nodes)
 	}
 }
 
