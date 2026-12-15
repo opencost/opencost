@@ -9,8 +9,11 @@ updates:
       - "/modules/prometheus-source"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     # Majors match no group, so each gets its own PR.
-    # Patch and minor groups are auto-merged by .github/workflows/dependabot-auto-merge.yml.
+    # Patch updates are auto-merged by .github/workflows/dependabot-auto-merge.yaml.
     groups:
       k8s:
         patterns: ["k8s.io/*"]
@@ -31,6 +34,9 @@ updates:
       - "/.github/actions/*"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       actions-patch:
         update-types: ["patch"]
