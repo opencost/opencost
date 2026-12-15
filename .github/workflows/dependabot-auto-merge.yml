@@ -13,7 +13,7 @@ jobs:
       pull-requests: write
     steps:
       - id: meta
-        uses: dependabot/fetch-metadata@v3
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       # Majors and the k8s group are left for a maintainer. Auto-merge still waits for the required checks.
       - if: contains(fromJSON('["go-patch", "go-minor", "actions-patch", "actions-minor"]'), steps.meta.outputs.dependency-group)
         env:
