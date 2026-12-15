@@ -89,9 +89,9 @@ func parseCatalog(data []byte) (*catalog, error) {
 
 func normalizeRegion(region string) string {
 	switch strings.ToLower(region) {
-	case "se1", "br-se1":
+	case "se1", "br-se1", "br-se1-a", "br-se1-b", "br-se1-c":
 		return "br-se1"
-	case "ne1", "br-ne1":
+	case "ne1", "br-ne1", "br-ne1-a", "br-ne1-b":
 		return "br-ne1"
 	default:
 		return strings.ToLower(region)

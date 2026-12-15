@@ -136,6 +136,16 @@ func (m *Magalu) PVPricing(key models.PVKey) (*models.PV, error) {
 			matches = append(matches, p)
 		}
 	}
+	if len(matches) > 1 {
+		var current []volumePrice
+		for _, p := range matches {
+			// Current block storage SKUs end in 1GB; older catalog entries do not.
+			if strings.HasSuffix(p.SKU, "1GB") {
+				current = append(current, p)
+			}
+		}
+		matches = current
+	}
 	if len(matches) != 1 {
 		return nil, fmt.Errorf("Magalu: expected one block storage SKU for region %q and type %q, found %d", region, volumeType, len(matches))
 	}

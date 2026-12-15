@@ -71,6 +71,30 @@ func TestNodePricingRejectsMissingOrAmbiguousMatches(t *testing.T) {
 	}
 }
 
+func TestPVPricingZoneAndDuplicateSKUs(t *testing.T) {
+	c := &catalog{volumes: []volumePrice{
+		{SKU: "BRSE102006001G", Type: "cloud_nvme20k", Region: "br-se1", Hourly: 0.00121917808219176},
+		{SKU: "BR41000002000B020K1GB", Type: "cloud_nvme20k", Region: "br-se1", Hourly: 0.0012191796},
+	}}
+	m := &Magalu{catalog: c}
+	for _, zone := range []string{"br-se1-a", "br-se1-b", "br-se1-c"} {
+		pv, err := m.PVPricing(volumeKey{class: "mgc", region: zone, volumeType: "cloud_nvme20k"})
+		if err != nil || pv.ProviderID != "BR41000002000B020K1GB" {
+			t.Fatalf("zone %s: pv=%+v err=%v", zone, pv, err)
+		}
+	}
+	if got := normalizeRegion("br-ne1-b"); got != "br-ne1" {
+		t.Fatalf("normalizeRegion(br-ne1-b) = %q", got)
+	}
+	if _, err := m.PVPricing(volumeKey{region: "br-ne1-a", volumeType: "cloud_nvme20k"}); err == nil {
+		t.Fatal("expected missing regional SKU error")
+	}
+	c.volumes = append(c.volumes, volumePrice{SKU: "OTHER1GB", Type: "cloud_nvme20k", Region: "br-se1", Hourly: 0.002})
+	if _, err := m.PVPricing(volumeKey{region: "br-se1-a", volumeType: "cloud_nvme20k"}); err == nil || !strings.Contains(err.Error(), "found 2") {
+		t.Fatalf("expected ambiguous current SKU error, got %v", err)
+	}
+}
+
 func TestDownloadPricingDataRetainsLastValidCatalog(t *testing.T) {
 	status := http.StatusOK
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
