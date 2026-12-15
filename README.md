@@ -284,24 +284,6 @@ const efficiency = await mcpClient.callTool('get_efficiency', {
 
 For detailed setup instructions and advanced configuration, see the [Helm chart documentation](https://github.com/opencost/opencost-helm-chart/blob/main/charts/opencost/README.md#mcp-server).
 
-## Dependency updates
-
-Dependabot checks Go modules and GitHub Actions weekly. Related updates are
-grouped by update type, and `k8s.io/*` modules are grouped together. Verified
-patch updates may be approved automatically and merged after the required
-checks and branch protection rules pass. Before enabling automation, enable
-auto-merge and allow GitHub Actions to create and approve pull requests in the
-repository settings. Branch protection must require the intended CI checks and
-an approval, and dismiss stale approvals when new commits are pushed. The
-workflow uses `pull_request_target`, which GitHub blocks by default in public
-repositories, so add an Actions policy that allows the `pull_request_target`
-event for `.github/workflows/dependabot-auto-merge.yaml` without restricting
-actors. After configuring those settings, a maintainer can enable the
-automation by setting the repository Actions variable
-`DEPENDABOT_AUTO_MERGE_ENABLED` to `true`. Minor, major, and unclassified
-updates require human review. The separate Go version update workflow is not
-covered by this automation.
-
 ## Contributing
 
 We :heart: pull requests! See [`CONTRIBUTING.md`](CONTRIBUTING.md) for information on building the project from source and contributing changes.
