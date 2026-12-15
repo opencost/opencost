@@ -298,6 +298,25 @@ func TestParseCustomCostResponse(t *testing.T) {
 	}
 }
 
+func TestCustomCostAddMixedUsageUnitsAggregateOnEitherSide(t *testing.T) {
+	mixed := func() *CustomCost {
+		cc := &CustomCost{UsageQuantity: 10, UsageUnit: "hours"}
+		cc.Add(&CustomCost{UsageQuantity: 10, UsageUnit: "GB"})
+		return cc
+	}
+
+	left := &CustomCost{UsageQuantity: 10}
+	left.Add(mixed())
+	right := mixed()
+	right.Add(&CustomCost{UsageQuantity: 10})
+
+	for name, cc := range map[string]*CustomCost{"aggregate on the right": left, "aggregate on the left": right} {
+		if cc.UsageQuantity != 0 || cc.UsageUnit != "" {
+			t.Errorf("%s: usage = %v %q, want 0 %q", name, cc.UsageQuantity, cc.UsageUnit, "")
+		}
+	}
+}
+
 func TestCustomCostAddMixedUsageUnits(t *testing.T) {
 	tests := map[string]struct {
 		units        []string

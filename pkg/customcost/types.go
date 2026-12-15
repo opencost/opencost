@@ -206,7 +206,7 @@ func (cc *CustomCost) Add(other *CustomCost) {
 		cc.ProviderId = ""
 	}
 
-	if cc.mixedUsageUnits || cc.UsageUnit != other.UsageUnit {
+	if cc.mixedUsageUnits || other.mixedUsageUnits || cc.UsageUnit != other.UsageUnit {
 		cc.mixedUsageUnits = true
 		cc.UsageUnit = ""
 		cc.UsageQuantity = 0
