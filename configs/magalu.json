@@ -1,5 +1,13 @@
 {
   "provider": "Magalu",
   "currencyCode": "BRL",
-  "description": "Magalu Cloud list pricing in BRL"
+  "description": "Magalu Cloud catalog-derived allocation weights and fallback estimates in BRL; matched SKUs use live catalog prices",
+  "CPU": "0.0205479432",
+  "spotCPU": "0.0205479432",
+  "RAM": "0.0157534254",
+  "spotRAM": "0.0157534254",
+  "GPU": "6",
+  "spotGPU": "6",
+  "storage": "0.0008904096",
+  "customPricesEnabled": "false"
 }
