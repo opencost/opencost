@@ -35,8 +35,17 @@ func NewPipelineService(repo Repository, ic *config.Controller, ingConf Ingestor
 // Status merges status values from the config.Controller and the IngestionManager to give a combined view of that state
 // of configs and their ingestion status
 func (dp *PipelineService) Status() []Status {
+	// Without a config controller or ingestion manager there is nothing to report
+	if dp == nil || dp.configController == nil || dp.ingestionManager == nil {
+		return []Status{}
+	}
+
 	// Pull config status from the config controller
 	confStatuses := dp.configController.GetStatus()
+
+	// GetIngestors returns a copy taken under the manager's lock; reading the live map here
+	// would race with configs being added or removed and crash the process.
+	ingestors := dp.ingestionManager.GetIngestors()
 
 	statuses := make([]Status, 0, len(confStatuses))
 
@@ -50,7 +59,7 @@ func (dp *PipelineService) Status() []Status {
 		}
 
 		var ingestorStatus IngestorStatus
-		if ing, ok := dp.ingestionManager.ingestors[confStat.Key]; ok {
+		if ing, ok := ingestors[confStat.Key]; ok && ing != nil {
 			ingestorStatus = ing.Status()
 		}
 
@@ -148,6 +157,12 @@ func (s *PipelineService) GetCloudCostRepairHandler() func(w http.ResponseWriter
 				return
 			}
 			window = win
+		}
+
+		// the repair paths below dereference both ends, and an unbounded repair is costly
+		if err := window.ValidateQueryBounds(0); err != nil {
+			http.Error(w, fmt.Sprintf("Invalid parameter 'window': %s", err), http.StatusBadRequest)
+			return
 		}
 
 		integrationKey := r.URL.Query().Get("integrationKey")

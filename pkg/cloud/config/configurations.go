@@ -93,7 +93,7 @@ func (c *Configurations) UnmarshalJSON(bytes []byte) error {
 	multiConfig := &MultiCloudConfig{}
 	err = json.Unmarshal(bytes, multiConfig)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 	multiConfig.loadConfigurations(c)
 	return nil

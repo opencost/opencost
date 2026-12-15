@@ -153,6 +153,7 @@ func TestGetDefaultMetricFilter_AllEnabled(t *testing.T) {
 	t.Setenv(coreenv.EmitStatefulSetAnnotationsMetricEnvVar, "true")
 	t.Setenv(coreenv.EmitDaemonSetLabelsMetricEnvVar, "true")
 	t.Setenv(coreenv.EmitDaemonSetAnnotationsMetricEnvVar, "true")
+	t.Setenv(coreenv.EmitDaemonSetArgumentsMetricEnvVar, "true")
 	t.Setenv(coreenv.EmitJobLabelsMetricEnvVar, "true")
 	t.Setenv(coreenv.EmitJobAnnotationsMetricEnvVar, "true")
 	t.Setenv(coreenv.EmitCronJobLabelsMetricEnvVar, "true")
@@ -195,6 +196,20 @@ func TestGetDefaultMetricFilter_AnnotationsDefaultFalse(t *testing.T) {
 		_, denied := f[name]
 		assert.True(t, denied, "%s should be denied by default", name)
 	}
+}
+
+// Container arguments can hold credentials, so the collector must not scrape them unless
+// EMIT_DAEMONSET_ARGUMENTS_METRIC is set, matching the Prometheus emitter.
+func TestGetDefaultMetricFilter_DaemonSetArguments(t *testing.T) {
+	t.Setenv(coreenv.EmitDaemonSetArgumentsMetricEnvVar, "")
+	f := getDefaultMetricFilter()
+	_, denied := f[metric.DaemonSetArguments]
+	assert.True(t, denied, "daemonset_arguments should be denied by default")
+
+	t.Setenv(coreenv.EmitDaemonSetArgumentsMetricEnvVar, "true")
+	f = getDefaultMetricFilter()
+	_, denied = f[metric.DaemonSetArguments]
+	assert.False(t, denied, "daemonset_arguments should be allowed when enabled")
 }
 
 func TestGetDefaultMetricFilter_LabelsDefaultTrue(t *testing.T) {
