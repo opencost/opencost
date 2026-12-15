@@ -32,7 +32,7 @@ func TestApplyAllocationSharingParams(t *testing.T) {
 		err := applyAllocationSharingParams(sharing, &AllocationQuery{
 			ShareNamespaces: "monitoring,argocd",
 			ShareLabels:     "team:platform",
-			ShareCost:       1500,
+			ShareCost:       ptr(1500.0),
 			ShareSplit:      "even",
 		})
 		if err != nil {
@@ -49,6 +49,28 @@ func TestApplyAllocationSharingParams(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit zero share cost switches the default overhead off", func(t *testing.T) {
+		sharing := defaults()
+		sharing.MonthlyOverhead = 1500
+		if err := applyAllocationSharingParams(sharing, &AllocationQuery{ShareCost: ptr(0.0)}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if sharing.MonthlyOverhead != 0 {
+			t.Errorf("MonthlyOverhead = %v, want 0", sharing.MonthlyOverhead)
+		}
+	})
+
+	t.Run("missing share cost keeps the default overhead", func(t *testing.T) {
+		sharing := defaults()
+		sharing.MonthlyOverhead = 1500
+		if err := applyAllocationSharingParams(sharing, &AllocationQuery{ShareSplit: "even"}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if sharing.MonthlyOverhead != 1500 {
+			t.Errorf("MonthlyOverhead = %v, want 1500", sharing.MonthlyOverhead)
+		}
+	})
+
 	t.Run("invalid values are rejected", func(t *testing.T) {
 		err := applyAllocationSharingParams(defaults(), &AllocationQuery{ShareSplit: "random"})
 		if !errors.Is(err, costmodel.ErrBadRequest) {
@@ -56,3 +78,5 @@ func TestApplyAllocationSharingParams(t *testing.T) {
 		}
 	})
 }
+
+func ptr[T any](v T) *T { return &v }

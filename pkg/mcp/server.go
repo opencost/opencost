@@ -90,10 +90,10 @@ type AllocationQuery struct {
 
 	// Shared cost distribution. Empty values keep the server defaults
 	// (SHARED_NAMESPACES, SHARED_LABELS, SHARED_OVERHEAD, SHARE_SPLIT).
-	ShareNamespaces string  `json:"shareNamespaces,omitempty"` // Comma-separated namespaces whose costs are distributed over the results
-	ShareLabels     string  `json:"shareLabels,omitempty"`     // Comma-separated "key:value" labels whose costs are distributed over the results
-	ShareCost       float64 `json:"shareCost,omitempty"`       // Fixed monthly overhead distributed over the results
-	ShareSplit      string  `json:"shareSplit,omitempty"`      // "weighted" (default) or "even"
+	ShareNamespaces string   `json:"shareNamespaces,omitempty"` // Comma-separated namespaces whose costs are distributed over the results
+	ShareLabels     string   `json:"shareLabels,omitempty"`     // Comma-separated "key:value" labels whose costs are distributed over the results
+	ShareCost       *float64 `json:"shareCost,omitempty"`       // Fixed monthly overhead distributed over the results; nil keeps the default, 0 turns it off
+	ShareSplit      string   `json:"shareSplit,omitempty"`      // "weighted" (default) or "even"
 }
 
 // AssetQuery contains the parameters for an asset query.
@@ -1461,8 +1461,9 @@ func applyAllocationSharingParams(sharing *costmodel.AllocationSharingOptions, p
 	if params.ShareLabels != "" {
 		values.Set("shareLabels", params.ShareLabels)
 	}
-	if params.ShareCost != 0 {
-		values.Set("shareCost", strconv.FormatFloat(params.ShareCost, 'f', -1, 64))
+	// a pointer, so that an explicit 0 can switch a default overhead off
+	if params.ShareCost != nil {
+		values.Set("shareCost", strconv.FormatFloat(*params.ShareCost, 'f', -1, 64))
 	}
 	if params.ShareSplit != "" {
 		values.Set("shareSplit", params.ShareSplit)

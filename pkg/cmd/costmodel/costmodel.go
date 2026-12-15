@@ -462,10 +462,10 @@ type AllocationArgs struct {
 	Filter                                string `json:"filter,omitempty"`
 
 	// Shared cost distribution; empty values keep the server defaults
-	ShareNamespaces string  `json:"share_namespaces,omitempty" jsonschema:"comma-separated namespaces whose costs are distributed over the results, e.g. kube-system,monitoring"`
-	ShareLabels     string  `json:"share_labels,omitempty" jsonschema:"comma-separated key:value labels whose costs are distributed over the results, e.g. team:platform"`
-	ShareCost       float64 `json:"share_cost,omitempty" jsonschema:"fixed monthly overhead cost distributed over the results"`
-	ShareSplit      string  `json:"share_split,omitempty" jsonschema:"how shared costs are distributed: weighted (proportional to cost, default) or even"`
+	ShareNamespaces string   `json:"share_namespaces,omitempty" jsonschema:"comma-separated namespaces whose costs are distributed over the results, e.g. kube-system,monitoring"`
+	ShareLabels     string   `json:"share_labels,omitempty" jsonschema:"comma-separated key:value labels whose costs are distributed over the results, e.g. team:platform"`
+	ShareCost       *float64 `json:"share_cost,omitempty" jsonschema:"fixed monthly overhead cost distributed over the results; 0 turns off a configured default"`
+	ShareSplit      string   `json:"share_split,omitempty" jsonschema:"how shared costs are distributed: weighted (proportional to cost, default) or even"`
 }
 
 type AssetArgs struct {
