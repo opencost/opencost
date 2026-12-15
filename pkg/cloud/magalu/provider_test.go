@@ -1,6 +1,7 @@
 package magalu
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/pkg/cloud/models"
+	"github.com/opencost/opencost/pkg/config"
+	v1 "k8s.io/api/core/v1"
 )
 
 const testCatalog = `[
@@ -93,6 +96,116 @@ func TestPVPricingZoneAndDuplicateSKUs(t *testing.T) {
 	if _, err := m.PVPricing(volumeKey{region: "br-se1-a", volumeType: "cloud_nvme20k"}); err == nil || !strings.Contains(err.Error(), "found 2") {
 		t.Fatalf("expected ambiguous current SKU error, got %v", err)
 	}
+}
+
+func TestPricingSourceSummaryIsSerializable(t *testing.T) {
+	m := &Magalu{}
+	if summary := m.PricingSourceSummary(); summary != nil {
+		t.Fatalf("summary before catalog load = %#v, want nil", summary)
+	}
+	c, err := parseCatalog([]byte(testCatalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.catalog = c
+	data, err := json.Marshal(m.PricingSourceSummary())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"nodes"`) || !strings.Contains(string(data), `"volumes"`) || !strings.Contains(string(data), `"VM-SE"`) || !strings.Contains(string(data), `"VOL-SE"`) {
+		t.Fatalf("pricing summary omitted catalog data: %s", data)
+	}
+}
+
+func TestGetPVKeyPreservesCSIHandle(t *testing.T) {
+	m := &Magalu{}
+	pv := &clustercache.PersistentVolume{Spec: v1.PersistentVolumeSpec{
+		StorageClassName:       "fast",
+		PersistentVolumeSource: v1.PersistentVolumeSource{CSI: &v1.CSIPersistentVolumeSource{VolumeHandle: "br-se1/disk-123"}},
+	}}
+	key := m.GetPVKey(pv, nil, "br-ne1")
+	if key.ID() != "br-se1/disk-123" {
+		t.Fatalf("PV key ID = %q, want CSI volume handle", key.ID())
+	}
+}
+
+func TestNetworkAndLoadBalancerPricing(t *testing.T) {
+	pricing := &models.CustomPricing{
+		ZoneNetworkEgress:     "0",
+		RegionNetworkEgress:   "0.01",
+		InternetNetworkEgress: "0.02",
+		NatGatewayEgress:      "0.03",
+		NatGatewayIngress:     "0.04",
+		DefaultLBPrice:        "0.125",
+	}
+	m := &Magalu{Config: staticProviderConfig{pricing: pricing}}
+
+	network, err := m.NetworkPricing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if network.ZoneNetworkEgressCost != 0 || network.RegionNetworkEgressCost != 0.01 || network.InternetNetworkEgressCost != 0.02 || network.NatGatewayEgressCost != 0.03 || network.NatGatewayIngressCost != 0.04 {
+		t.Fatalf("unexpected network pricing: %+v", network)
+	}
+	lb, err := m.LoadBalancerPricing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lb.Cost != 0.125 {
+		t.Fatalf("load balancer cost = %v, want 0.125", lb.Cost)
+	}
+
+	pricing.DefaultLBPrice = "0"
+	pricing.ZoneNetworkEgress = "0"
+	network, err = m.NetworkPricing()
+	if err != nil || network.ZoneNetworkEgressCost != 0 {
+		t.Fatalf("zero network rate: network=%+v err=%v", network, err)
+	}
+	lb, err = m.LoadBalancerPricing()
+	if err != nil || lb.Cost != 0 {
+		t.Fatalf("zero load balancer rate: lb=%+v err=%v", lb, err)
+	}
+
+	m.Config = staticProviderConfig{pricing: &models.CustomPricing{}}
+	network, err = m.NetworkPricing()
+	if err != nil || network.ZoneNetworkEgressCost != 0 || network.RegionNetworkEgressCost != 0 || network.InternetNetworkEgressCost != 0 || network.NatGatewayEgressCost != 0 || network.NatGatewayIngressCost != 0 {
+		t.Fatalf("omitted network rates should default to zero: network=%+v err=%v", network, err)
+	}
+	lb, err = m.LoadBalancerPricing()
+	if err != nil || lb.Cost != 0 {
+		t.Fatalf("omitted load balancer rate should default to zero: lb=%+v err=%v", lb, err)
+	}
+}
+
+func TestNetworkAndLoadBalancerPricingRejectMalformedRates(t *testing.T) {
+	pricing := &models.CustomPricing{
+		ZoneNetworkEgress:     "invalid",
+		RegionNetworkEgress:   "0",
+		InternetNetworkEgress: "0",
+		NatGatewayEgress:      "0",
+		NatGatewayIngress:     "0",
+		DefaultLBPrice:        "invalid",
+	}
+	m := &Magalu{Config: staticProviderConfig{pricing: pricing}}
+	if _, err := m.NetworkPricing(); err == nil {
+		t.Fatal("expected malformed network rate error")
+	}
+	if _, err := m.LoadBalancerPricing(); err == nil {
+		t.Fatal("expected malformed load balancer rate error")
+	}
+}
+
+type staticProviderConfig struct{ pricing *models.CustomPricing }
+
+func (c staticProviderConfig) ConfigFileManager() *config.ConfigFileManager { return nil }
+func (c staticProviderConfig) GetCustomPricingData() (*models.CustomPricing, error) {
+	return c.pricing, nil
+}
+func (c staticProviderConfig) Update(update func(*models.CustomPricing) error) (*models.CustomPricing, error) {
+	return c.pricing, update(c.pricing)
+}
+func (c staticProviderConfig) UpdateFromMap(map[string]string) (*models.CustomPricing, error) {
+	return c.pricing, nil
 }
 
 func TestDownloadPricingDataRetainsLastValidCatalog(t *testing.T) {

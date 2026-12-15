@@ -9,5 +9,11 @@
   "GPU": "6",
   "spotGPU": "6",
   "storage": "0.0008904096",
+  "zoneNetworkEgress": "0",
+  "regionNetworkEgress": "0",
+  "internetNetworkEgress": "0",
+  "natGatewayEgress": "0",
+  "natGatewayIngress": "0",
+  "defaultLBPrice": "0",
   "customPricesEnabled": "false"
 }

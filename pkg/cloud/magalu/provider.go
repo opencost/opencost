@@ -183,9 +183,9 @@ func (k nodeKey) Features() string {
 func (nodeKey) GPUType() string { return "" }
 func (nodeKey) GPUCount() int   { return 0 }
 
-type volumeKey struct{ class, region, volumeType string }
+type volumeKey struct{ class, region, volumeType, providerID string }
 
-func (k volumeKey) ID() string              { return "" }
+func (k volumeKey) ID() string              { return k.providerID }
 func (k volumeKey) GetStorageClass() string { return k.class }
 func (k volumeKey) Features() string {
 	return strings.Join([]string{normalizeRegion(k.region), k.volumeType}, ",")
@@ -196,7 +196,9 @@ func (m *Magalu) GetKey(labels map[string]string, node *clustercache.Node) model
 }
 func (m *Magalu) GetPVKey(pv *clustercache.PersistentVolume, parameters map[string]string, defaultRegion string) models.PVKey {
 	region := defaultRegion
+	providerID := ""
 	if pv.Spec.CSI != nil {
+		providerID = pv.Spec.CSI.VolumeHandle
 		parts := strings.Split(pv.Spec.CSI.VolumeHandle, "/")
 		if len(parts) > 0 && (strings.EqualFold(parts[0], "br-se1") || strings.EqualFold(parts[0], "br-ne1") || strings.EqualFold(parts[0], "se1") || strings.EqualFold(parts[0], "ne1")) {
 			region = parts[0]
@@ -206,7 +208,7 @@ func (m *Magalu) GetPVKey(pv *clustercache.PersistentVolume, parameters map[stri
 	if volumeType == "" {
 		volumeType = "cloud_nvme5k"
 	}
-	return volumeKey{class: pv.Spec.StorageClassName, region: region, volumeType: volumeType}
+	return volumeKey{class: pv.Spec.StorageClassName, region: region, volumeType: volumeType, providerID: providerID}
 }
 
 func (m *Magalu) AllNodePricing() (interface{}, error) {
@@ -220,7 +222,13 @@ func (m *Magalu) AllNodePricing() (interface{}, error) {
 func (m *Magalu) PricingSourceSummary() interface{} {
 	m.DownloadLock.RLock()
 	defer m.DownloadLock.RUnlock()
-	return m.catalog
+	if m.catalog == nil {
+		return nil
+	}
+	return struct {
+		Nodes   []nodePrice   `json:"nodes"`
+		Volumes []volumePrice `json:"volumes"`
+	}{Nodes: m.catalog.nodes, Volumes: m.catalog.volumes}
 }
 func (m *Magalu) PricingSourceStatus() map[string]*models.PricingSource {
 	m.DownloadLock.RLock()
@@ -240,6 +248,24 @@ func (m *Magalu) GetConfig() (*models.CustomPricing, error) {
 	}
 	if c.NegotiatedDiscount == "" {
 		c.NegotiatedDiscount = "0%"
+	}
+	if c.ZoneNetworkEgress == "" {
+		c.ZoneNetworkEgress = "0"
+	}
+	if c.RegionNetworkEgress == "" {
+		c.RegionNetworkEgress = "0"
+	}
+	if c.InternetNetworkEgress == "" {
+		c.InternetNetworkEgress = "0"
+	}
+	if c.NatGatewayEgress == "" {
+		c.NatGatewayEgress = "0"
+	}
+	if c.NatGatewayIngress == "" {
+		c.NatGatewayIngress = "0"
+	}
+	if c.DefaultLBPrice == "" {
+		c.DefaultLBPrice = "0"
 	}
 	return c, nil
 }
@@ -282,9 +308,56 @@ func (m *Magalu) GetOrphanedResources() ([]models.OrphanedResource, error) {
 	return nil, errors.New("not implemented")
 }
 func (m *Magalu) GpuPricing(map[string]string) (string, error) { return "", nil }
-func (m *Magalu) NetworkPricing() (*models.Network, error)     { return &models.Network{}, nil }
+func (m *Magalu) NetworkPricing() (*models.Network, error) {
+	c, err := m.GetConfig()
+	if err != nil {
+		return nil, err
+	}
+	parse := func(name, value string) (float64, error) {
+		cost, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse Magalu %s network price: %w", name, err)
+		}
+		return cost, nil
+	}
+	zone, err := parse("zone egress", c.ZoneNetworkEgress)
+	if err != nil {
+		return nil, err
+	}
+	region, err := parse("region egress", c.RegionNetworkEgress)
+	if err != nil {
+		return nil, err
+	}
+	internet, err := parse("internet egress", c.InternetNetworkEgress)
+	if err != nil {
+		return nil, err
+	}
+	natEgress, err := parse("NAT Gateway egress", c.NatGatewayEgress)
+	if err != nil {
+		return nil, err
+	}
+	natIngress, err := parse("NAT Gateway ingress", c.NatGatewayIngress)
+	if err != nil {
+		return nil, err
+	}
+	return &models.Network{
+		ZoneNetworkEgressCost:     zone,
+		RegionNetworkEgressCost:   region,
+		InternetNetworkEgressCost: internet,
+		NatGatewayEgressCost:      natEgress,
+		NatGatewayIngressCost:     natIngress,
+	}, nil
+}
 func (m *Magalu) LoadBalancerPricing() (*models.LoadBalancer, error) {
-	return &models.LoadBalancer{}, nil
+	c, err := m.GetConfig()
+	if err != nil {
+		return nil, err
+	}
+	cost, err := strconv.ParseFloat(c.DefaultLBPrice, 64)
+	if err != nil {
+		return nil, fmt.Errorf("parse Magalu load balancer price: %w", err)
+	}
+	return &models.LoadBalancer{Cost: cost}, nil
 }
 func (m *Magalu) GetManagementPlatform() (string, error)             { return "", nil }
 func (m *Magalu) ClusterManagementPricing() (string, float64, error) { return "", 0, nil }
