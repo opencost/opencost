@@ -56,6 +56,17 @@ func TestCloudCostProperties_ProviderProperties_hashKeyUnchangedWhenEmpty(t *tes
 	if a.hashKey() == testProps(nil).hashKey() {
 		t.Errorf("provider properties must be part of the hash key")
 	}
+	// keys and values must not run into each other
+	for _, pair := range [][2]CloudCostLabels{
+		{{"meterName": "diskmeterSubCategorypremium"}, {"meterName": "disk", "meterSubCategory": "premium"}},
+		{{"a": "bc"}, {"ab": "c"}},
+		{{"a": "b", "c": "d"}, {"a": "bc", "": "d"}},
+	} {
+		if testProps(pair[0]).hashKey() == testProps(pair[1]).hashKey() {
+			t.Errorf("provider properties %v and %v must not produce the same hash key", pair[0], pair[1])
+		}
+	}
+
 	// a label and a provider property with the same key/value must not collide
 	labelOnly := testProps(nil)
 	labelOnly.Labels = CloudCostLabels{"env": "dev", "meterName": "E8ads v5"}

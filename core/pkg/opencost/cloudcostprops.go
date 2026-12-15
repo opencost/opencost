@@ -411,8 +411,9 @@ func (ccp *CloudCostProperties) hashKey() string {
 		propertyKeys := maps.Keys(ccp.ProviderProperties)
 		sort.Strings(propertyKeys)
 		for _, k := range propertyKeys {
-			builder.WriteString(k)
-			builder.WriteString(ccp.ProviderProperties[k])
+			// length-prefix keys and values, so that e.g. {"a": "bc"} and {"ab": "c"} differ
+			v := ccp.ProviderProperties[k]
+			fmt.Fprintf(&builder, "%d:%s%d:%s", len(k), k, len(v), v)
 		}
 	}
 	hasher := fnv.New64a()
