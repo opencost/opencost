@@ -2252,6 +2252,16 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		return nil, fmt.Errorf("unexpected nil filter")
 	}
 
+	// Even distribution counts aggregation groups, not costs. For each group,
+	// track its cost and allocation count, and how much of it passes the
+	// filter, so that a partially filtered group only receives the part of its
+	// share that belongs to its matching members.
+	type evenGroup struct {
+		cost, matchedCost   float64
+		count, matchedCount int
+	}
+	evenGroups := map[string]*evenGroup{}
+
 	// Record allocation values first, then normalize by totals to get percentages
 	for _, alloc := range as.Allocations {
 		if alloc.IsIdle() {
@@ -2266,6 +2276,25 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		// Determine the post-aggregation key under which the allocation will
 		// be shared.
 		name := alloc.generateKey(aggregateBy, options.LabelConfig)
+		cost := alloc.TotalCost() - alloc.SharedCost - alloc.UnmountedPVCost
+		matches := filter.Matches(alloc)
+
+		if shareType == ShareEven {
+			// Every group counts once in the denominator, filtered or not, so
+			// that a filter never changes the share of the groups it keeps.
+			group, ok := evenGroups[name]
+			if !ok {
+				group = &evenGroup{}
+				evenGroups[name] = group
+			}
+			group.cost += cost
+			group.count++
+			if matches {
+				group.matchedCost += cost
+				group.matchedCount++
+			}
+			continue
+		}
 
 		// If the current allocation will be filtered out in step 3, contribute
 		// its share of the shared coefficient to a "__filtered__" bin, which
@@ -2273,27 +2302,39 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		// of a non-filtered allocation will be conserved even when the filter
 		// is removed. (Otherwise, all the shared cost will get redistributed
 		// over the unfiltered results, inflating their shared costs.)
-		//
-		// Even distribution counts aggregation groups, not costs, so a
-		// filtered allocation keeps its own group key there: merging all
-		// filtered groups into one "__filtered__" bin would lower the group
-		// count and inflate the share of every unfiltered group. Groups that
-		// are filtered out entirely are never inserted into the result, so
-		// their share is still dropped.
-		if shareType != ShareEven && !filter.Matches(alloc) {
+		if !matches {
 			name = "__filtered__"
 		}
 
-		if shareType == ShareEven {
-			// Even distribution is not additive - set to 1.0 for everything
-			coeffs[name] = 1.0
-			// Total for even distribution is always the number of coefficients
-			total = float64(len(coeffs))
-		} else {
-			// Both are additive for weighted distribution, where each
-			// cumulative coefficient will be divided by the total.
-			coeffs[name] += alloc.TotalCost() - alloc.SharedCost - alloc.UnmountedPVCost
-			total += alloc.TotalCost() - alloc.SharedCost - alloc.UnmountedPVCost
+		// Both are additive for weighted distribution, where each
+		// cumulative coefficient will be divided by the total.
+		coeffs[name] += cost
+		total += cost
+	}
+
+	if shareType == ShareEven && len(evenGroups) > 0 {
+		// Each group's even share is prorated to the fraction of the group
+		// that passes the filter (by cost, or by allocation count for a group
+		// without cost). The remainder goes to "__filtered__", which is
+		// dropped, so disjoint filters never count the same share twice.
+		total = float64(len(evenGroups))
+		for name, group := range evenGroups {
+			fraction := 1.0
+			if group.matchedCount < group.count {
+				if group.cost > 0 {
+					fraction = group.matchedCost / group.cost
+				} else {
+					fraction = float64(group.matchedCount) / float64(group.count)
+				}
+				// guard against negative costs (e.g. credits) within a group
+				fraction = math.Max(0, math.Min(1, fraction))
+			}
+			if fraction > 0 {
+				coeffs[name] = fraction
+			}
+			if fraction < 1 {
+				coeffs["__filtered__"] += 1 - fraction
+			}
 		}
 	}
 

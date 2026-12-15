@@ -71,3 +71,76 @@ func TestAllocationSet_AggregateBy_ShareEvenWithFilter(t *testing.T) {
 		})
 	}
 }
+
+// A partially filtered group only receives the part of its even share that
+// belongs to its matching members, so that disjoint filters never count the
+// same share twice.
+func TestAllocationSet_AggregateBy_ShareEvenWithPartialFilter(t *testing.T) {
+	start := time.Now().UTC().Truncate(time.Hour).Add(-48 * time.Hour)
+
+	newSet := func() *AllocationSet {
+		as := NewAllocationSet(start, start.Add(time.Hour))
+		for _, p := range []struct{ ns, pod string }{
+			{"team-a", "a1"}, {"team-a", "a2"}, {"team-b", "b1"}, {"monitoring", "m1"},
+		} {
+			props := &AllocationProperties{
+				Cluster:   "cluster1",
+				Node:      "node1",
+				Namespace: p.ns,
+				Pod:       p.pod,
+				Container: "main",
+			}
+			as.Set(NewMockUnitAllocation("cluster1/node1/"+p.ns+"/"+p.pod+"/main", start, time.Hour, props))
+		}
+		return as
+	}
+
+	monitoringCost := newSet().Allocations["cluster1/node1/monitoring/m1/main"].TotalCost()
+
+	sharedCost := func(t *testing.T, filter string) map[string]float64 {
+		t.Helper()
+		opts := &AllocationAggregationOptions{
+			Share:            ops.Eq(allocation.FieldNamespace, "monitoring"),
+			SharedNamespaces: []string{"monitoring"},
+			ShareSplit:       ShareEven,
+			ShareIdle:        ShareNone,
+		}
+		if filter != "" {
+			opts.Filter = ops.Eq(allocation.FieldPod, filter)
+		}
+		as := newSet()
+		if err := as.AggregateBy([]string{AllocationNamespaceProp}, opts); err != nil {
+			t.Fatalf("AggregateBy: %v", err)
+		}
+		got := map[string]float64{}
+		for name, alloc := range as.Allocations {
+			got[name] = alloc.SharedCost
+		}
+		return got
+	}
+
+	for name, tc := range map[string]struct {
+		filter string
+		want   map[string]float64
+	}{
+		// two groups share monitoring evenly
+		"unfiltered": {want: map[string]float64{"team-a": monitoringCost / 2, "team-b": monitoringCost / 2}},
+		// each of the two equal-cost pods gets half of team-a's share
+		"pod a1": {filter: "a1", want: map[string]float64{"team-a": monitoringCost / 4}},
+		"pod a2": {filter: "a2", want: map[string]float64{"team-a": monitoringCost / 4}},
+		// a fully matching group keeps its whole share
+		"pod b1": {filter: "b1", want: map[string]float64{"team-b": monitoringCost / 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := sharedCost(t, tc.filter)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got results %v, want %v", got, tc.want)
+			}
+			for group, want := range tc.want {
+				if math.Abs(got[group]-want) > 1e-9 {
+					t.Errorf("%s shared cost = %.6f, want %.6f", group, got[group], want)
+				}
+			}
+		})
+	}
+}
