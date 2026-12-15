@@ -834,7 +834,7 @@ func TestCollector_CombineMetrics_DerivesCachedTokens(t *testing.T) {
 
 	c := &Collector{config: cfg}
 	now := time.Now()
-	results := c.combineMetrics(allocCosts, promptTokens, genTokens, inputTime, outputTime, cachedTokens, cacheConfigs, now.Add(-1*time.Hour), now)
+	results := c.combineMetrics(allocCosts, promptTokens, genTokens, inputTime, outputTime, map[string]float64{}, cachedTokens, cacheConfigs, now.Add(-1*time.Hour), now)
 
 	if len(results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(results))
@@ -865,7 +865,7 @@ func TestCollector_CombineMetrics_NoCacheHits_FallsBackToPromptTokens(t *testing
 	c := &Collector{config: cfg}
 	now := time.Now()
 	results := c.combineMetrics(allocCosts, promptTokens, genTokens,
-		map[string]float64{}, map[string]float64{}, cacheHits, cacheConfigs, now.Add(-1*time.Hour), now)
+		map[string]float64{}, map[string]float64{}, map[string]float64{}, cacheHits, cacheConfigs, now.Add(-1*time.Hour), now)
 
 	if len(results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(results))
@@ -1203,7 +1203,7 @@ func TestCollector_CombineMetrics_IncludesTimingOnlyKeysInUnion(t *testing.T) {
 	cacheConfigs := map[string]*cacheConfig{}
 
 	now := time.Now()
-	results := c.combineMetrics(allocCosts, promptTokens, genTokens, inputTime, outputTime, cacheHits, cacheConfigs, now.Add(-1*time.Hour), now)
+	results := c.combineMetrics(allocCosts, promptTokens, genTokens, inputTime, outputTime, map[string]float64{}, cacheHits, cacheConfigs, now.Add(-1*time.Hour), now)
 
 	if len(results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(results))
@@ -1908,6 +1908,28 @@ func TestBusyFraction(t *testing.T) {
 				TotalTokens:          1000,
 			},
 			want: 1,
+		},
+		{
+			name: "engine occupancy gauge present: uses active time duty cycle directly",
+			mc: &InferenceCost{
+				ActiveTime:           900,
+				ActiveTimeKnown:      true,
+				InputProcessingTime:  3600, // concurrent requests sum to 1h
+				OutputProcessingTime: 3600, // but engine was only active 15m (900s)
+				TotalTokens:          1000,
+			},
+			want: 0.25, // 900 / 3600 = 0.25
+		},
+		{
+			name: "scrape aliasing safeguard: active time 0 due to sub-scrape bursts falls back to latency counters",
+			mc: &InferenceCost{
+				ActiveTime:           0,
+				ActiveTimeKnown:      true,
+				InputProcessingTime:  900,
+				OutputProcessingTime: 900,
+				TotalTokens:          1000,
+			},
+			want: 0.5, // falls back to (900+900)/3600 = 0.5
 		},
 		{
 			name: "timing absent but tokens present: heuristic f=1",

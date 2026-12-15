@@ -70,6 +70,7 @@ func (c *Collector) collectMetrics(ctx context.Context, start, end time.Time, in
 	generationTokensFuture := c.metricsQuerier.QueryInferenceGenerationTokens(start, end)
 	inputTimeFuture := c.metricsQuerier.QueryInferenceInputProcessingTime(start, end)
 	outputTimeFuture := c.metricsQuerier.QueryInferenceOutputProcessingTime(start, end)
+	activeTimeFuture := c.metricsQuerier.QueryInferenceActiveTime(start, end)
 	cachedTokensFuture := c.metricsQuerier.QueryInferenceCachedTokens(start, end)
 	cacheConfigFuture := c.metricsQuerier.QueryInferenceCacheConfig(end)
 	var dimTokensFuture *source.Future[source.InferenceDimensionResult]
@@ -105,6 +106,13 @@ func (c *Collector) collectMetrics(ctx context.Context, start, end time.Time, in
 		outputProcessingTime = mergeProcessingTimeResults(outputTimeResults)
 	}
 
+	activeTime := make(map[string]float64)
+	if activeTimeResults, err := activeTimeFuture.Await(); err != nil {
+		log.Debugf("InferenceCost: failed to query active execution time: %v", err)
+	} else {
+		activeTime = mergeProcessingTimeResults(activeTimeResults)
+	}
+
 	// --- KV cache hits (optional — degrade gracefully) ---
 	cachedTokens := make(map[string]float64)
 	if cachedTokensResults, err := cachedTokensFuture.Await(); err != nil {
@@ -133,7 +141,7 @@ func (c *Collector) collectMetrics(ctx context.Context, start, end time.Time, in
 	}
 
 	modelCosts := c.combineMetrics(allocationCosts, promptTokens, generationTokens,
-		inputProcessingTime, outputProcessingTime, cachedTokens, cacheConfigs, start, end)
+		inputProcessingTime, outputProcessingTime, activeTime, cachedTokens, cacheConfigs, start, end)
 
 	return modelCosts, dimResult, nil
 }
@@ -546,7 +554,7 @@ func (c *Collector) combineMetrics(
 	allocCosts map[string]*allocationResult,
 	promptTokens, generationTokens,
 	inputProcessingTime, outputProcessingTime,
-	cachedTokens map[string]float64,
+	activeTime, cachedTokens map[string]float64,
 	cacheConfigs map[string]*cacheConfig,
 	start, end time.Time,
 ) []*InferenceCost {
@@ -571,6 +579,11 @@ func (c *Collector) combineMetrics(
 	}
 
 	outputProcessingTime, remapped = reconcileTokenKeys(outputProcessingTime, allocCosts)
+	for k := range remapped {
+		remappedKeys[k] = struct{}{}
+	}
+
+	activeTime, remapped = reconcileTokenKeys(activeTime, allocCosts)
 	for k := range remapped {
 		remappedKeys[k] = struct{}{}
 	}
@@ -604,6 +617,9 @@ func (c *Collector) combineMetrics(
 	for k := range outputProcessingTime {
 		keys[k] = struct{}{}
 	}
+	for k := range activeTime {
+		keys[k] = struct{}{}
+	}
 	for k := range cachedTokens {
 		keys[k] = struct{}{}
 	}
@@ -619,6 +635,8 @@ func (c *Collector) combineMetrics(
 		}
 
 		modelName, namespace := parseKey(key)
+
+		activeVal, activeKnown := activeTime[key]
 
 		cfg := cacheConfigs[key]
 		var prefixCachingEnabled, cacheConfigKnown bool
@@ -638,6 +656,8 @@ func (c *Collector) combineMetrics(
 			InputProcessingTime:  inputProcessingTime[key],
 			OutputProcessingTime: outputProcessingTime[key],
 			CachedTokens:         cachedTokens[key],
+			ActiveTime:           activeVal,
+			ActiveTimeKnown:      activeKnown,
 			PrefixCachingEnabled: prefixCachingEnabled,
 			CacheConfigKnown:     cacheConfigKnown,
 			Timestamp:            end,
@@ -858,39 +878,60 @@ func isReservedDimensionIdentity(v string) bool {
 }
 
 // busyFraction estimates the fraction of the model's window during which the
-// engine was actively processing requests, from the vLLM prefill+decode
-// timing metrics. Cost incurred while the engine was not processing —
-// keep-alive holding capacity, model loading, scale-down delay — is not
-// token-driven and must not be attributed to token senders.
+// engine was actively processing requests. Cost incurred while the engine was
+// not processing — keep-alive holding capacity, model loading, scale-down
+// delay — is not token-driven and must not be attributed to token senders.
 //
-// The timing metrics sum per-request durations, so concurrent requests can
-// push the sum above wall-clock time; the result is clamped to [0, 1] (a sum
-// above wall time means the engine was saturated, i.e. fully busy).
+// When engine occupancy data (ActiveTime from vllm:num_requests_running > 0)
+// is available and non-zero, it is used directly: ActiveTime measures true
+// engine duty cycle, bounded by wall time and unaffected by request concurrency.
 //
-// When the timing metrics are unavailable (zero) the function degrades to a
+// When ActiveTime is absent or zero, it falls back to the vLLM prefill+decode
+// timing sum. This protects against scrape-aliasing (short requests completing
+// between Prometheus gauge scrapes) while still clamping concurrent sums to [0, 1].
+//
+// When timing metrics are also unavailable (zero) the function degrades to a
 // token-presence heuristic: a window with tokens is treated as fully busy
 // (f=1, the pre-decomposition behaviour) and a window without tokens as
 // fully idle (f=0).
 func busyFraction(mc *InferenceCost) float64 {
 	wall := mc.Window.End.Sub(mc.Window.Start).Seconds()
-	proc := mc.InputProcessingTime + mc.OutputProcessingTime
-	if proc <= 0 {
-		if mc.TotalTokens > 0 {
-			return 1
-		}
-		return 0
-	}
 	if wall <= 0 {
 		return 1
 	}
-	f := proc / wall
-	if f < 0 {
-		return 0
+
+	// 1. If engine occupancy is known and non-zero, use it directly (concurrency-safe duty cycle).
+	if mc.ActiveTimeKnown && mc.ActiveTime > 0 {
+		f := mc.ActiveTime / wall
+		if f < 0 {
+			return 0
+		}
+		if f > 1 {
+			return 1
+		}
+		return f
 	}
-	if f > 1 {
+
+	// 2. Fall back to cumulative request latency counters (prefill+decode sum).
+	// Also protects against gauge scrape-aliasing (when short requests finish
+	// between scrapes so the gauge sampled 0 despite tokens/latency).
+	proc := mc.InputProcessingTime + mc.OutputProcessingTime
+	if proc > 0 {
+		f := proc / wall
+		if f < 0 {
+			return 0
+		}
+		if f > 1 {
+			return 1
+		}
+		return f
+	}
+
+	// 3. Fall back to token-presence heuristic.
+	if mc.TotalTokens > 0 {
 		return 1
 	}
-	return f
+	return 0
 }
 
 // BuildDimensionCosts attributes model infrastructure costs to tenant/workload/user dimensions.

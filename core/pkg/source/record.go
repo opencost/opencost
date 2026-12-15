@@ -875,6 +875,11 @@ func (m *RecordMetricsQuerier) QueryInferenceOutputProcessingTime(start, end tim
 	return m.Querier.QueryInferenceOutputProcessingTime(start, end)
 }
 
+func (m *RecordMetricsQuerier) QueryInferenceActiveTime(start, end time.Time) *Future[InferenceProcessingTimeResult] {
+	m.recordCall(QueryInferenceActiveTime)
+	return m.Querier.QueryInferenceActiveTime(start, end)
+}
+
 func (m *RecordMetricsQuerier) QueryInferenceCachedTokens(start, end time.Time) *Future[InferenceTokensResult] {
 	m.recordCall(QueryInferenceCachedTokens)
 	return m.Querier.QueryInferenceCachedTokens(start, end)

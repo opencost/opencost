@@ -90,6 +90,13 @@ type InferenceCost struct {
 	InputProcessingTime  float64
 	OutputProcessingTime float64
 
+	// ActiveTime is the wall-clock seconds during which the engine was actively
+	// processing requests (duty cycle from vllm:num_requests_running > 0). Unlike
+	// InputProcessingTime + OutputProcessingTime, ActiveTime does not scale with
+	// request concurrency and is bounded by wall-clock time.
+	ActiveTime      float64
+	ActiveTimeKnown bool
+
 	// KV cache data from vLLM Prometheus metrics.
 	// CachedTokens is the number of prompt tokens served from the KV cache,
 	// sourced directly from vllm:prefix_cache_hits_total (token-level counter).

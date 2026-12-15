@@ -707,6 +707,10 @@ func (m *NoOpMetricsQuerier) QueryInferenceOutputProcessingTime(start, end time.
 	return newEmptyResult(DecodeInferenceProcessingTimeResult)
 }
 
+func (m *NoOpMetricsQuerier) QueryInferenceActiveTime(start, end time.Time) *Future[InferenceProcessingTimeResult] {
+	return newEmptyResult(DecodeInferenceProcessingTimeResult)
+}
+
 func (m *NoOpMetricsQuerier) QueryInferenceCachedTokens(start, end time.Time) *Future[InferenceTokensResult] {
 	return newEmptyResult(DecodeInferenceTokensResult)
 }

@@ -223,6 +223,7 @@ const (
 	QueryInferenceGenerationTokens     = "QueryInferenceGenerationTokens"
 	QueryInferenceInputProcessingTime  = "QueryInferenceInputProcessingTime"
 	QueryInferenceOutputProcessingTime = "QueryInferenceOutputProcessingTime"
+	QueryInferenceActiveTime           = "QueryInferenceActiveTime"
 	QueryInferenceCachedTokens         = "QueryInferenceCachedTokens"
 	QueryInferenceCacheConfig          = "QueryInferenceCacheConfig"
 	QueryInferenceDimensionTokens      = "QueryInferenceDimensionTokens"
@@ -457,6 +458,9 @@ type MetricsQuerier interface {
 
 	// QueryInferenceOutputProcessingTime returns output processing time in seconds by model_name and namespace
 	QueryInferenceOutputProcessingTime(start, end time.Time) *Future[InferenceProcessingTimeResult]
+
+	// QueryInferenceActiveTime returns engine active execution time in seconds by model_name and namespace
+	QueryInferenceActiveTime(start, end time.Time) *Future[InferenceProcessingTimeResult]
 
 	// QueryInferenceCachedTokens returns KV cache hit counts by model_name and namespace
 	QueryInferenceCachedTokens(start, end time.Time) *Future[InferenceTokensResult]

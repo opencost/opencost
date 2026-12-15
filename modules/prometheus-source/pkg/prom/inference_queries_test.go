@@ -239,6 +239,29 @@ func TestQueryInferenceProcessingTime_DeltaPerSeries(t *testing.T) {
 	}
 }
 
+func TestQueryInferenceActiveTime_MetricSelection(t *testing.T) {
+	start := time.Now().Add(-time.Hour)
+	end := time.Now()
+
+	querier, client := newRecordingQuerier()
+
+	if _, err := querier.QueryInferenceActiveTime(start, end).Await(); err != nil {
+		t.Fatalf("active time query returned error: %v", err)
+	}
+
+	queries := client.recorded()
+	if len(queries) != 1 {
+		t.Fatalf("expected 1 instant query for active time, got %d: %v", len(queries), queries)
+	}
+
+	if !strings.Contains(queries[0], "vllm:num_requests_running") {
+		t.Errorf("active time query does not read vllm:num_requests_running: %s", queries[0])
+	}
+	if !strings.Contains(queries[0], "avg_over_time") {
+		t.Errorf("active time query does not use avg_over_time: %s", queries[0])
+	}
+}
+
 func TestQueryInferenceDimensionTokens_Disabled(t *testing.T) {
 	t.Setenv("INFERENCE_ATTRIBUTION_ENABLED", "false")
 	querier, client := newRecordingQuerier()
