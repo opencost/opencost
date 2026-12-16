@@ -298,6 +298,23 @@ func counterIncrease(baseline float64, samples []*util.Vector) float64 {
 // with bounded memory. A var (not a const) so tests can shrink it.
 var maxRawSampleChunkSeconds int64 = 6 * 3600
 
+// defaultInferenceBaselineLookback is the lookback of the second baseline query
+// in queryDimensionSeriesDeltas when OpenCostPrometheusConfig.
+// InferenceBaselineLookback is unset. That query runs only for series with no
+// sample in the start-of-window lookback: finding one within the lookback gives
+// the series' real pre-window value; finding none means the series was created
+// inside the window. It must exceed the longest gap between exports of a live
+// counter.
+const defaultInferenceBaselineLookback = 24 * time.Hour
+
+// baselineLookbackSeconds returns the configured tier-2 baseline lookback.
+func (c *OpenCostPrometheusConfig) baselineLookbackSeconds() int64 {
+	if c.InferenceBaselineLookback > 0 {
+		return int64(c.InferenceBaselineLookback / time.Second)
+	}
+	return int64(defaultInferenceBaselineLookback / time.Second)
+}
+
 // queryDimensionSeriesDeltas returns, for every series of a counter, the exact
 // increase between start and end together with the series' labels.
 //
@@ -313,7 +330,9 @@ var maxRawSampleChunkSeconds int64 = 6 * 3600
 //
 // The delta is taken per series, before any grouping, so a counter reset on one
 // replica does not corrupt the others. A series with no sample at the start of
-// the window is treated as new (start value 0).
+// the window is resolved by a second, longer baseline query (see
+// OpenCostPrometheusConfig.InferenceBaselineLookback, default 24h): its
+// pre-window value if it existed, else 0.
 // clusterScopedMetric returns the metric selector scoped to this cluster's
 // series when a cluster filter is configured (CURRENT_CLUSTER_ID_FILTER_
 // ENABLED). The inference queries build dimension identities from the series
@@ -395,10 +414,16 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 	// seriesState accumulates one series' increase across chunks: prev is the
 	// last observed sample value (the baseline before the first chunk), and
 	// result keeps the labels of the first chunk that observed the series.
+	// A series with no tier-1 baseline is seeded with its first in-window
+	// sample first, so total holds only the increase between in-window
+	// samples; the boundary term (first - real baseline) is added once the
+	// tier-2 baseline resolves it after the walk.
 	type seriesState struct {
-		result *source.QueryResult
-		prev   float64
-		total  float64
+		result      *source.QueryResult
+		prev        float64
+		total       float64
+		needsBase   bool
+		firstSample float64
 	}
 	states := make(map[string]*seriesState)
 
@@ -431,26 +456,68 @@ func queryDimensionSeriesDeltas(ctx *Context, metric string, start, end time.Tim
 			st, ok := states[id]
 			if !ok {
 				baseline, hasBaseline := startValues[id]
-				if !hasBaseline {
-					if len(r.Values) > 1 {
-						// When no baseline sample was observed before startUnix (e.g.
-						// a sparse series that was idle throughout the lookback), do not
-						// treat an existing counter as starting from zero (which would count
-						// its entire lifetime cumulative value as new tokens). Instead,
-						// anchor to its first in-window sample so only observed in-window
-						// increments are counted.
-						baseline = r.Values[0].Value
-					} else {
-						baseline = 0
-					}
-				}
 				st = &seriesState{result: r, prev: baseline}
+				if !hasBaseline {
+					// No sample inside the start lookback. Seed with the first
+					// in-window sample; the real pre-window value (if the
+					// series existed at all) is resolved by the tier-2 query.
+					st.needsBase = true
+					st.firstSample = r.Values[0].Value
+					st.prev = st.firstSample
+				}
 				states[id] = st
 			}
 			st.total += counterIncrease(st.prev, r.Values)
 			st.prev = r.Values[len(r.Values)-1].Value
 		}
 		offset += chunkDur
+	}
+
+	// Tier-2 baseline, only for series that had none in the start lookback
+	// (typically a handful of new identities). A longer lookback answers
+	// directly whether the series existed before the window and at what
+	// value, instead of guessing from in-window samples:
+	//   found     -> its real pre-window value is the baseline;
+	//   not found -> the series was created inside the window (producers keep
+	//                exporting a counter once it exists), so the baseline is 0
+	//                and its first sample is in-window activity.
+	// The boundary term follows counterIncrease: a first sample below the
+	// baseline is a reset, so the post-reset value counts.
+	var missing []string
+	for id, st := range states {
+		if st.needsBase {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		lookback := ctx.config.baselineLookbackSeconds()
+		if lookback < startLookbackSeconds {
+			lookback = startLookbackSeconds
+		}
+		tier2Query := fmt.Sprintf("last_over_time(%s[%ds] @ %d)", clusterScopedMetric(ctx, metric), lookback, startUnix)
+		rawTier2, _, err := ctx.query(tier2Query, effectiveEnd)
+		if err != nil {
+			return nil, nil, fmt.Errorf("tier-2 baseline query for %s: %w", metric, err)
+		}
+		tier2Results := NewQueryResults(tier2Query, rawTier2, source.ClusterKeyWithDefaults(ctx.config.ClusterLabel))
+		if tier2Results.Error != nil {
+			return nil, nil, tier2Results.Error
+		}
+		tier2Values := make(map[string]float64, len(tier2Results.Results))
+		for _, r := range tier2Results.Results {
+			if len(r.Values) == 0 {
+				continue
+			}
+			tier2Values[seriesIdentity(r.Metric)] = r.Values[0].Value
+		}
+		for _, id := range missing {
+			st := states[id]
+			if b, found := tier2Values[id]; found && st.firstSample >= b {
+				st.total += st.firstSample - b
+			} else {
+				st.total += st.firstSample
+			}
+		}
 	}
 
 	series := make([]*source.QueryResult, 0, len(states))

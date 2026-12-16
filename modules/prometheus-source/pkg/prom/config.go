@@ -34,6 +34,13 @@ type OpenCostPrometheusConfig struct {
 	ClusterFilter         string
 	DataResolution        time.Duration
 	DataResolutionMinutes int
+
+	// InferenceBaselineLookback is how far before a query window the second
+	// (tier-2) baseline query of the inference counter deltas looks for a series
+	// that had no sample in the window's own start lookback. Zero means
+	// defaultInferenceBaselineLookback. It is not wired to an environment
+	// variable yet.
+	InferenceBaselineLookback time.Duration
 }
 
 func (ocpc *OpenCostPrometheusConfig) IsRateLimitRetryEnabled() bool {

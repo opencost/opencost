@@ -3,6 +3,7 @@ package prom
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -924,8 +925,20 @@ func TestQueryInferenceDimensionTokens_EstimatedOnlyProducer(t *testing.T) {
 // tests can exercise the chunked accumulation in queryDimensionSeriesDeltas.
 type chunkedPromClient struct {
 	baseline string           // result for the last_over_time baseline query
+	tier2    string           // result for the longer tier-2 baseline query ("" -> empty)
 	chunks   map[int64]string // chunk-end unix seconds -> result
 	queries  int
+	tier2Qs  int // tier-2 baseline queries seen
+
+	// tier2Lookback is the configured InferenceBaselineLookback (zero: default).
+	tier2Lookback time.Duration
+	// tier2Queries records every tier-2 query's PromQL.
+	tier2Queries []string
+}
+
+func (c *chunkedPromClient) lookbackSeconds() int64 {
+	cfg := &OpenCostPrometheusConfig{InferenceBaselineLookback: c.tier2Lookback}
+	return cfg.baselineLookbackSeconds()
 }
 
 func (c *chunkedPromClient) URL(ep string, args map[string]string) *url.URL {
@@ -937,7 +950,15 @@ func (c *chunkedPromClient) Do(_ context.Context, req *http.Request) (*http.Resp
 	c.queries++
 	result := "[]"
 	if strings.HasPrefix(q, "last_over_time(") {
-		result = c.baseline
+		if strings.Contains(q, fmt.Sprintf("[%ds]", c.lookbackSeconds())) {
+			c.tier2Qs++
+			c.tier2Queries = append(c.tier2Queries, q)
+			if c.tier2 != "" {
+				result = c.tier2
+			}
+		} else {
+			result = c.baseline
+		}
 	} else if i := strings.Index(q, "@ "); i >= 0 {
 		if ts, err := strconv.ParseInt(strings.TrimRight(q[i+2:], ")"), 10, 64); err == nil {
 			if r, ok := c.chunks[ts]; ok {
@@ -1031,20 +1052,129 @@ func TestQueryCounterDelta_SpanFromPinnedEndpoints(t *testing.T) {
 
 // A counter that was active long before the window (e.g. keepalive identity with
 // large cumulative count 700000) but has no sample in the start lookback must NOT
-// be treated as starting from 0. It must anchor to its first in-window sample.
+// be treated as starting from 0: the tier-2 baseline query finds its real
+// pre-window value, so only in-window increments count. The old in-window anchor
+// lost the increase when the first in-window sample already included it.
 func TestQueryDimensionSeriesDeltas_MissingBaselineExistingCounter(t *testing.T) {
 	start := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
 	end := start.Add(5 * time.Minute)
+	series := func(v string) string {
+		return `{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"value":[1,"` + v + `"]}`
+	}
 
 	client := &chunkedPromClient{
-		baseline: `[]`, // No baseline sample in lookback before window start
+		baseline: `[]`, // No baseline sample in the start lookback
+		tier2:    `[` + series("699980") + `]`,
 		chunks: map[int64]string{
 			end.Unix(): `[{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"values":[[1,"700000"],[2,"700020"],[3,"700050"]]}]`,
 		},
 	}
-	cfg := &OpenCostPrometheusConfig{ClusterLabel: "cluster_id"}
-	querier := newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg))
+	got := promptTotal(t, client, start, end)
+	// Real baseline 699980 -> 700050: increase 70, including the 20 that landed
+	// before the first in-window scrape. NOT 700050 (from zero) and NOT 50 (anchor).
+	if got != 70 {
+		t.Errorf("missing tier-1 baseline, tier-2 found: want 70, got %v", got)
+	}
+	if client.tier2Qs != 1 {
+		t.Errorf("want exactly one tier-2 query for the missing series, got %d", client.tier2Qs)
+	}
+}
 
+// A series created by an in-window request (LiteLLM exports a counter from its
+// first increment, so its first scrape is already non-zero) has no sample in
+// the tier-2 lookback either: the baseline is 0 and its first sample is
+// in-window activity, even when every in-window sample is flat.
+func TestQueryDimensionSeriesDeltas_NewSeriesInWindow(t *testing.T) {
+	start := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	end := start.Add(5 * time.Minute)
+
+	for name, values := range map[string]string{
+		"flat samples":  `[1,"654"],[2,"654"],[3,"654"]`,
+		"single sample": `[1,"654"]`,
+		"growing":       `[1,"654"],[2,"700"]`,
+	} {
+		want := map[string]float64{"flat samples": 654, "single sample": 654, "growing": 700}[name]
+		client := &chunkedPromClient{
+			baseline: `[]`,
+			chunks: map[int64]string{
+				end.Unix(): `[{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"values":[` + values + `]}]`,
+			},
+		}
+		if got := promptTotal(t, client, start, end); got != want {
+			t.Errorf("%s: new series, want %v, got %v", name, want, got)
+		}
+	}
+}
+
+// An old series whose in-window samples are flat and whose single-sample
+// window would have defaulted to 0 under the anchor: the real baseline makes
+// the boundary term exact in both shapes.
+func TestQueryDimensionSeriesDeltas_MissingBaselineSingleAndFlat(t *testing.T) {
+	start := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	end := start.Add(5 * time.Minute)
+	tier2 := `[{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"value":[1,"40000"]}]`
+
+	for name, c := range map[string]struct {
+		values string
+		want   float64
+	}{
+		"flat, request landed before first scrape": {`[1,"40012"],[2,"40012"]`, 12},
+		"single sample, old series":                {`[1,"40012"]`, 12},
+		"no movement at all":                       {`[1,"40000"],[2,"40000"]`, 0},
+	} {
+		client := &chunkedPromClient{
+			baseline: `[]`,
+			tier2:    tier2,
+			chunks: map[int64]string{
+				end.Unix(): `[{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"values":[` + c.values + `]}]`,
+			},
+		}
+		if got := promptTotal(t, client, start, end); got != c.want {
+			t.Errorf("%s: want %v, got %v", name, c.want, got)
+		}
+	}
+}
+
+// A first in-window sample below the tier-2 baseline is a counter reset: the
+// post-reset value counts, matching counterIncrease.
+func TestQueryDimensionSeriesDeltas_MissingBaselineReset(t *testing.T) {
+	start := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	end := start.Add(5 * time.Minute)
+	client := &chunkedPromClient{
+		baseline: `[]`,
+		tier2:    `[{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"value":[1,"1000"]}]`,
+		chunks: map[int64]string{
+			end.Unix(): `[{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"values":[[1,"30"],[2,"50"]]}]`,
+		},
+	}
+	// first 30 < baseline 1000 -> reset: 30 post-reset, plus 20 between samples.
+	if got := promptTotal(t, client, start, end); got != 50 {
+		t.Errorf("reset before first in-window sample: want 50, got %v", got)
+	}
+}
+
+// Series that have a tier-1 baseline never trigger the tier-2 query.
+func TestQueryDimensionSeriesDeltas_NoTier2WhenBaselinePresent(t *testing.T) {
+	start := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	end := start.Add(5 * time.Minute)
+	client := &chunkedPromClient{
+		baseline: `[` + engineSeries("a:4000", "100") + `]`,
+		chunks: map[int64]string{
+			end.Unix(): `[{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"values":[[1,"110"],[2,"130"]]}]`,
+		},
+	}
+	if got := promptTotal(t, client, start, end); got != 30 {
+		t.Errorf("want 30, got %v", got)
+	}
+	if client.tier2Qs != 0 {
+		t.Errorf("tier-2 query must not run when every series has a baseline, got %d", client.tier2Qs)
+	}
+}
+
+func promptTotal(t *testing.T, client *chunkedPromClient, start, end time.Time) float64 {
+	t.Helper()
+	cfg := &OpenCostPrometheusConfig{ClusterLabel: "cluster_id", InferenceBaselineLookback: client.tier2Lookback}
+	querier := newPrometheusMetricsQuerier(cfg, client, NewContextFactory(client, cfg))
 	res, err := querier.QueryInferencePromptTokens(start, end).Await()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1053,8 +1183,28 @@ func TestQueryDimensionSeriesDeltas_MissingBaselineExistingCounter(t *testing.T)
 	for _, r := range res {
 		got += r.Values["gemma:llm-prod"]
 	}
-	// Total increase should be (700050 - 700000) = 50, NOT 700050 (which would be counting from 0).
-	if got != 50 {
-		t.Errorf("missing baseline existing counter want 50 (in-window increase), got %v", got)
+	return got
+}
+
+// The tier-2 lookback defaults to 24h and follows OpenCostPrometheusConfig.
+// InferenceBaselineLookback when set.
+func TestQueryDimensionSeriesDeltas_Tier2LookbackConfigurable(t *testing.T) {
+	start := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	end := start.Add(5 * time.Minute)
+	chunk := `[{"metric":{"model_name":"gemma","namespace":"llm-prod","pod":"a:4000"},"values":[[1,"10"]]}]`
+
+	for name, c := range map[string]struct {
+		lookback time.Duration
+		want     string
+	}{
+		"default":    {0, "[86400s]"},
+		"configured": {72 * time.Hour, "[259200s]"},
+	} {
+		client := &chunkedPromClient{baseline: `[]`, tier2Lookback: c.lookback,
+			chunks: map[int64]string{end.Unix(): chunk}}
+		promptTotal(t, client, start, end)
+		if len(client.tier2Queries) != 1 || !strings.Contains(client.tier2Queries[0], c.want) {
+			t.Errorf("%s: want one tier-2 query with %s, got %v", name, c.want, client.tier2Queries)
+		}
 	}
 }
