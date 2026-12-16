@@ -2132,6 +2132,38 @@ func TestAllocationSet_AggregateBy_ShareWithFilter(t *testing.T) {
 	}
 }
 
+// With a filter and unshared idle, each idle resource cost is scaled by the
+// filtered results' share of that resource, CPU by CPU and RAM by RAM.
+func TestAllocationSet_AggregateBy_FilteredIdleByResource(t *testing.T) {
+	start := time.Now().UTC().Truncate(day).Add(-day)
+
+	as := GenerateMockAllocationSetClusterIdle(start)
+	err := as.AggregateBy([]string{AllocationNamespaceProp}, &AllocationAggregationOptions{
+		Filter:    mustParseFilter(`namespace:"namespace2"`),
+		ShareIdle: ShareNone,
+	})
+	if err != nil {
+		t.Fatalf("AggregateBy: %s", err)
+	}
+
+	idle := as.Get(IdleSuffix)
+	if idle == nil {
+		t.Fatalf("AggregateBy: missing %s", IdleSuffix)
+	}
+
+	// namespace2 has 3.00 of 6.00 CPU cost in each cluster, and 3.00 of
+	// 16.00 RAM cost in cluster1 and 3.00 of 6.00 in cluster2. Idle CPU is
+	// 5.00 in each cluster; idle RAM is 15.00 in cluster1 and 5.00 in cluster2.
+	wantCPU := 5.00*3.00/6.00 + 5.00*3.00/6.00
+	wantRAM := 15.00*3.00/16.00 + 5.00*3.00/6.00
+	if !util.IsApproximately(idle.CPUCost, wantCPU) {
+		t.Errorf("idle CPU cost = %f, want %f", idle.CPUCost, wantCPU)
+	}
+	if !util.IsApproximately(idle.RAMCost, wantRAM) {
+		t.Errorf("idle RAM cost = %f, want %f", idle.RAMCost, wantRAM)
+	}
+}
+
 // TODO niko
 //func TestAllocationSet_Clone(t *testing.T) {}
 
