@@ -112,10 +112,24 @@ jobs:
             username: ${{ github.actor }}
             password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Run the install-crane action from this workflow's own commit, not from
+      # the release tag checked out above: tags made before the action was
+      # added do not have it, so a workflow_dispatch rebuild of one of them
+      # would fail here.
+      - name: Check out the install-crane action
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: workflow-actions
+          sparse-checkout: .github/actions/install-crane
+          persist-credentials: false
+
       - name: Install crane
-        uses: ./.github/actions/install-crane
+        uses: ./workflow-actions/.github/actions/install-crane
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove the action checkout
+        run: rm -rf "${GITHUB_WORKSPACE}/workflow-actions"
 
       - name: Resolve image digest
         id: digest

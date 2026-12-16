@@ -2130,7 +2130,7 @@ func computeIdleAllocations(allocSet *opencost.AllocationSet, assetSet *opencost
 
 	if idleByNode {
 		allocTotals = opencost.ComputeAllocationTotals(allocSet, opencost.AllocationNodeProp)
-		assetTotals = opencost.ComputeAssetTotals(assetSet, true)
+		assetTotals = nodeAssetTotals(assetSet)
 	} else {
 		allocTotals = opencost.ComputeAllocationTotals(allocSet, opencost.AllocationClusterProp)
 		assetTotals = opencost.ComputeAssetTotals(assetSet, false)
@@ -2207,6 +2207,27 @@ func computeIdleAllocations(allocSet *opencost.AllocationSet, assetSet *opencost
 	}
 
 	return idleSet, nil
+}
+
+// nodeAssetTotals returns asset totals by node for node assets only. By node,
+// ComputeAssetTotals also keys each persistent volume and load balancer by its
+// own name; idle only carries node CPU, GPU and RAM cost, so those keys would
+// produce empty idle allocations whose volume or load balancer name blanks the
+// node and provider ID once idle allocations are combined.
+func nodeAssetTotals(assetSet *opencost.AssetSet) map[string]*opencost.AssetTotals {
+	assetTotals := opencost.ComputeAssetTotals(assetSet, true)
+
+	nodeKeys := make(map[string]bool, len(assetSet.Nodes))
+	for _, node := range assetSet.Nodes {
+		nodeKeys[fmt.Sprintf("%s/%s", node.Properties.Cluster, node.Properties.Name)] = true
+	}
+	for key := range assetTotals {
+		if !nodeKeys[key] {
+			delete(assetTotals, key)
+		}
+	}
+
+	return assetTotals
 }
 
 func (cm *CostModel) GetDataSource() source.OpenCostDataSource {
