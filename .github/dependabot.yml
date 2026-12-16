@@ -7,6 +7,8 @@ updates:
       - "/core"
       - "/modules/collector-source"
       - "/modules/prometheus-source"
+      - "/modules/pricing/basic"
+      - "/modules/pricing/public"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
@@ -15,6 +17,12 @@ updates:
     # Majors match no group, so each gets its own PR.
     # Patch updates are auto-merged by .github/workflows/dependabot-auto-merge.yaml.
     groups:
+      # Security updates ignore the groups below unless a group sets applies-to: security-updates. Without
+      # this group, Dependabot opens one PR per advisory per directory. Dependabot security updates also
+      # ignore cooldown and open-pull-requests-limit.
+      go-security:
+        applies-to: security-updates
+        patterns: ["*"]
       k8s:
         patterns: ["k8s.io/*"]
       # Dependabot puts a dependency in the most specific group it matches, and update-types counts as
