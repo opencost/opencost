@@ -79,6 +79,34 @@ func TestRateAggregator_Value(t *testing.T) {
 				},
 			},
 		},
+		"flat then increase": {
+			// The unchanged interval is a rate of 0 and counts toward the average.
+			updates: []update{
+				{value: 5, timestamp: time1},
+				{value: 5, timestamp: time2},
+				{value: 7, timestamp: time3},
+			},
+			want: []MetricValue{{Value: 1}},
+		},
+		"increase then flat": {
+			updates: []update{
+				{value: 5, timestamp: time1},
+				{value: 7, timestamp: time2},
+				{value: 7, timestamp: time3},
+			},
+			want: []MetricValue{{Value: 1}},
+		},
+		"flat aggregated series then increase": {
+			updates: []update{
+				{value: 1, timestamp: time1},
+				{value: 2, timestamp: time1},
+				{value: 1, timestamp: time2},
+				{value: 2, timestamp: time2},
+				{value: 3, timestamp: time3},
+				{value: 2, timestamp: time3},
+			},
+			want: []MetricValue{{Value: 1}},
+		},
 		"aggregated increase": {
 			updates: []update{
 				{
