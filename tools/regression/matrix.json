@@ -179,7 +179,10 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "baseline"
+      ]
     },
     {
       "id": "lifecycle-completed",

@@ -633,8 +633,8 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
             config_file = output / f"pricing-reload-{mode}.json"
             config_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
             run("docker", "cp", str(config_file), f"{reloaded_agent}:/models/default.json")
-            # The file watcher polls every 10 seconds and the custom provider rebuilds its price table
-            # only when pricing is refreshed, so the edit is applied through the admin refresh.
+            # The file watcher polls every 10 seconds; the admin refresh then makes the price table
+            # rebuild deterministic instead of depending on the watcher's cache flush.
             time.sleep(30)
             run("docker", "exec", client, "wget", "-q", "-O", "-", "--header=Authorization: Bearer disposable-regression-token", "--post-data=", f"http://{reloaded_agent}:9003/refreshPricing", stdout=subprocess.DEVNULL)
             (output / f"pricing-reload-{mode}.log").write_text(run("docker", "logs", reloaded_agent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout, encoding="utf-8")
