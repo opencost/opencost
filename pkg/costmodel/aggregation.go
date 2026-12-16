@@ -1,6 +1,8 @@
 package costmodel
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/util/httputil"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/pkg/env"
+	"github.com/opencost/opencost/pkg/util/httpserver"
 )
 
 const (
@@ -164,6 +167,9 @@ func resolveStepFromQuery(qp httputil.QueryParams, window opencost.Window, accum
 		if err != nil {
 			return 0, fmt.Errorf("invalid step %q: must be a Go duration or one of hour, day, week, month, quarter: %w", stepRaw, err)
 		}
+		if step <= 0 {
+			return 0, fmt.Errorf("invalid step %q: must be greater than zero", stepRaw)
+		}
 		return resolveStepForAccumulate(step, accumulateBy), nil
 	}
 }
@@ -185,6 +191,26 @@ func resolveQueryWindowForAccumulate(window opencost.Window, accumulateBy openco
 	}
 }
 
+// validateAllocationQueryWindow applies the query limits to an allocation request and returns the
+// window the computation will cover. Accumulating by day, week, month or quarter rounds the
+// requested window out to calendar boundaries, which adds at most one accumulate period (up to
+// about a quarter) at each end. That rounding is deliberately not held to the limits: a one-year
+// monthly report that ends mid-month covers 13 calendar months, and refusing it for the rounding
+// alone would reject ordinary requests. The requested window and step are what the limits apply
+// to, and the rounding on top of them is bounded by the calendar, not by the caller.
+func validateAllocationQueryWindow(window opencost.Window, step time.Duration, accumulateBy opencost.AccumulateOption) (opencost.Window, error) {
+	if err := window.ValidateQueryBounds(step); err != nil {
+		return opencost.Window{}, fmt.Errorf("invalid 'window' or 'step' parameter: %w", err)
+	}
+
+	queryWindow, err := resolveQueryWindowForAccumulate(window, accumulateBy)
+	if err != nil {
+		return opencost.Window{}, fmt.Errorf("invalid accumulation configuration: %w", err)
+	}
+
+	return queryWindow, nil
+}
+
 func trimAllocationSetRangeToRequestWindow(asr *opencost.AllocationSetRange, requestWindow opencost.Window) *opencost.AllocationSetRange {
 	if asr == nil {
 		return nil
@@ -202,8 +228,17 @@ func trimAllocationSetRangeToRequestWindow(asr *opencost.AllocationSetRange, req
 	return trimmed
 }
 
+// allocationRequestContext returns the context an allocation request computes under. It ends when the client goes
+// away or when the server's write deadline passes, after which the response can no longer be delivered and further
+// computation would be wasted.
+func allocationRequestContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(r.Context(), httpserver.WriteTimeout)
+}
+
 func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
+	ctx, cancel := allocationRequestContext(r)
+	defer cancel()
 
 	qp := httputil.NewQueryParams(r.URL.Query())
 
@@ -242,9 +277,9 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid step parameter: %s", err)))
 		return
 	}
-	queryWindow, err := resolveQueryWindowForAccumulate(window, accumulateBy)
+	queryWindow, err := validateAllocationQueryWindow(window, step, accumulateBy)
 	if err != nil {
-		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid accumulation configuration: %s", err)))
+		proto.WriteError(w, proto.BadRequest(err.Error()))
 		return
 	}
 
@@ -256,6 +291,10 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 	asr := opencost.NewAllocationSetRange()
 	stepStart := *queryWindow.Start()
 	for queryWindow.End().After(stepStart) {
+		if err := ctx.Err(); err != nil {
+			proto.WriteError(w, proto.InternalServerError(fmt.Sprintf("allocation query stopped: %s", err)))
+			return
+		}
 		stepEnd := stepStart.Add(step)
 		stepWindow := opencost.NewWindow(&stepStart, &stepEnd)
 
@@ -307,8 +346,9 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 		}
 	}
 
-	// Accumulate, if requested
-	if accumulateBy != opencost.AccumulateOptionNone {
+	// Accumulate, if requested. A filter that matches nothing leaves no sets, and
+	// there is nothing to accumulate then.
+	if accumulateBy != opencost.AccumulateOptionNone && len(asr.Allocations) > 0 {
 		asr, err = asr.Accumulate(accumulateBy)
 		if err != nil {
 			proto.WriteError(w, proto.InternalServerError(err.Error()))
@@ -374,6 +414,10 @@ func (a *Accesses) ComputeAllocationHandler(w http.ResponseWriter, r *http.Reque
 		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Invalid step parameter: %s", err)))
 		return
 	}
+	if _, err := validateAllocationQueryWindow(window, step, accumulateBy); err != nil {
+		proto.WriteError(w, proto.BadRequest(err.Error()))
+		return
+	}
 
 	// IdleByNode, if true, computes idle allocations at the node level.
 	// Otherwise it is computed at the cluster level. (Not relevant if idle
@@ -396,9 +440,11 @@ func (a *Accesses) ComputeAllocationHandler(w http.ResponseWriter, r *http.Reque
 	// Filtering is done BEFORE aggregation inside QueryAllocation to ensure
 	// filters can match on all allocation properties (like cluster, node, etc.)
 	// before they are potentially lost or merged during aggregation.
-	asr, err := a.Model.QueryAllocation(window, step, aggregateBy, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, allocationFilter)
+	ctx, cancel := allocationRequestContext(r)
+	defer cancel()
+	asr, err := a.Model.QueryAllocationContext(ctx, window, step, aggregateBy, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, allocationFilter)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "bad request") {
+		if errors.Is(err, ErrBadRequest) {
 			proto.WriteError(w, proto.BadRequest(err.Error()))
 		} else {
 			proto.WriteError(w, proto.InternalServerError(err.Error()))

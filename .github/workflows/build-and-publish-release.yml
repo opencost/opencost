@@ -58,17 +58,23 @@ jobs:
         run: |
           echo "release version: $RELEASE_VERSION"
 
-      - name: Make Branch Name
-        id: branch
+      - name: Checkout Repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: 'refs/tags/v${{ steps.version_number.outputs.RELEASE_VERSION }}'
+          persist-credentials: false
+
+      - name: Verify the checkout is the tagged commit
         env:
           RELEASE_VERSION: ${{ steps.version_number.outputs.RELEASE_VERSION }}
         run: |
-          echo "BRANCH_NAME=v${RELEASE_VERSION%.*}" >> $GITHUB_OUTPUT
-
-      - name: Checkout Repo
-        uses: actions/checkout@v6.0.2
-        with:
-          ref: '${{ steps.branch.outputs.BRANCH_NAME }}'
+          want="$(git rev-list -n1 "refs/tags/v${RELEASE_VERSION}")"
+          have="$(git rev-parse HEAD)"
+          if [ "${want}" != "${have}" ]; then
+            echo "::error::HEAD ${have} is not the commit tagged v${RELEASE_VERSION} (${want}); refusing to publish"
+            exit 1
+          fi
+          echo "Building v${RELEASE_VERSION} from ${have}"
 
       - name: Set SHA
         id: sha
@@ -95,14 +101,16 @@ jobs:
           release_version: ${{ steps.version_number.outputs.RELEASE_VERSION }}
 
       - name: Log into registry ${{ env.REGISTRY }}
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
             registry: ${{ env.REGISTRY }}
             username: ${{ github.actor }}
             password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install crane
-        uses: imjasonh/setup-crane@v0.6
+        uses: ./.github/actions/install-crane
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Copy tags
         env:

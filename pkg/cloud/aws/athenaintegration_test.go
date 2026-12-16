@@ -1,11 +1,15 @@
 package aws
 
 import (
+	"context"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/athena"
 	"github.com/aws/aws-sdk-go-v2/service/athena/types"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util/json"
@@ -604,4 +608,82 @@ func TestAthenaIntegration_GetPartitionWhere(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newInjectionTestIntegration(table string, columns []string, queries *[]string) *AthenaIntegration {
+	mock := &MockAthenaClient{}
+	mock.StartQueryExecutionFunc = func(ctx context.Context, params *athena.StartQueryExecutionInput, optFns ...func(*athena.Options)) (*athena.StartQueryExecutionOutput, error) {
+		*queries = append(*queries, *params.QueryString)
+		return &athena.StartQueryExecutionOutput{QueryExecutionId: aws.String("id")}, nil
+	}
+	mock.GetQueryResultsFunc = func(ctx context.Context, params *athena.GetQueryResultsInput, optFns ...func(*athena.Options)) (*athena.GetQueryResultsOutput, error) {
+		rows := []types.Row{{Data: []types.Datum{{VarCharValue: aws.String("column_name")}}}}
+		if len(*queries) == 1 { // only the information_schema query returns columns
+			for _, c := range columns {
+				rows = append(rows, types.Row{Data: []types.Datum{{VarCharValue: aws.String(c)}}})
+			}
+		}
+		return &athena.GetQueryResultsOutput{ResultSet: &types.ResultSet{Rows: rows}}, nil
+	}
+	return &AthenaIntegration{AthenaQuerier: AthenaQuerier{
+		AthenaConfiguration: AthenaConfiguration{
+			Bucket:     "test-bucket",
+			Region:     "us-east-1",
+			Database:   "test-db",
+			Table:      table,
+			Account:    "123456789012",
+			Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
+		},
+		client: mock,
+	}}
+}
+
+func TestAthenaIntegration_GetCloudCost_QuotesAndFiltersIdentifiers(t *testing.T) {
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 1)
+
+	t.Run("valid table is double quoted and bad tag columns are skipped", func(t *testing.T) {
+		var queries []string
+		columns := []string{
+			"resource_tags_user_team",
+			`resource_tags_user_x" OR "1"="1`,
+			"resource_tags_aws_eks_cluster_name",
+			"resource_tags_aws_x; DROP",
+			"resource_tags_user_tablé",
+		}
+		ai := newInjectionTestIntegration("my-table", columns, &queries)
+		if _, err := ai.GetCloudCost(start, end); err != nil {
+			t.Fatalf("GetCloudCost: %s", err)
+		}
+		if len(queries) != 2 {
+			t.Fatalf("expected 2 queries, got %d", len(queries))
+		}
+		q := queries[1]
+		if !strings.Contains(q, `FROM "my-table"`) {
+			t.Errorf("table not quoted: %s", q)
+		}
+		for _, want := range []string{`"resource_tags_user_team"`, "resource_tags_aws_eks_cluster_name"} {
+			if !strings.Contains(q, want) {
+				t.Errorf("expected %s in query: %s", want, q)
+			}
+		}
+		for _, bad := range []string{`OR "1"`, "DROP", "tablé"} {
+			if strings.Contains(q, bad) {
+				t.Errorf("query must not contain %q: %s", bad, q)
+			}
+		}
+	})
+
+	t.Run("invalid table is rejected before any query runs", func(t *testing.T) {
+		for _, table := range []string{`t"; DROP`, "t'x", "t`x", "", strings.Repeat("a", 256), "tablé"} {
+			var queries []string
+			ai := newInjectionTestIntegration(table, nil, &queries)
+			if _, err := ai.GetCloudCost(start, end); err == nil {
+				t.Errorf("table %q must be rejected", table)
+			}
+			if len(queries) != 0 {
+				t.Errorf("table %q: no query may be sent, got %v", table, queries)
+			}
+		}
+	})
 }

@@ -3,6 +3,7 @@ package costmodel
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,7 +16,6 @@ import (
 	"github.com/opencost/opencost/pkg/cloudcost"
 	"github.com/opencost/opencost/pkg/customcost"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/rs/cors"
 
 	mcp_sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/opencost/opencost/core/pkg/errors"
@@ -27,6 +27,7 @@ import (
 	"github.com/opencost/opencost/pkg/inferencecost"
 	opencost_mcp "github.com/opencost/opencost/pkg/mcp"
 	"github.com/opencost/opencost/pkg/metrics"
+	"github.com/opencost/opencost/pkg/util/httpserver"
 )
 
 const shutdownTimeout = 30 * time.Second
@@ -115,13 +116,10 @@ func Execute(conf *Config) error {
 	rootMux := http.NewServeMux()
 	rootMux.Handle("/", router)
 	rootMux.Handle("/metrics", promhttp.Handler())
-	telemetryHandler := metrics.ResponseMetricMiddleware(rootMux)
-	handler := cors.AllowAll().Handler(telemetryHandler)
+	telemetryHandler := metrics.ResponseMetricMiddleware(rootMux, metrics.NewRouteResolver(rootMux, router))
+	handler := httpserver.CORSMiddleware(env.GetCORSAllowedOrigins())(telemetryHandler)
 
-	server := &http.Server{
-		Addr:    fmt.Sprint(":", conf.Port),
-		Handler: errors.PanicHandlerMiddleware(handler),
-	}
+	server := httpserver.NewServer(fmt.Sprint(":", conf.Port), errors.PanicHandlerMiddleware(handler))
 
 	serverErrors := make(chan error, 1)
 	go func() {
@@ -230,6 +228,16 @@ func StartExportWorker(ctx context.Context, model costmodel.AllocationModel) err
 
 // StartMCPServer starts the MCP server as a background service
 func StartMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier) error {
+	addr := fmt.Sprintf(":%d", env.GetMCPHTTPPort())
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen for MCP HTTP on %s: %w", addr, err)
+	}
+	startMCPServer(ctx, accesses, cloudCostQuerier, listener)
+	return nil
+}
+
+func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier, listener net.Listener) <-chan struct{} {
 	log.Info("Initializing MCP server...")
 
 	// Create MCP server using existing OpenCost dependencies
@@ -398,27 +406,25 @@ func StartMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 	// Add logging middleware
 	loggingHandler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		log.Debugf("MCP HTTP request: %s %s from %s", req.Method, req.URL.Path, req.RemoteAddr)
+		req.Body = http.MaxBytesReader(w, req.Body, apiutil.MaxRequestBodyBytes)
 		handler.ServeHTTP(w, req)
 	})
 
-	// Start HTTP server on configured port
-	port := env.GetMCPHTTPPort()
-	log.Infof("Starting MCP HTTP server on port %d...", port)
-
-	server := &http.Server{
-		Addr:    fmt.Sprintf(":%d", port),
-		Handler: loggingHandler,
-	}
+	server := httpserver.NewServer("", loggingHandler)
+	// The MCP transport can hold a server-sent-events stream open, which a write deadline would cut.
+	server.WriteTimeout = 0
 
 	// Start server in a goroutine
 	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Errorf("MCP server failed: %v", err)
 		}
 	}()
 
 	// Graceful shutdown goroutine
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		<-ctx.Done()
 		log.Info("Shutting down MCP server...")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -430,8 +436,8 @@ func StartMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 		}
 	}()
 
-	log.Info("MCP server started successfully")
-	return nil
+	log.Infof("MCP server listening on %s", listener.Addr())
+	return done
 }
 
 // Tool argument structures for MCP server

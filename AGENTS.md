@@ -67,11 +67,11 @@ opencost/
 ### Prerequisites
 
 - Go (see go.mod for the required version)
-- Docker with `buildx` support
+- Docker with `buildx` support, or Podman
 - [just](https://github.com/casey/just) - command runner
 - [Tilt](https://tilt.dev/) - for local Kubernetes development
-- Kubernetes cluster (local or remote)
-- Prometheus instance
+- Kubernetes cluster (local, e.g. kind, or remote)
+- Prometheus instance, unless using the Collector data source (see [Testing Collector Source on kind](#testing-collector-source-on-kind))
 
 ### Quick Start Commands
 
@@ -88,7 +88,7 @@ just test-collector-source
 # Build local binary
 just build-local
 
-# Run locally (requires Prometheus and optionally Kubernetes access)
+# Run locally with the Prometheus data source (requires Prometheus and optionally Kubernetes access)
 PROMETHEUS_SERVER_ENDPOINT="http://127.0.0.1:9080" go run ./cmd/costmodel/main.go
 
 # Start development environment with Tilt
@@ -97,7 +97,7 @@ tilt up
 
 ### Running Locally Without Kubernetes
 
-Set `PROMETHEUS_SERVER_ENDPOINT` to your Prometheus URL:
+With the Prometheus data source, set `PROMETHEUS_SERVER_ENDPOINT` to your Prometheus URL:
 
 ```bash
 # Port-forward to Prometheus in your cluster
@@ -112,6 +112,44 @@ PROMETHEUS_SERVER_ENDPOINT="http://127.0.0.1:9080" go run ./cmd/costmodel/main.g
 ```bash
 INTEGRATION=true just test-integration
 ```
+
+### Testing Collector Source on kind
+
+Use this to run a locally built image end to end with the Collector data source, with no Prometheus needed:
+
+```bash
+kind create cluster --name opencost-dev   # podman: export KIND_EXPERIMENTAL_PROVIDER=podman
+
+# Build for the node's architecture (`docker info` / `podman info` shows it).
+# Dockerfile.cross wraps a prebuilt binary.
+(cd cmd/costmodel && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o costmodel-arm64 .)
+docker build -f Dockerfile.cross --build-arg binarypath=./cmd/costmodel/costmodel-arm64 -t localhost/opencost:dev .
+
+# Side-load the image instead of pushing it. With podman, use `podman save -o opencost.tar ...`
+# and `kind load image-archive opencost.tar --name opencost-dev`.
+kind load docker-image localhost/opencost:dev --name opencost-dev
+
+cat > values.yaml <<'EOF'
+opencost:
+  exporter:
+    image:
+      fullImageName: localhost/opencost:dev
+      pullPolicy: Never           # use the side-loaded image
+    collectorDataSource:
+      enabled: true
+  prometheus:
+    internal:
+      enabled: false
+EOF
+helm install opencost opencost --repo https://opencost.github.io/opencost-helm-chart \
+  -n opencost --create-namespace -f values.yaml
+kubectl -n opencost logs deploy/opencost -f
+```
+
+Notes:
+
+- Without persistence, these startup warnings are expected: `/var/configs permission denied` (falls back to in-memory), `failed to resolve path`, and `localhost:9003 connection refused`.
+- Rebuild, `kind load`, then `kubectl -n opencost rollout restart deploy/opencost` to pick up a new image under the same tag.
 
 ## Build Commands
 
@@ -153,14 +191,32 @@ just validate-protobuf
 |----------|---------|-------------|
 | `ADMIN_TOKEN` | (unset) | Bearer token for admin endpoints. If unset, those endpoints return HTTP 503. |
 
-Admin-protected endpoints:
+Admin-protected endpoints. State-changing operations accept only the method shown; the old `GET` forms were removed with no alias:
 
+- `POST /refreshPricing`
 - `POST /serviceKey`
+- `POST /logs/level`, `POST /logs/exclude` (the matching `GET` reads stay open)
 - `GET /helmValues`
-- `GET /cloudCost/rebuild`, `GET /cloudCost/repair`
-- `GET /cloud/config/export`, `GET /cloud/config/enable`, `GET /cloud/config/disable`, `GET /cloud/config/delete`
+- `POST /cloudCost/rebuild`, `POST /cloudCost/repair`
+- `GET /cloud/config/export`, `POST /cloud/config/enable`, `POST /cloud/config/disable`, `DELETE /cloud/config/delete`
 
-**Breaking change:** deployments without `ADMIN_TOKEN` can no longer call these endpoints. Set `ADMIN_TOKEN` (for example via [opencost-helm-chart](https://github.com/opencost/opencost-helm-chart) `opencost.exporter.adminToken`) before using admin APIs.
+Query parameters are unchanged, for example `POST /cloudCost/rebuild?commit=true` or `POST /cloud/config/enable?integrationKey=...&source=...`.
+
+Admin responses carry `Cache-Control: no-store` and `Pragma: no-cache`. A missing or non-Bearer `Authorization` header returns 401 with `WWW-Authenticate: Bearer`, a wrong token returns 403, and an unset `ADMIN_TOKEN` returns 503. The token is compared by SHA-256 digest in constant time and is never logged.
+
+**Breaking change:** deployments without `ADMIN_TOKEN` can no longer call these endpoints, and callers must use the methods above. Set `ADMIN_TOKEN` (for example via [opencost-helm-chart](https://github.com/opencost/opencost-helm-chart) `opencost.exporter.adminToken`) before using admin APIs.
+
+### API Hardening
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CORS_ALLOWED_ORIGINS` | (unset) | Comma-separated exact origins (for example `https://ui.example.com`) allowed to call the API from a browser. Unset sends no CORS headers. Wildcard entries are ignored. Responses carry `Vary: Origin`. |
+| `MAX_QUERY_WINDOW` | `366d` | Longest window a query may span (allocation, assets, cloudCost, customCost, inferenceCost, kubemodel, autocomplete, MCP). Longer windows get HTTP 400. Accepts `h`, `d`, `w` units. |
+| `MAX_QUERY_STEPS` | `9000` | Most steps (window / step, or the accumulate interval) one allocation query may produce. Over the limit gets HTTP 400. A single step longer than `MAX_QUERY_WINDOW` is refused too, because the last step is computed in full. Rounding a window out to calendar boundaries for `accumulate` is not counted. |
+| `EMIT_DAEMONSET_ANNOTATIONS_METRIC` | `false` | Emit the `daemonset_annotations` metric on `/metrics` (and scrape it with the collector data source). It was emitted by default on the Prometheus path before. |
+| `EMIT_DAEMONSET_ARGUMENTS_METRIC` | `false` | Emit the `daemonset_arguments` metric on `/metrics`, and scrape it when the collector data source is used. Container arguments can contain credentials, so enable it only if you need DaemonSet arguments in queries. |
+
+The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (5m), `WriteTimeout` (15m), `IdleTimeout` (2m) and a 128 KiB request line and header limit. Request bodies on `POST` handlers are capped at 1 MiB. Filter expressions are limited to 32 KiB and 32 levels of parenthesis nesting. HTTP metrics (`kubecost_http_*`) label the `handler` by registered route (unknown paths share `unmatched`), not by raw URL path. Errors returned by `/refreshPricing` and similar responses have credential-looking text (private keys, client secrets, account keys, SAS signatures, bearer tokens, AWS keys) replaced by `REDACTED`.
 
 ### Cloud Providers
 
