@@ -34,7 +34,7 @@ func (cm *CostModel) CSVAllocationModel(ctx context.Context, idleMode string) (A
 			return nil, err
 		}
 		return &csvIdleAllocationModel{AllocationModel: cm, compute: func(start, end time.Time) (*opencost.AllocationSetRange, error) {
-			return cm.QueryAllocationContext(ctx, opencost.NewClosedWindow(start, end), end.Sub(start),
+			return cm.QueryAllocationContextWithSplitIdle(ctx, opencost.NewClosedWindow(start, end), end.Sub(start),
 				aggregate, true, false, false, false, false, opencost.AccumulateOptionNone, idleMode == "share", "")
 		}}, nil
 	default:

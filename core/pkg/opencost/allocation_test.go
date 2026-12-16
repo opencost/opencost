@@ -4272,3 +4272,43 @@ func TestAllocation_Add_GPUIdentity(t *testing.T) {
 		t.Errorf("Allocation.Add changed its receiver's GPUAllocation: %+v", a.GPUAllocation)
 	}
 }
+
+func TestAggregateByRetainsIdleWhenNoWorkloadAllocations(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	for _, shareIdle := range []string{ShareNone, ShareWeighted} {
+		t.Run(shareIdle, func(t *testing.T) {
+			set := NewAllocationSet(start, end,
+				&Allocation{Name: "cluster-a/" + IdleSuffix, Start: start, End: end, Window: NewClosedWindow(start, end), Properties: &AllocationProperties{Cluster: "cluster-a"}, CPUCost: 2},
+				&Allocation{Name: "cluster-b/" + IdleSuffix, Start: start, End: end, Window: NewClosedWindow(start, end), Properties: &AllocationProperties{Cluster: "cluster-b"}, CPUCost: 3},
+			)
+
+			err := set.AggregateBy([]string{AllocationClusterProp, AllocationNodeProp, AllocationNamespaceProp, AllocationPodProp, AllocationContainerProp}, &AllocationAggregationOptions{
+				ShareIdle: shareIdle,
+				SplitIdle: true,
+			})
+			if err != nil {
+				t.Fatalf("AggregateBy: %v", err)
+			}
+			if len(set.Allocations) != 2 {
+				t.Fatalf("expected one idle allocation per cluster, got %d: %#v", len(set.Allocations), set.Allocations)
+			}
+			for name, expected := range map[string]struct {
+				cluster string
+				cost    float64
+			}{
+				"cluster-a/" + IdleSuffix: {cluster: "cluster-a", cost: 2},
+				"cluster-b/" + IdleSuffix: {cluster: "cluster-b", cost: 3},
+			} {
+				got, ok := set.Allocations[name]
+				if !ok {
+					t.Errorf("missing idle allocation %q", name)
+					continue
+				}
+				if got.Properties.Cluster != expected.cluster || got.CPUCost != expected.cost {
+					t.Errorf("%s: expected cluster %q and CPU cost %v, got cluster %q cost %v", name, expected.cluster, expected.cost, got.Properties.Cluster, got.CPUCost)
+				}
+			}
+		})
+	}
+}

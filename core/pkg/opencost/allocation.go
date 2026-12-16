@@ -1764,10 +1764,20 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 	// It's possible that no more un-shared, non-idle, non-external allocations
 	// remain at this point. This always results in an emptySet, so return early.
 	if len(as.Allocations) == 0 {
-		emptySet := &AllocationSet{
-			Window: as.Window.Clone(),
+		// With no workload allocations, idle cannot be distributed. Retain it
+		// as idle output instead of dropping it during the early return.
+		for _, idleAlloc := range idleSet.Allocations {
+			aggSet.Insert(idleAlloc)
 		}
-		as.Allocations = emptySet.Allocations
+		if !options.SplitIdle {
+			for _, idleAlloc := range aggSet.IdleAllocations() {
+				aggSet.Delete(idleAlloc.Name)
+				idleAlloc.Name = IdleSuffix
+				aggSet.Insert(idleAlloc)
+			}
+		}
+		as.Allocations = aggSet.Allocations
+		as.IdleKeys = aggSet.IdleKeys
 		return nil
 	}
 
