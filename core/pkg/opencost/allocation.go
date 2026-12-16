@@ -1762,7 +1762,7 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 	}
 
 	// It's possible that no more un-shared, non-idle, non-external allocations
-	// remain at this point. This always results in an emptySet, so return early.
+	// remain at this point, so handle idle allocations before returning.
 	if len(as.Allocations) == 0 {
 		// With no workload allocations, idle cannot be distributed. Retain it
 		// as idle output instead of dropping it during the early return.
@@ -2252,6 +2252,7 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 	// - Niko
 
 	as.Allocations = aggSet.Allocations
+	as.IdleKeys = aggSet.IdleKeys
 
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"strconv"
 	"testing"
 	"time"
 
@@ -216,6 +217,139 @@ func TestUpdateCSVWritesIdleRows(t *testing.T) {
 	assert.Equal(t, "__idle__", row["Container"])
 	assert.Equal(t, "4", row["GPUCost"])
 	assert.Equal(t, "4", row["TotalCost"])
+}
+
+func TestUpdateCSVIdleModesUseAllocationAggregation(t *testing.T) {
+	start := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 1)
+	window := opencost.NewClosedWindow(start, end)
+
+	newInputs := func() (*opencost.AllocationSet, *opencost.AssetSet) {
+		allocations := opencost.NewAllocationSet(start, end,
+			&opencost.Allocation{
+				Name:       "cluster-a/ns/pod-1/container",
+				Window:     window,
+				Start:      start,
+				End:        end,
+				CPUCost:    10,
+				Properties: &opencost.AllocationProperties{Cluster: "cluster-a", Node: "node-a", Namespace: "ns", Pod: "pod-1", Container: "container"},
+			},
+			&opencost.Allocation{
+				Name:       "cluster-a/ns/pod-2/container",
+				Window:     window,
+				Start:      start,
+				End:        end,
+				CPUCost:    30,
+				Properties: &opencost.AllocationProperties{Cluster: "cluster-a", Node: "node-a", Namespace: "ns", Pod: "pod-2", Container: "container"},
+			},
+		)
+
+		nodeA := opencost.NewNode("node-a", "cluster-a", "", start, end, window)
+		nodeA.CPUCost = 60 // $40 workload + $20 idle
+		nodeA.GPUCost = 8  // No workload uses GPU, so this remains idle.
+		nodeB := opencost.NewNode("node-b", "cluster-b", "", start, end, window)
+		nodeB.CPUCost = 40 // Cluster B has no workloads; all cost remains idle.
+		assets := opencost.NewAssetSet(start, end, nodeA, nodeB)
+		return allocations, assets
+	}
+
+	for _, mode := range []string{"exclude", "separate", "share"} {
+		t.Run(mode, func(t *testing.T) {
+			allocations, assets := newInputs()
+			base := &AllocationModelMock{
+				DateRangeFunc: func(int) (time.Time, time.Time, error) { return start, end, nil },
+				ComputeAllocationFunc: func(time.Time, time.Time) (*opencost.AllocationSet, error) {
+					return allocations.Clone(), nil
+				},
+			}
+
+			var model AllocationModel = base
+			if mode != "exclude" {
+				shareIdle := mode == "share"
+				model = &csvIdleAllocationModel{
+					AllocationModel: base,
+					compute: func(time.Time, time.Time) (*opencost.AllocationSetRange, error) {
+						set := allocations.Clone()
+						idle, err := computeIdleAllocations(set, assets, false)
+						if err != nil {
+							return nil, err
+						}
+						for _, allocation := range idle.Allocations {
+							if err := set.Insert(allocation); err != nil {
+								return nil, err
+							}
+						}
+						aggregate, err := ParseAggregationProperties(nil)
+						if err != nil {
+							return nil, err
+						}
+						shareMode := opencost.ShareNone
+						if shareIdle {
+							shareMode = opencost.ShareWeighted
+						}
+						if err := set.AggregateBy(aggregate, &opencost.AllocationAggregationOptions{ShareIdle: shareMode, SplitIdle: true}); err != nil {
+							return nil, err
+						}
+						return opencost.NewAllocationSetRange(set), nil
+					},
+				}
+			}
+
+			storage := &filemanager.InMemoryFile{}
+			require.NoError(t, UpdateCSV(t.Context(), storage, model, false, nil))
+			rows, err := csv.NewReader(bytes.NewReader(storage.Data)).ReadAll()
+			require.NoError(t, err)
+			type exportedCosts struct {
+				cpu, gpu, total float64
+			}
+			got := map[string]exportedCosts{}
+			var total float64
+			for _, row := range rows[1:] {
+				values := make(map[string]string, len(rows[0]))
+				for i, column := range rows[0] {
+					values[column] = row[i]
+				}
+				cpuCost, parseErr := strconv.ParseFloat(values["CPUCost"], 64)
+				require.NoError(t, parseErr)
+				gpuCost, parseErr := strconv.ParseFloat(values["GPUCost"], 64)
+				require.NoError(t, parseErr)
+				allocationCost, parseErr := strconv.ParseFloat(values["TotalCost"], 64)
+				require.NoError(t, parseErr)
+				total += allocationCost
+				key := values["Cluster"] + "/" + values["Pod"] + "/" + values["Container"]
+				got[key] = exportedCosts{cpu: cpuCost, gpu: gpuCost, total: allocationCost}
+			}
+
+			switch mode {
+			case "exclude":
+				assert.InDelta(t, 40, total, 1e-9)
+				assert.Equal(t, 10.0, got["cluster-a/pod-1/container"].cpu)
+				assert.Equal(t, 30.0, got["cluster-a/pod-2/container"].cpu)
+			case "separate":
+				assert.InDelta(t, 108, total, 1e-9)
+				assert.Equal(t, 10.0, got["cluster-a/pod-1/container"].cpu)
+				assert.Equal(t, 30.0, got["cluster-a/pod-2/container"].cpu)
+				assert.Equal(t, 20.0, got["cluster-a//__idle__"].cpu)
+				assert.Equal(t, 8.0, got["cluster-a//__idle__"].gpu)
+				assert.Equal(t, 28.0, got["cluster-a//__idle__"].total)
+				assert.Equal(t, 40.0, got["cluster-b//__idle__"].cpu)
+			case "share":
+				assert.InDelta(t, 108, total, 1e-9)
+				assert.Equal(t, 15.0, got["cluster-a/pod-1/container"].cpu)
+				assert.Equal(t, 45.0, got["cluster-a/pod-2/container"].cpu)
+				assert.Equal(t, 0.0, got["cluster-a//__idle__"].cpu)
+				assert.Equal(t, 8.0, got["cluster-a//__idle__"].gpu)
+				assert.Equal(t, 8.0, got["cluster-a//__idle__"].total)
+				assert.Equal(t, 40.0, got["cluster-b//__idle__"].cpu)
+			}
+
+			if mode != "exclude" {
+				result, err := model.ComputeAllocation(start, end)
+				require.NoError(t, err)
+				assert.Len(t, result.IdleAllocations(), 2, "idle index should match retained idle rows")
+			}
+		})
+	}
 }
 
 func TestCSVAllocationModelIdleMode(t *testing.T) {
