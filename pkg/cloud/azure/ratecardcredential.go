@@ -13,6 +13,7 @@ import (
 	"golang.org/x/text/transform"
 
 	"github.com/opencost/opencost/core/pkg/util/json"
+	cloudutil "github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/cloud/models"
 )
 
@@ -121,7 +122,7 @@ func newAuthFileCredential(path string, opts azcore.ClientOptions) (azcore.Token
 	}
 	var f azureAuthFile
 	if err := json.Unmarshal(decoded, &f); err != nil {
-		return nil, fmt.Errorf("parsing %s file %s: %w", azureAuthLocationEnvVar, path, err)
+		return nil, fmt.Errorf("parsing %s file %s: %w", azureAuthLocationEnvVar, path, cloudutil.RedactJSONError(err))
 	}
 
 	if f.ActiveDirectoryEndpoint != "" {

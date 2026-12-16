@@ -375,6 +375,26 @@ func TestNewRateCardCredential_AuthFileErrors(t *testing.T) {
 	require.ErrorContains(t, err, "parsing AZURE_AUTH_LOCATION file")
 }
 
+// JSON decode errors quote the input around the failure, which holds the secret.
+func TestNewRateCardCredential_AuthFileParseErrorOmitsSecret(t *testing.T) {
+	isolateAzureEnv(t)
+	path := filepath.Join(t.TempDir(), "auth.json")
+	t.Setenv(azureAuthLocationEnvVar, path)
+
+	for name, contents := range map[string]string{
+		"truncated in secret": `{"clientId":"id","clientSecret":"fake~client.secret_0123456789`,
+		"wrong type after it": `{"clientId":"id","clientSecret":"fake~client.secret_0123456789","tenantId":5}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+			_, err := newRateCardCredential("", "", "", clientOptionsFor(cloud.AzurePublic, newFakeEntra()))
+			require.ErrorContains(t, err, "parsing AZURE_AUTH_LOCATION file")
+			require.NotContains(t, err.Error(), "fake~client")
+			require.NotContains(t, err.Error(), "0123456789")
+		})
+	}
+}
+
 func TestResourceManagerCredential(t *testing.T) {
 	isolateAzureEnv(t)
 	az := &Azure{
