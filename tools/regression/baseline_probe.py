@@ -583,7 +583,9 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         default_cpu, default_ram = float(default_config["CPU"]), float(default_config["RAM"])
         listed_price = 0.5
         for mode, instance, expected_total in (("unlisted", "some-other-node", 2 * default_cpu + 4 * default_ram), ("listed", "node-000000", listed_price)):
-            price_rows[0].update({"InstanceID": instance, "MarketPriceHourly": format(listed_price, ".5f")})
+            # A row without an instance type is a class row that every node in its region matches, so the
+            # unlisted row sits in another region to match neither by id nor by class.
+            price_rows[0].update({"InstanceID": instance, "Region": "test-region" if mode == "listed" else "other-region", "MarketPriceHourly": format(listed_price, ".5f")})
             price_file = output / f"pricing-fallback-{mode}.csv"
             with price_file.open("w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(stream, fieldnames=fields)
@@ -607,7 +609,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
     if scenario == "pricing-reload":
         original = json.loads((context / "default.json").read_text(encoding="utf-8"))
         reloaded_agent = cluster_name + "-reload"
-        start_pricing_agent(reloaded_agent, [], [])
+        start_pricing_agent(reloaded_agent, ["-e", "ADMIN_TOKEN=disposable-regression-token"], [])
         metrics = pricing_metrics(reloaded_agent, ("node_cpu_hourly_cost",), "reload baseline")
         check_node_price(metrics, "node_cpu_hourly_cost", node_uid, float(original["CPU"]))
 
@@ -628,6 +630,11 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
             config_file = output / f"pricing-reload-{mode}.json"
             config_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
             run("docker", "cp", str(config_file), f"{reloaded_agent}:/models/default.json")
+            # The file watcher polls every 10 seconds and the custom provider rebuilds its price table
+            # only when pricing is refreshed, so the edit is applied through the admin refresh.
+            time.sleep(30)
+            run("docker", "exec", client, "wget", "-q", "-O", "-", "--header=Authorization: Bearer disposable-regression-token", "--post-data=", f"http://{reloaded_agent}:9003/refreshPricing", stdout=subprocess.DEVNULL)
+            (output / f"pricing-reload-{mode}.log").write_text(run("docker", "logs", reloaded_agent, capture_output=True, text=True).stdout, encoding="utf-8")
             observed = await_cpu_price(cpu, f"reload {mode}")
             (output / f"pricing-reload-{mode}.metrics").write_text(observed, encoding="utf-8")
             if mode == "changed":
