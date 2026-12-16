@@ -72,3 +72,42 @@ func TestDetectRangeOffset(t *testing.T) {
 		})
 	}
 }
+
+func TestRateLimitedRangeProbe(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Retry-After", "3")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[0,"1"]}]}}`)
+	}))
+	defer server.Close()
+
+	client, err := NewPrometheusClient(server.URL, &PrometheusClientConfig{
+		QueryConcurrency:   1,
+		RateLimitRetryOpts: newTestRetryOpts(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.(*RateLimitedPrometheusClient).queue.Enqueue(&workRequest{closer: true})
+
+	api := prometheusAPI.NewAPI(client)
+	start := time.Now()
+	offset, err := detectRangeOffset(api, "r409-4d1cd395", 100*time.Millisecond)
+	if offset || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("rate-limited probe returned (%t, %v), want (false, deadline exceeded)", offset, err)
+	}
+	if time.Since(start) >= 3*time.Second {
+		t.Fatal("probe waited for Retry-After despite its deadline")
+	}
+
+	// The only worker must be available for the next request.
+	offset, err = detectRangeOffset(api, "r409-4d1cd395", time.Second)
+	if !offset || err != nil || requests.Load() != 2 {
+		t.Fatalf("next probe returned (%t, %v) after %d requests", offset, err, requests.Load())
+	}
+}
