@@ -47,6 +47,8 @@ type inputs struct {
 	} `json:"gpu"`
 	CPUPrice        float64           `json:"cpu_price"`
 	MemoryPrice     float64           `json:"memory_price"`
+	PodPhase        string            `json:"pod_phase"`
+	OmitRequests    bool              `json:"omit_requests"`
 	PodLabels       map[string]string `json:"pod_labels"`
 	NodeLabels      map[string]string `json:"node_labels"`
 	NamespaceLabels map[string]string `json:"namespace_labels"`
@@ -141,6 +143,9 @@ func runWithVolumeIDs(anchorArg, root, fixture, nodeUID, podUID, namespaceUID, c
 	if values.ResolutionSeconds != 60 && values.ResolutionSeconds != 300 {
 		return fmt.Errorf("supported replay cadences are one and five minutes")
 	}
+	if values.PodPhase != "" && values.PodPhase != "absent" && values.PodPhase != "pending" {
+		return fmt.Errorf("pod_phase must be absent or pending")
+	}
 	if values.Volume != nil && (pvUID == "" || pvcUID == "") {
 		return fmt.Errorf("volume fixture requires PV and PVC UIDs")
 	}
@@ -214,18 +219,26 @@ func runWithVolumeIDs(anchorArg, root, fixture, nodeUID, podUID, namespaceUID, c
 		if len(namespaceLabels) != 0 {
 			updates = append(updates, metric.Update{Name: metric.KubeNamespaceLabels, Labels: map[string]string{source.NamespaceLabel: "default", source.UIDLabel: namespaceUID}, AdditionalInfo: namespaceLabels})
 		}
-		if !timestamp.Before(activeStart) && !timestamp.After(activeEnd) {
+		if values.PodPhase == "pending" {
+			unscheduled := map[string]string{source.UIDLabel: podUID, source.PodLabel: "pod-000000", source.NamespaceLabel: "default"}
+			updates = append(updates, metric.Update{Name: metric.KubePodLabels, Labels: unscheduled, AdditionalInfo: podLabels})
+		}
+		if values.PodPhase == "" && !timestamp.Before(activeStart) && !timestamp.After(activeEnd) {
 			updates = append(updates,
 				metric.Update{Name: metric.PodInfo, Labels: pod, AdditionalInfo: pod},
 				metric.Update{Name: metric.KubePodContainerStatusRunning, Labels: pod, Value: 1},
 				metric.Update{Name: metric.KubePodLabels, Labels: pod, AdditionalInfo: podLabels},
 				metric.Update{Name: metric.ContainerCPUAllocation, Labels: pod, Value: values.CPUAllocation},
 				metric.Update{Name: metric.ContainerMemoryAllocationBytes, Labels: pod, Value: values.MemoryAllocation},
-				metric.Update{Name: metric.KubePodContainerResourceRequests, Labels: cpu, Value: values.CPURequest},
-				metric.Update{Name: metric.KubePodContainerResourceRequests, Labels: ram, Value: values.MemoryRequest},
 				metric.Update{Name: metric.ContainerMemoryWorkingSetBytes, Labels: pod, Value: values.MemoryUsage},
 				metric.Update{Name: metric.ContainerCPUUsageSecondsTotal, Labels: pod, Value: timestamp.Sub(activeStart).Seconds() * values.CPUUsage},
 			)
+			if !values.OmitRequests {
+				updates = append(updates,
+					metric.Update{Name: metric.KubePodContainerResourceRequests, Labels: cpu, Value: values.CPURequest},
+					metric.Update{Name: metric.KubePodContainerResourceRequests, Labels: ram, Value: values.MemoryRequest},
+				)
+			}
 			networkStart := activeStart
 			if values.NetworkReset != nil {
 				reset := anchor.Add(-time.Duration(*values.NetworkReset) * time.Hour)

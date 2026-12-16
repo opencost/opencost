@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "id": "empty-input",
+  "origin": "Simulated Kubernetes and telemetry values; not a recorded workload. No pod exists in the cluster and no workload series are replayed.",
+  "interval": "5m",
+  "window": "[T-24h,T] where T is a captured UTC midnight",
+  "warmup": "10m before the window; CPU price coverage samples extend one hour on either side",
+  "units": {
+    "cpu_request": "cores",
+    "cpu_usage": "cores",
+    "memory_request": "bytes",
+    "memory_usage": "bytes",
+    "cpu_price": "USD/core-hour",
+    "memory_price": "USD/GiB-hour"
+  },
+  "inputs": {
+    "node_cpu_cores": 2,
+    "node_memory_bytes": 4294967296,
+    "container_cpu_request_cores": 0.5,
+    "container_cpu_usage_cores": 0.25,
+    "container_memory_request_bytes": 1073741824,
+    "container_memory_usage_bytes": 805306368,
+    "cpu_price": 0.031611,
+    "memory_price": 0.004237,
+    "pod_labels": {
+      "team": "payments.core",
+      "environment": "production"
+    },
+    "container_cpu_allocation_cores": 0.5,
+    "container_memory_allocation_bytes": 1073741824,
+    "pod_phase": "absent"
+  },
+  "expected": {
+    "cpu_core_hours": 0,
+    "memory_byte_hours": 0,
+    "cpu_cost": 0,
+    "memory_cost": 0,
+    "workload_total": 0,
+    "node_total": 1.92408,
+    "idle_total": 1.92408,
+    "idle_cpu_cost": 1.517328,
+    "idle_memory_cost": 0.406752
+  },
+  "limitations": [
+    "Imported allocation and price gauges test historical queries, not their emitters.",
+    "The replay carries no workload telemetry; the Kubernetes object differs between the absent and pending cases."
+  ]
+}

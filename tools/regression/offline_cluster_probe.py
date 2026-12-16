@@ -11,6 +11,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from scenarios import ALL_SCENARIOS
+
 
 HERE = Path(__file__).resolve().parent
 CONTROLLER = r'''set -eu
@@ -45,7 +47,7 @@ def main():
     parser.add_argument("--linux-arch", choices=("amd64", "arm64"), required=True)
     parser.add_argument("--anchor", required=True)
     parser.add_argument("--source", choices=("prometheus", "collector"), required=True)
-    parser.add_argument("--scenario", choices=("baseline", "usage-equal", "usage-above", "zero-request", "partial-lifetime", "namespace-labels", "node-labels", "missing-labels", "network-traffic", "network-reset", "network-interfaces", "network-cost", "pv-bound", "gpu-dedicated", "gpu-shared", "resolution-1m", "csv-disabled", "csv-none", "csv-all", "csv-list", "csv-label-negative", "price-double", "spot-price", "csv-provider", "csv-gpu", "collector-acquisition", "prometheus-backend-error"), default="baseline")
+    parser.add_argument("--scenario", choices=ALL_SCENARIOS, default="baseline")
     parser.add_argument("--omit-cpu-usage", action="store_true")
     parser.add_argument("--zero-collector-cpu", action="store_true")
     args = parser.parse_args()

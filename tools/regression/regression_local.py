@@ -13,6 +13,8 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from scenarios import LOOPED_SCENARIOS
+
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -223,7 +225,7 @@ def main():
         if captured and binaries_ready:
             baseline_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
             baseline_futures = []
-            for scenario in ("baseline", "usage-equal", "usage-above", "zero-request", "partial-lifetime", "namespace-labels", "node-labels", "missing-labels", "network-traffic", "network-reset", "network-interfaces", "network-cost", "pv-bound", "gpu-dedicated", "gpu-shared", "resolution-1m", "csv-disabled", "csv-none", "csv-all", "csv-list", "csv-label-negative", "price-double", "spot-price", "csv-provider", "csv-gpu"):
+            for scenario in LOOPED_SCENARIOS:
                 for source in ("prometheus", "collector"):
                     anchor = current_anchor()
                     name = "cluster-" + source + ("" if scenario == "baseline" else "-" + scenario)

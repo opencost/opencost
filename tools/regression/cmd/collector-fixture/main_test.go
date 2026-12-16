@@ -34,6 +34,9 @@ func TestCollectorScenarios(t *testing.T) {
 		{"BaselineRejectsNonMidnightAnchor", checkBaselineRejectsNonMidnightAnchor},
 		{"BaselineRejectsNonemptyStorage", checkBaselineRejectsNonemptyStorage},
 		{"ZeroRequestFixturePreservesAllocationHistory", checkZeroRequestFixturePreservesAllocationHistory},
+		{"MissingRequestOmitsRequestSeries", checkMissingRequestOmitsRequestSeries},
+		{"PendingPodReplaysOnlyLabels", checkPendingPodReplaysOnlyLabels},
+		{"AbsentPodReplaysNoWorkload", checkAbsentPodReplaysNoWorkload},
 		{"UnexpectedWALFile", checkUnexpectedWALFile},
 		{"FullModelReplayIdentities", checkFullModelReplayIdentities},
 		{"RestoreWALQueriesFixtureMetrics", checkRestoreWALQueriesFixtureMetrics},
@@ -631,4 +634,61 @@ func checkZeroRequestFixturePreservesAllocationHistory(t *testing.T) {
 		metric.ContainerCPUAllocation:         0.25,
 		metric.ContainerMemoryAllocationBytes: 805306368,
 	})
+}
+
+func updateNames(set metric.UpdateSet) map[string]int {
+	names := map[string]int{}
+	for _, update := range set.Updates {
+		names[update.Name]++
+	}
+	return names
+}
+
+func checkMissingRequestOmitsRequestSeries(t *testing.T) {
+	root := t.TempDir()
+	if err := runWithVolumeIDs("2026-12-13T00:00:00Z", root, "../../missing-request.json", "node-uid", "pod-uid", "namespace-uid", "container-0", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	names := updateNames(lastUpdate(t, root))
+	if names[metric.KubePodContainerResourceRequests] != 0 {
+		t.Fatalf("request series replayed for a pod that declares none: %v", names)
+	}
+	if names[metric.ContainerCPUAllocation] != 1 || names[metric.ContainerMemoryAllocationBytes] != 1 {
+		t.Fatalf("allocation history must remain: %v", names)
+	}
+}
+
+func checkPendingPodReplaysOnlyLabels(t *testing.T) {
+	root := t.TempDir()
+	if err := runWithVolumeIDs("2026-12-13T00:00:00Z", root, "../../pending-pod.json", "node-uid", "pod-uid", "namespace-uid", "container-0", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	names := updateNames(lastUpdate(t, root))
+	for _, name := range []string{metric.PodInfo, metric.KubePodContainerStatusRunning, metric.ContainerCPUAllocation, metric.ContainerMemoryAllocationBytes, metric.KubePodContainerResourceRequests, metric.ContainerMemoryWorkingSetBytes} {
+		if names[name] != 0 {
+			t.Errorf("pending pod replayed %s", name)
+		}
+	}
+	if names[metric.KubePodLabels] != 1 {
+		t.Fatalf("pending pod labels: got %d series, want 1", names[metric.KubePodLabels])
+	}
+	if names[metric.KubeNodeStatusCapacityCPUCores] == 0 {
+		t.Fatalf("node capacity must remain for idle cost: %v", names)
+	}
+}
+
+func checkAbsentPodReplaysNoWorkload(t *testing.T) {
+	root := t.TempDir()
+	if err := runWithVolumeIDs("2026-12-13T00:00:00Z", root, "../../empty-input.json", "node-uid", "pod-uid", "namespace-uid", "container-0", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	names := updateNames(lastUpdate(t, root))
+	for _, name := range []string{metric.PodInfo, metric.KubePodLabels, metric.ContainerCPUAllocation, metric.KubePodContainerResourceRequests} {
+		if names[name] != 0 {
+			t.Errorf("absent pod replayed %s", name)
+		}
+	}
+	if names[metric.KubeNodeStatusCapacityCPUCores] == 0 {
+		t.Fatalf("node capacity must remain for idle cost: %v", names)
+	}
 }

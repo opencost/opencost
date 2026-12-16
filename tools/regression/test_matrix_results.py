@@ -28,7 +28,7 @@ class MatrixResultTest(unittest.TestCase):
         self.assertEqual(results[('storage-bound-pvc', 'prometheus')], 'failed')
         self.assertEqual(results[('storage-bound-pvc', 'collector')], 'missing')
         self.assertEqual(results[('idle-provider-identity', 'prometheus')], 'failed')
-        self.assertNotIn(('lifecycle-pending', 'prometheus'), results)
+        self.assertNotIn(('storage-shared-pvc', 'prometheus'), results)
         self.assertEqual(results[('bingen-collector-wal', 'prometheus')], 'unsupported')
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'results.json'
@@ -37,7 +37,7 @@ class MatrixResultTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('baseline-node-assets/collector: failed', result.stderr)
             self.assertIn('storage-bound-pvc/collector: missing', result.stderr)
-            self.assertIn('lifecycle-pending/prometheus: not implemented', result.stderr)
+            self.assertIn('storage-shared-pvc/prometheus: not implemented', result.stderr)
 
     def test_ci_keeps_known_defects_visible_and_missing_checks_fatal(self):
         matrix = json.loads((HERE / 'matrix.json').read_text(encoding='utf-8'))
@@ -59,7 +59,7 @@ class MatrixResultTest(unittest.TestCase):
             result = subprocess.run([sys.executable, str(HERE / 'check_matrix.py'), '--results', str(path), '--implemented-only'], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('baseline-node-assets/collector: expected failure', result.stdout)
-            self.assertIn('lifecycle-pending/prometheus: not implemented', result.stdout)
+            self.assertIn('storage-shared-pvc/prometheus: not implemented', result.stdout)
             self.assertIn('storage-bound-pvc/collector: missing', result.stderr)
 
     def test_initial_gate_rejects_a_matrix_with_no_implemented_cases(self):

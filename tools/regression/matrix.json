@@ -83,7 +83,10 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "pricing-fallback"
+      ]
     },
     {
       "id": "pricing-configmap-reload",
@@ -92,7 +95,10 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "pricing-reload"
+      ]
     },
     {
       "id": "allocation-usage-below-request",
@@ -161,7 +167,10 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "pending-pod"
+      ]
     },
     {
       "id": "lifecycle-running",
@@ -587,7 +596,10 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "time-windows"
+      ]
     },
     {
       "id": "time-tenancy-one-minute-resolution",
@@ -743,7 +755,10 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "empty-input"
+      ]
     },
     {
       "id": "output-failure-missing-input",
@@ -752,7 +767,10 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "missing-request"
+      ]
     },
     {
       "id": "output-failure-backend-error",

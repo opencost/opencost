@@ -14,6 +14,8 @@ import time
 import uuid
 from pathlib import Path
 
+from scenarios import ALL_SCENARIOS
+
 
 ROOT = Path(__file__).resolve().parent
 NODE = """apiVersion: v1
@@ -43,7 +45,7 @@ def main():
     parser.add_argument("--agent-binary", type=Path, help="checked-out Linux agent binary for the optional Prometheus baseline")
     parser.add_argument("--anchor", help="captured UTC midnight for the optional Prometheus baseline")
     parser.add_argument("--source", choices=("prometheus", "collector"), default="prometheus")
-    parser.add_argument("--scenario", choices=("baseline", "usage-equal", "usage-above", "zero-request", "partial-lifetime", "namespace-labels", "node-labels", "missing-labels", "network-traffic", "network-reset", "network-interfaces", "network-cost", "pv-bound", "gpu-dedicated", "gpu-shared", "resolution-1m", "csv-disabled", "csv-none", "csv-all", "csv-list", "csv-label-negative", "price-double", "spot-price", "csv-provider", "csv-gpu", "collector-acquisition", "prometheus-backend-error"), default="baseline")
+    parser.add_argument("--scenario", choices=ALL_SCENARIOS, default="baseline")
     parser.add_argument("--collector-fixture", type=Path, help="Linux binary that generates the Collector WAL in an isolated container")
     parser.add_argument("--bingen-export", type=Path, help="Linux binary for completed-window production exports")
     parser.add_argument("--bingen-inspect", type=Path, help="Linux typed Bingen decoder")

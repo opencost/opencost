@@ -16,6 +16,7 @@ from bingen_controls import check_controls
 from bingen_native import check_native
 from bingen_wal import validate_update_set
 from bingen_wal_store import IncompleteWAL, validate_wal_store
+from scenarios import BASELINE_FIXTURE_SCENARIOS, SINGLE_SOURCE_SCENARIOS
 
 
 ROOT = Path(__file__).resolve().parent
@@ -84,7 +85,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         raise ValueError("Collector acquisition requires the Collector source")
     if scenario == "prometheus-backend-error" and source != "prometheus":
         raise ValueError("Prometheus backend error requires the Prometheus source")
-    scenario_fixture = ROOT / ("baseline.json" if scenario in ("baseline", "csv-disabled", "csv-none", "csv-all", "csv-list", "csv-label-negative", "price-double", "spot-price", "csv-provider", "csv-gpu", "collector-acquisition", "prometheus-backend-error") else f"{scenario}.json")
+    scenario_fixture = ROOT / ("baseline.json" if scenario in BASELINE_FIXTURE_SCENARIOS + ("baseline",) + SINGLE_SOURCE_SCENARIOS else f"{scenario}.json")
     scenario_inputs = json.loads(scenario_fixture.read_text(encoding="utf-8"))["inputs"]
     for resource, name, label_key in (("namespace", "default", "namespace_labels"), ("node", "node-000000", "node_labels")):
         labels = scenario_inputs.get(label_key, {})
@@ -113,15 +114,34 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
     if volume:
         pod_yaml += f'    volumeMounts:\n    - name: data\n      mountPath: /data\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: {volume["pvc_name"]}\n'
     pod_file.write_text(pod_yaml, encoding="utf-8")
-    run("docker", "cp", str(pod_file), f"{client}:/pod.yaml")
-    run(*kubectl, "apply", "-f", "/pod.yaml")
-    run(*kubectl, "wait", "--for=condition=Ready", "pod/pod-000000", "--timeout=60s")
+    if scenario_inputs.get("omit_requests"):
+        pod_yaml = pod_yaml.split("    resources:\n")[0]
+        pod_file.write_text(pod_yaml, encoding="utf-8")
+    pod_phase = scenario_inputs.get("pod_phase")
+    if pod_phase == "pending":
+        # No node can satisfy this selector, so the scheduler leaves the pod Pending.
+        pod_yaml = pod_yaml.replace("  nodeName: node-000000\n", "  nodeSelector:\n    regression.example.com/unschedulable: \"true\"\n")
+        pod_file.write_text(pod_yaml, encoding="utf-8")
+    if pod_phase != "absent":
+        run("docker", "cp", str(pod_file), f"{client}:/pod.yaml")
+        run(*kubectl, "apply", "-f", "/pod.yaml")
+    if pod_phase == "pending":
+        deadline = time.monotonic() + 60
+        while True:
+            conditions = json.loads(run(*kubectl, "get", "pod", "pod-000000", "-o", "json", capture_output=True, text=True).stdout)["status"]
+            if conditions.get("phase") == "Pending" and any(c.get("type") == "PodScheduled" and c.get("status") == "False" for c in conditions.get("conditions", [])):
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("pod did not become unschedulable Pending")
+            time.sleep(1)
+    elif pod_phase != "absent":
+        run(*kubectl, "wait", "--for=condition=Ready", "pod/pod-000000", "--timeout=60s")
 
     def read_resource(*args):
         return json.loads(run(*kubectl, "get", *args, "-o", "json", capture_output=True, text=True).stdout)
 
     node = read_resource("node", "node-000000")
-    pod = read_resource("pod", "pod-000000")
+    pod = read_resource("pod", "pod-000000") if pod_phase != "absent" else {"metadata": {"uid": "00000000-0000-0000-0000-000000000001"}, "spec": {"containers": [{"name": "container-0"}]}}
     namespace = read_resource("namespace", "default")
     node_uid, pod_uid, namespace_uid = (obj["metadata"]["uid"] for obj in (node, pod, namespace))
     if scenario == "collector-acquisition":
@@ -344,6 +364,13 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
     (output / "invalid-filter.txt").write_text(invalid_result.stdout + invalid_result.stderr, encoding="utf-8")
     if invalid_result.returncode == 0 or "HTTP/1.1 400" not in invalid_result.stderr:
         raise ValueError("invalid allocation filter did not return HTTP 400")
+    if scenario == "time-windows":
+        hour_window = quote((anchor_time - datetime.timedelta(hours=13)).strftime("%Y-%m-%dT%H:%M:%SZ") + "," + (anchor_time - datetime.timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ"), safe=":,-")
+        fetch(f"/allocation?window={query}&aggregate=namespace&step=1h&accumulate=false", "allocation-hourly.json")
+        fetch(f"/allocation/summary?window={query}&aggregate=namespace&step=1h&accumulate=false", "summary-hourly.json")
+        fetch(f"/allocation?window={hour_window}&aggregate=namespace", "allocation-one-hour.json")
+        fetch(f"/allocation/summary?window={query}&aggregate=namespace&step=1d&accumulate=false", "summary-daily.json")
+        run(sys.executable, str(ROOT / "validate_time_windows.py"), "--query-dir", str(output), "--anchor", anchor, "--fixture", str(scenario_fixture), "--source", source, "--known-defects", str(output / "expected-failures.jsonl"))
     fetch(f"/assets?window={query}", "assets.json")
     fetch("/metrics", "metrics.txt")
     if source == "prometheus":
@@ -546,6 +573,78 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
             (output / "price-control-rejection.txt").write_text(str(error) + "\n", encoding="utf-8")
         else:
             raise ValueError("baseline CPU price assertion accepted the doubled local rate")
+    if scenario == "pricing-fallback":
+        with (ROOT / "pricing-baseline.csv").open(newline="", encoding="utf-8") as stream:
+            reader = csv.DictReader(stream)
+            fields, price_rows = reader.fieldnames, list(reader)
+        if fields is None or len(price_rows) != 1:
+            raise ValueError("pricing fallback fixture must contain one node price")
+        default_config = json.loads((context / "default.json").read_text(encoding="utf-8"))
+        default_cpu, default_ram = float(default_config["CPU"]), float(default_config["RAM"])
+        listed_price = 0.5
+        for mode, instance, expected_total in (("unlisted", "some-other-node", 2 * default_cpu + 4 * default_ram), ("listed", "node-000000", listed_price)):
+            price_rows[0].update({"InstanceID": instance, "MarketPriceHourly": format(listed_price, ".5f")})
+            price_file = output / f"pricing-fallback-{mode}.csv"
+            with price_file.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(price_rows)
+            priced_agent = cluster_name + "-fallback-" + mode
+            start_pricing_agent(priced_agent, ["-e", "USE_CSV_PROVIDER=true", "-e", "CSV_PATH=/models/pricing.csv"], [(price_file, "/models/pricing.csv")])
+            metrics = pricing_metrics(priced_agent, ("node_total_hourly_cost", "node_cpu_hourly_cost", "node_ram_hourly_cost"), f"CSV fallback {mode}")
+            (output / f"pricing-fallback-{mode}.metrics").write_text(metrics, encoding="utf-8")
+            check_node_price(metrics, "node_total_hourly_cost", node_uid, expected_total)
+            if mode == "unlisted":
+                check_node_price(metrics, "node_cpu_hourly_cost", node_uid, default_cpu)
+                check_node_price(metrics, "node_ram_hourly_cost", node_uid, default_ram)
+                try:
+                    check_node_price(metrics, "node_total_hourly_cost", node_uid, listed_price)
+                except ValueError as error:
+                    (output / "pricing-fallback-rejection.txt").write_text(str(error) + "\n", encoding="utf-8")
+                else:
+                    raise ValueError("CSV price assertion accepted a node the CSV does not list")
+            run("docker", "stop", "--time", "10", priced_agent, stdout=subprocess.DEVNULL)
+    if scenario == "pricing-reload":
+        original = json.loads((context / "default.json").read_text(encoding="utf-8"))
+        reloaded_agent = cluster_name + "-reload"
+        start_pricing_agent(reloaded_agent, [], [])
+        metrics = pricing_metrics(reloaded_agent, ("node_cpu_hourly_cost",), "reload baseline")
+        check_node_price(metrics, "node_cpu_hourly_cost", node_uid, float(original["CPU"]))
+
+        def await_cpu_price(expected, description):
+            deadline = time.monotonic() + 240
+            while True:
+                observed = pricing_metrics(reloaded_agent, ("node_cpu_hourly_cost",), description)
+                try:
+                    check_node_price(observed, "node_cpu_hourly_cost", node_uid, expected)
+                except ValueError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(5)
+                else:
+                    return observed
+        for mode, cpu in (("changed", 2 * float(original["CPU"])), ("restored", float(original["CPU"]))):
+            config = dict(original, CPU=format(cpu, ".6f"))
+            config_file = output / f"pricing-reload-{mode}.json"
+            config_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+            run("docker", "cp", str(config_file), f"{reloaded_agent}:/models/default.json")
+            observed = await_cpu_price(cpu, f"reload {mode}")
+            (output / f"pricing-reload-{mode}.metrics").write_text(observed, encoding="utf-8")
+            if mode == "changed":
+                try:
+                    check_node_price(observed, "node_cpu_hourly_cost", node_uid, float(original["CPU"]))
+                except ValueError as error:
+                    (output / "pricing-reload-rejection.txt").write_text(str(error) + "\n", encoding="utf-8")
+                else:
+                    raise ValueError("original CPU price assertion accepted the reloaded rate")
+        run("docker", "stop", "--time", "10", reloaded_agent, stdout=subprocess.DEVNULL)
+    if pod_phase:
+        csv_copy = subprocess.run(("docker", "cp", f"{agent}:/models/export.csv", str(output / "export.csv")), env=env, capture_output=True, text=True)
+        (output / "csv-copy.txt").write_text(csv_copy.stdout + csv_copy.stderr, encoding="utf-8")
+        run(sys.executable, str(ROOT / "validate_no_workload.py"), "--query-dir", str(output), "--assets", str(output / "assets.json"),
+            "--metrics", str(output / "metrics.txt"), "--fixture", str(scenario_fixture), "--node-uid", node_uid, "--anchor", anchor,
+            *(["--csv", str(output / "export.csv")] if csv_copy.returncode == 0 else []))
+        return
     if csv_disabled:
         logs = run("docker", "logs", agent, capture_output=True, text=True)
         if "CSV export is disabled" not in logs.stdout + logs.stderr:

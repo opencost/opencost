@@ -120,6 +120,16 @@ def main():
             ("kubelet_volume_stats_used_bytes", pvc, volume["used_bytes"], "gauge"),
             ("pod_pvc_allocation", {**pod, "persistentvolume": volume["pv_name"], "persistentvolumeclaim": volume["pvc_name"]}, volume["bytes"], "gauge"),
         ])
+    if inputs.get("omit_requests"):
+        series = [entry for entry in series if entry[0] != "kube_pod_container_resource_requests"]
+    phase = inputs.get("pod_phase")
+    if phase not in (None, "absent", "pending"):
+        parser.error("pod_phase must be absent or pending")
+    if phase:
+        series = [entry for entry in series if not entry[0].startswith(("container_", "kube_pod_")) and entry[0] != "pod_info"]
+    if phase == "pending":
+        unscheduled = {"cluster_id": "pilot", "namespace": "default", "pod": "pod-000000", "uid": args.pod_uid}
+        series.append(("kube_pod_labels", {**unscheduled, **{f"label_{key}": value for key, value in inputs["pod_labels"].items()}}, 1, "gauge"))
     if inputs.get("namespace_labels"):
         labels = {"cluster_id": "pilot", "namespace": "default", "uid": args.namespace_uid}
         labels.update({f"label_{key}": value for key, value in inputs["namespace_labels"].items()})

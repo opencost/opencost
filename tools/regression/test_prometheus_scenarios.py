@@ -30,6 +30,8 @@ class PrometheusScenarioTest(unittest.TestCase):
             ("test_prometheus_partial_lifetime", self.check_partial_lifetime_limits_workload_samples),
             ("test_prometheus_pv", self.check_bound_volume_samples),
             ("test_prometheus_resolution", self.check_one_minute_cadence),
+            ("test_prometheus_no_workload", self.check_absent_and_pending_pod_replay_no_workload),
+            ("test_prometheus_missing_request", self.check_missing_request_drops_request_series),
         )
         for name, check in scenarios:
             with self.subTest(scenario=name):
@@ -116,6 +118,31 @@ class PrometheusScenarioTest(unittest.TestCase):
             result = self.run_generator("2026-12-13T01:00:00Z", Path(directory) / "baseline.om")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("anchor must be UTC midnight", result.stderr)
+
+    def replay_lines(self, fixture):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'replay.om'
+            self.generate(output=str(output), fixture=str(HERE / fixture), check=True)
+            return output.read_text(encoding='utf-8').splitlines()
+
+    def check_absent_and_pending_pod_replay_no_workload(self):
+        workload = ('container_cpu_allocation{', 'container_memory_allocation_bytes{', 'kube_pod_container_resource_requests{', 'container_memory_working_set_bytes{', 'pod_info{', 'kube_pod_labels{')
+        for fixture, labels in (('empty-input.json', 0), ('pending-pod.json', 1)):
+            with self.subTest(fixture=fixture):
+                lines = self.replay_lines(fixture)
+                for prefix in workload:
+                    found = [line for line in lines if line.startswith(prefix)]
+                    self.assertEqual(bool(found), bool(labels) and prefix == 'kube_pod_labels{', prefix)
+                self.assertTrue([line for line in lines if line.startswith('kube_node_status_capacity_cpu_cores{')])
+                if labels:
+                    self.assertTrue(all('node=' not in line for line in lines if line.startswith('kube_pod_labels{')))
+
+    def check_missing_request_drops_request_series(self):
+        lines = self.replay_lines('missing-request.json')
+        self.assertEqual([line for line in lines if line.startswith('kube_pod_container_resource_requests{')], [])
+        self.assertTrue([line for line in lines if line.startswith('container_cpu_allocation{')])
+        zero = self.replay_lines('zero-request.json')
+        self.assertTrue([line for line in zero if line.startswith('kube_pod_container_resource_requests{')])
 
     def check_dedicated_gpu_samples(self):
         with tempfile.TemporaryDirectory() as directory:
