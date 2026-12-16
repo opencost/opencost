@@ -562,6 +562,31 @@ func TestAllocationSet_generateKey(t *testing.T) {
 	if key != "dept1/envt1/ownr1/prod1/team1/team2/__unallocated__" {
 		t.Fatalf("generateKey: expected \"dept1/envt1/ownr1/prod1/team1/team2/__unallocated__\"; actual \"%s\"", key)
 	}
+
+	// Aggregating by controller keys on the controller kind as well as the
+	// name, so a Deployment and a StatefulSet with the same name stay apart.
+	props = []string{AllocationControllerProp}
+
+	controllerKeys := []struct {
+		kind, name, expected string
+	}{
+		{"deployment", "web", "deployment:web"},
+		{"statefulset", "web", "statefulset:web"},
+		{"", "web", "web"},
+		{"deployment", "", UnallocatedSuffix},
+	}
+	for _, ck := range controllerKeys {
+		alloc.Properties = &AllocationProperties{
+			Cluster:        "cluster1",
+			Namespace:      "namespace1",
+			ControllerKind: ck.kind,
+			Controller:     ck.name,
+		}
+		key = alloc.generateKey(props, nil)
+		if key != ck.expected {
+			t.Fatalf("generateKey: expected \"%s\"; actual \"%s\"", ck.expected, key)
+		}
+	}
 }
 
 func TestNewAllocationSet(t *testing.T) {
