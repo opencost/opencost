@@ -66,11 +66,27 @@ def validate_native_store(run, store, decoder, fixture, scenario):
     return checked
 
 
+SETUP_MARGIN = datetime.timedelta(minutes=10)
+
+
+def target_hour_start(now):
+    """Start of the hour the native check observes.
+
+    Setup must finish before the hour begins, so a start inside the last SETUP_MARGIN of an hour skips that hour.
+    The replay covers one UTC day, so the first and last hours of a day are skipped as well: the agent initializes
+    from data before the target hour (absent at 00:00) and keeps exporting windows after it (beyond the replay at 23:00).
+    """
+    start = now.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
+    while start - now < SETUP_MARGIN or start.hour in (0, 23):
+        start += datetime.timedelta(hours=1)
+    return start
+
+
 def check_native(run, env, create, containers, cluster_name, network, temporary, output, images,
                  image_tag, source, stats, fixture_path, decoder, objects):
     """Seed simulated telemetry, wait for the native controller, and validate its completed export."""
     now = datetime.datetime.now(datetime.timezone.utc)
-    start = now.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
+    start = target_hour_start(now)
     end = start + datetime.timedelta(hours=1)
     replay_anchor = ((end - datetime.timedelta(microseconds=1)) + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     anchor = replay_anchor.strftime("%Y-%m-%dT%H:%M:%SZ")

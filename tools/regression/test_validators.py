@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import bingen_native
 import validate_baseline
 import validate_time_windows
 
@@ -26,6 +27,23 @@ class TruncationSignatureTest(unittest.TestCase):
         for part in (allocation("2026-12-15T02:00:00Z", 0.01581, 0.00424), allocation("2026-12-15T01:00:00Z", 0.0, 0.00424)):
             with self.subTest(part=part):
                 self.assertFalse(validate_baseline.truncated_to(part, "2026-12-15T00:00:00Z", 1, share, "allocation", EXPECTED))
+
+
+class NativeTargetHourTest(unittest.TestCase):
+    def test_target_leaves_setup_time_before_the_hour_begins(self):
+        utc = bingen_native.datetime.timezone.utc
+        datetime = bingen_native.datetime.datetime
+        for now, want in (
+            (datetime(2026, 12, 16, 10, 5, tzinfo=utc), datetime(2026, 12, 16, 11, 0, tzinfo=utc)),
+            (datetime(2026, 12, 16, 10, 49, 59, tzinfo=utc), datetime(2026, 12, 16, 11, 0, tzinfo=utc)),
+            (datetime(2026, 12, 16, 10, 50, 1, tzinfo=utc), datetime(2026, 12, 16, 12, 0, tzinfo=utc)),
+            (datetime(2026, 12, 16, 22, 30, tzinfo=utc), datetime(2026, 12, 17, 1, 0, tzinfo=utc)),
+            (datetime(2026, 12, 16, 23, 15, tzinfo=utc), datetime(2026, 12, 17, 1, 0, tzinfo=utc)),
+            (datetime(2026, 12, 16, 23, 59, tzinfo=utc), datetime(2026, 12, 17, 1, 0, tzinfo=utc)),
+            (datetime(2026, 12, 16, 0, 5, tzinfo=utc), datetime(2026, 12, 16, 1, 0, tzinfo=utc)),
+        ):
+            with self.subTest(now=now):
+                self.assertEqual(bingen_native.target_hour_start(now), want)
 
 
 class TimeWindowsTest(unittest.TestCase):
