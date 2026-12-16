@@ -167,7 +167,7 @@ func (ara *AssumeRole) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 
 	fmap := f.(map[string]interface{})
@@ -281,20 +281,20 @@ func (wea *WebIdentity) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 
 	fmap := f.(map[string]interface{})
 
 	roleARN, err := cloud.GetInterfaceValue[string](fmap, "roleARN")
 	if err != nil {
-		return fmt.Errorf("WebIdentity: UnmarshalJSON: %s", err.Error())
+		return fmt.Errorf("WebIdentity: UnmarshalJSON: %w", cloud.RedactJSONError(err))
 	}
 	wea.RoleARN = roleARN
 
 	idp, err := cloud.GetInterfaceValue[string](fmap, "identityProvider")
 	if err != nil {
-		return fmt.Errorf("WebIdentity: UnmarshalJSON: %s", err.Error())
+		return fmt.Errorf("WebIdentity: UnmarshalJSON: %w", cloud.RedactJSONError(err))
 	}
 	wea.IdentityProvider = idp
 
@@ -302,12 +302,12 @@ func (wea *WebIdentity) UnmarshalJSON(b []byte) error {
 
 	tr, err = cloud.GetInterfaceValue[interface{}](fmap, "tokenRetriever")
 	if err != nil {
-		return fmt.Errorf("WebIdentity: UnmarshalJSON: %s", err.Error())
+		return fmt.Errorf("WebIdentity: UnmarshalJSON: %w", cloud.RedactJSONError(err))
 	}
 
 	trb, err := json.Marshal(tr)
 	if err != nil {
-		return fmt.Errorf("WebIdentity: UnmarshalJSON: %s", err.Error())
+		return fmt.Errorf("WebIdentity: UnmarshalJSON: %w", cloud.RedactJSONError(err))
 	}
 
 	var tokenRetriever IDTokenRetriever
@@ -318,7 +318,7 @@ func (wea *WebIdentity) UnmarshalJSON(b []byte) error {
 
 	err = json.Unmarshal(trb, &tokenRetriever)
 	if err != nil {
-		return fmt.Errorf("WebIdentity: UnmarshalJSON: %s", err.Error())
+		return fmt.Errorf("WebIdentity: UnmarshalJSON: %w", cloud.RedactJSONError(err))
 	}
 
 	wea.TokenRetriever = tokenRetriever

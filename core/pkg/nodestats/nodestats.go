@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/core/pkg/log"
@@ -16,6 +17,9 @@ import (
 	"k8s.io/client-go/rest"
 	stats "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
 )
+
+// nodeClientTimeout bounds each kubelet stats request so one unresponsive node cannot stall a scrape.
+const nodeClientTimeout = 30 * time.Second
 
 type StatSummaryClient interface {
 	GetNodeData() ([]*stats.Summary, error)
@@ -37,8 +41,8 @@ type NodeStatsSummaryClient struct {
 func NewNodeStatsSummaryClient(cache clustercache.ClusterCache, config *NodeClientConfig, inClusterConfig *rest.Config) *NodeStatsSummaryClient {
 	return &NodeStatsSummaryClient{
 		config:          config,
-		directClient:    NewNodeHttpClient(&http.Client{Transport: config.Transport}),
-		proxyClient:     NewNodeHttpClient(&http.Client{Transport: config.Transport}),
+		directClient:    NewNodeHttpClient(&http.Client{Transport: config.Transport, Timeout: nodeClientTimeout}),
+		proxyClient:     NewNodeHttpClient(&http.Client{Transport: config.Transport, Timeout: nodeClientTimeout}),
 		cache:           cache,
 		endpoint:        "stats/summary",
 		clusterHostUrl:  inClusterConfig.Host,
