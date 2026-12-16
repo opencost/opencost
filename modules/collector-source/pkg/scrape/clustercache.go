@@ -350,7 +350,7 @@ func (ccs *ClusterCacheScraper) scrapePods(
 ) []metric.Update {
 	// this is only populated if we find gpu resources being requested
 	var nodesGpuInfo map[string]*NodeGpuInfo
-	var nodeGPUProducts map[string]string
+	var nodeLabels map[string]map[string]string
 
 	// pv allocation and unmounted pvs
 	pvcInfo := getPvcsInfo(pvcs)
@@ -531,10 +531,10 @@ func (ccs *ClusterCacheScraper) scrapePods(
 			var migShare float64
 			var hasMIG bool
 			if migutil.HasMIGResource(container.Resources.Requests) || migutil.HasMIGResource(container.Resources.Limits) {
-				if nodeGPUProducts == nil {
-					nodeGPUProducts = ccs.getNodeGPUProducts()
+				if nodeLabels == nil {
+					nodeLabels = ccs.getNodeLabels()
 				}
-				migShare, hasMIG = migutil.GPUShare(container.Resources.Requests, container.Resources.Limits, nodeGPUProducts[pod.Spec.NodeName])
+				migShare, hasMIG = migutil.GPUShare(container.Resources.Requests, container.Resources.Limits, nodeLabels[pod.Spec.NodeName])
 			}
 
 			// handle the GPU allocation metric here IFF there exists a request/limit for GPUs
@@ -1409,13 +1409,13 @@ func isGpuResourceName(name v1.ResourceName) bool {
 	return name == "nvidia.com/gpu" || name == "k8s.amazonaws.com/vgpu"
 }
 
-// getNodeGPUProducts maps node names to their nvidia.com/gpu.product label.
-func (ccs *ClusterCacheScraper) getNodeGPUProducts() map[string]string {
-	products := make(map[string]string)
+// getNodeLabels maps node names to their labels.
+func (ccs *ClusterCacheScraper) getNodeLabels() map[string]map[string]string {
+	labels := make(map[string]map[string]string)
 	for _, node := range ccs.clusterCache.GetAllNodes() {
-		products[node.Name] = node.Labels[migutil.GPUProductLabel]
+		labels[node.Name] = node.Labels
 	}
-	return products
+	return labels
 }
 
 // isHugePageResourceName checks for a huge page container resource name

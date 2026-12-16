@@ -88,7 +88,37 @@ func TestGPUShare(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _ := GPUShare(tt.requests, tt.limits, tt.product)
+			got, _ := GPUShare(tt.requests, tt.limits, map[string]string{GPUProductLabel: tt.product})
+			if math.Abs(got-tt.want) > 1e-12 {
+				t.Errorf("GPUShare() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGPUShareTimeSlicedMIG(t *testing.T) {
+	labels := map[string]string{
+		GPUProductLabel:                   "NVIDIA-A100-SXM4-80GB",
+		"nvidia.com/mig-1g.10gb.replicas": "4",
+		"nvidia.com/mig-3g.40gb.replicas": "1",
+		"nvidia.com/mig-2g.20gb.replicas": "not-a-number",
+	}
+	q := resource.MustParse
+	tests := []struct {
+		name     string
+		requests v1.ResourceList
+		want     float64
+	}{
+		{"replicated profile", v1.ResourceList{"nvidia.com/mig-1g.10gb": q("1")}, 1.0 / 7 / 4},
+		{"renamed shared profile", v1.ResourceList{"nvidia.com/mig-1g.10gb.shared": q("1")}, 1.0 / 7 / 4},
+		{"one replica", v1.ResourceList{"nvidia.com/mig-3g.40gb": q("1")}, 3.0 / 7},
+		{"bad label", v1.ResourceList{"nvidia.com/mig-2g.20gb": q("1")}, 2.0 / 7},
+		// all 28 replicas of the seven 1g instances add up to one GPU
+		{"all replicas", v1.ResourceList{"nvidia.com/mig-1g.10gb": q("28")}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _ := GPUShare(tt.requests, nil, labels)
 			if math.Abs(got-tt.want) > 1e-12 {
 				t.Errorf("GPUShare() = %v, want %v", got, tt.want)
 			}

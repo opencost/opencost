@@ -113,21 +113,39 @@ func HasMIGResource(resources v1.ResourceList) bool {
 	return false
 }
 
+// Replicas returns how many times each device of a MIG resource is advertised
+// when GPU Feature Discovery shares it with time-slicing, read from the node's
+// "<resource>.replicas" label, or 1 when it is not shared. A resource renamed
+// with the default ".shared" suffix is looked up under its original name,
+// which is the name GFD uses for the labels.
+func Replicas(name string, nodeLabels map[string]string) int {
+	base := strings.TrimSuffix(name, ".shared")
+	if v, ok := nodeLabels[base+".replicas"]; ok {
+		if r, err := strconv.Atoi(v); err == nil && r > 1 {
+			return r
+		}
+	}
+	return 1
+}
+
 // GPUShare returns the share of a physical GPU that a container's MIG devices
-// represent: the sum over its MIG resources of the device count times the GPU
-// fraction of the profile, for a node with the given nvidia.com/gpu.product.
-// Requests are used when they have MIG resources, otherwise limits, as for
-// nvidia.com/gpu. The second value is false when neither has MIG resources.
-func GPUShare(requests, limits v1.ResourceList, product string) (float64, bool) {
+// represent, on a node with the given labels: the sum over its MIG resources of
+// the device count times the GPU fraction of the profile, divided by the
+// time-slicing replicas of the profile. The GPU model is read from the
+// nvidia.com/gpu.product label. Requests are used when they have MIG
+// resources, otherwise limits, as for nvidia.com/gpu. The second value is
+// false when neither has MIG resources.
+func GPUShare(requests, limits v1.ResourceList, nodeLabels map[string]string) (float64, bool) {
 	resources := requests
 	if !HasMIGResource(requests) {
 		resources = limits
 	}
+	product := nodeLabels[GPUProductLabel]
 	share := 0.0
 	found := false
 	for name, quantity := range resources {
 		if fraction, ok := GPUFraction(string(name), product); ok {
-			share += quantity.AsApproximateFloat64() * fraction
+			share += quantity.AsApproximateFloat64() * fraction / float64(Replicas(string(name), nodeLabels))
 			found = true
 		}
 	}

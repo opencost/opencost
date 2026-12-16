@@ -179,7 +179,7 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 	// Get Kubernetes data
 	// Pull pod information from k8s API
 	podlist := cm.Cache.GetAllPods()
-	var nodeGPUProducts map[string]string
+	var nodeLabels map[string]map[string]string
 
 	podDeploymentsMapping, err := getPodDeployments(cm.Cache, podlist, clusterID)
 	if err != nil {
@@ -405,10 +405,10 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 				// physical GPU that their profile represents.
 				migShare := 0.0
 				if migutil.HasMIGResource(container.Resources.Requests) || migutil.HasMIGResource(container.Resources.Limits) {
-					if nodeGPUProducts == nil {
-						nodeGPUProducts = getNodeGPUProducts(cm.Cache.GetAllNodes())
+					if nodeLabels == nil {
+						nodeLabels = getNodeLabels(cm.Cache.GetAllNodes())
 					}
-					migShare, _ = migutil.GPUShare(container.Resources.Requests, container.Resources.Limits, nodeGPUProducts[nodeName])
+					migShare, _ = migutil.GPUShare(container.Resources.Requests, container.Resources.Limits, nodeLabels[nodeName])
 					gpuReqCount += migShare
 				}
 				GPUReqV := []*util.Vector{

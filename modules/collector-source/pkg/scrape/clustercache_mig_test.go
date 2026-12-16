@@ -42,6 +42,13 @@ func TestScrapePods_MIGGPUAllocation(t *testing.T) {
 		Nodes: []*clustercache.Node{
 			migNode("a100", "NVIDIA-A100-SXM4-80GB"),
 			migNode("a30", "NVIDIA-A30"),
+			{
+				Name: "a100-shared",
+				Labels: map[string]string{
+					"nvidia.com/gpu.product":          "NVIDIA-A100-SXM4-80GB",
+					"nvidia.com/mig-1g.10gb.replicas": "4",
+				},
+			},
 		},
 	}}
 	pods := []*clustercache.Pod{
@@ -54,6 +61,7 @@ func TestScrapePods_MIGGPUAllocation(t *testing.T) {
 		pod("limits-only", "a100", v1.ResourceRequirements{Limits: v1.ResourceList{"nvidia.com/mig-7g.80gb": resource.MustParse("1")}}),
 		pod("a30-2g", "a30", requests(v1.ResourceList{"nvidia.com/mig-2g.12gb": resource.MustParse("1")})),
 		pod("unknown-node", "missing", requests(v1.ResourceList{"nvidia.com/mig-1g.10gb": resource.MustParse("1")})),
+		pod("time-sliced", "a100-shared", requests(v1.ResourceList{"nvidia.com/mig-1g.10gb.shared": resource.MustParse("1")})),
 		pod("cpu-only", "a100", requests(v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")})),
 	}
 	want := map[string]float64{
@@ -63,6 +71,7 @@ func TestScrapePods_MIGGPUAllocation(t *testing.T) {
 		"limits-only":    1,
 		"a30-2g":         2.0 / 4,
 		"unknown-node":   1.0 / 7,
+		"time-sliced":    1.0 / 28,
 	}
 
 	res := ccs.scrapePods(pods, nil, map[string]types.UID{}, map[string]types.UID{}, map[pvcKey]types.UID{})
