@@ -28,6 +28,26 @@ def rounded(value):
     return Decimal(str(value)).quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)
 
 
+def truncated_to(allocations, start, hours, share, kind, expected_costs):
+    """True only for the exact interval and component costs Collector returns when issue #3630 applies.
+
+    Observed on a uniform full-day workload: a half-day partition keeps its first hour, and
+    the daily accumulation ends 13 hours in with two hours' cost; a wrong cost or any other
+    interval is not this defect.
+    """
+    if set(allocations) != {"default"} or allocations["default"].get("start") != start:
+        return False
+    first = datetime.datetime.fromisoformat(start.replace("Z", "+00:00"))
+    if allocations["default"].get("end") != (first + datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"):
+        return False
+    for key, value in (("cpuCost", expected_costs["cpu_cost"]), ("ramCost", expected_costs["memory_cost"]), ("networkCost", expected_costs.get("network_cost", 0)), ("pvCost", expected_costs.get("pv_cost", 0)), ("gpuCost", expected_costs.get("gpu_cost", 0))):
+        want = Decimal(str(value)) * share
+        want = rounded(want) if kind == "allocation" else want
+        if abs(Decimal(str(allocations["default"][key])) - want) > Decimal("0.000001"):
+            return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--allocation", type=Path, required=True)
@@ -227,7 +247,7 @@ def main():
                 continue
             for part, (part_start, part_end) in zip(partitions, intervals):
                 if set(part) != {"default"} or part["default"]["start"] != part_start or part["default"]["end"] != part_end:
-                    if args.source == "collector" and set(part) == {"default"} and part["default"]["start"] == part_start and part_start < part["default"]["end"] < part_end:
+                    if args.source == "collector" and not active and truncated_to(part, part_start, hours=1, share=Decimal(1) / 24, kind=kind, expected_costs=expected):
                         known_defect("issue #3630", f"{kind} partition truncated before its requested end")
                         continue
                     raise ValueError(f"{kind} partition identity or interval mismatch")
@@ -235,7 +255,7 @@ def main():
                     half = Decimal(str(value)) / 2
                     close(part["default"][key], rounded(half) if kind == "allocation" else half)
             if set(accumulated[0]) != {"default"} or accumulated[0]["default"]["start"] != active_start or accumulated[0]["default"]["end"] != active_end:
-                if args.source == "collector" and set(accumulated[0]) == {"default"} and accumulated[0]["default"]["start"] == active_start and active_start < accumulated[0]["default"]["end"] < active_end:
+                if args.source == "collector" and not active and truncated_to(accumulated[0], active_start, hours=13, share=Decimal(1) / 12, kind=kind, expected_costs=expected):
                     known_defect("issue #3630", f"{kind} accumulation truncated before its requested end")
                     continue
                 raise ValueError(f"{kind} accumulated identity or interval mismatch")

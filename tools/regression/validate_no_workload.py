@@ -76,8 +76,8 @@ def main():
         raise ValueError("expected exactly one node asset")
     close(nodes[0]["totalCost"], expected["node_total"], 1e-6, "node asset total")
 
-    prices = {line.split("{", 1)[0]: line for line in args.metrics.read_text(encoding="utf-8").splitlines() if line.startswith("node_cpu_hourly_cost{")}
-    if len(prices) != 1 or f'uid="{args.node_uid}"' not in prices["node_cpu_hourly_cost"]:
+    prices = [line for line in args.metrics.read_text(encoding="utf-8").splitlines() if line.startswith("node_cpu_hourly_cost{")]
+    if len(prices) != 1 or f'uid="{args.node_uid}"' not in prices[0]:
         raise ValueError("node price metric identity mismatch")
 
     if args.csv is not None:

@@ -150,9 +150,9 @@ def main():
                 if result.returncode == 0:
                     break
                 if time.monotonic() >= deadline:
-                    containers = run("docker", "ps", "-a", "--filter", f"name=kwok-{name}-", "--format", "{{.Names}} {{.Status}}", capture_output=True, text=True).stdout
+                    status = run("docker", "ps", "-a", "--filter", f"name=kwok-{name}-", "--format", "{{.Names}} {{.Status}}", capture_output=True, text=True).stdout
                     api_log = subprocess.run(("docker", "logs", f"kwok-{name}-kube-apiserver"), env=environment, capture_output=True, text=True)
-                    raise RuntimeError("simulated API did not become ready: " + result.stderr.decode(errors="replace") + "\n" + containers + api_log.stderr)
+                    raise RuntimeError("simulated API did not become ready: " + result.stderr.decode(errors="replace") + "\n" + status + api_log.stderr)
                 time.sleep(1)
             run(*base, "apply", "-f", "/node.yaml")
             run(*base, "wait", "--for=condition=Ready", "node/node-000000", "--timeout=60s")

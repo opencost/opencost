@@ -30,16 +30,13 @@ def read(directory, name):
     return document["data"]
 
 
-def check(directory, anchor, expected, source, known_defect):
+def check(directory, anchor, expected):
     hours = [anchor - datetime.timedelta(hours=24 - hour) for hour in range(25)]
     # Allocation JSON rounds each cost to five decimal places, so one unit in the last place bounds it.
     rounded = 0.000006
     allocation_sets = read(directory, "allocation-hourly.json")
     summary_sets = [item["allocations"] for item in read(directory, "summary-hourly.json")["sets"]]
     if len(allocation_sets) != 24 or len(summary_sets) != 24:
-        if source == "collector" and len(allocation_sets) < 24:
-            known_defect("issue #3630", "hourly steps over the whole day return fewer than 24 sets")
-            return
         raise ValueError(f"expected 24 hourly sets, got {len(allocation_sets)} allocation and {len(summary_sets)} summary")
     totals = {resource: Decimal(0) for resource in RESOURCES}
     for index, (allocations, summary) in enumerate(zip(allocation_sets, summary_sets)):
@@ -75,22 +72,13 @@ def main():
     parser.add_argument("--query-dir", type=Path, required=True)
     parser.add_argument("--anchor", required=True)
     parser.add_argument("--fixture", type=Path, required=True)
-    parser.add_argument("--source", choices=("prometheus", "collector"), required=True)
-    parser.add_argument("--known-defects", type=Path)
     args = parser.parse_args()
     anchor = datetime.datetime.fromisoformat(args.anchor.replace("Z", "+00:00"))
     if anchor.utcoffset() != datetime.timedelta(0) or anchor.time() != datetime.time():
         parser.error("anchor must be UTC midnight")
     expected = json.loads(args.fixture.read_text(encoding="utf-8"))["expected"]
 
-    def known_defect(issue, description):
-        if args.known_defects is None:
-            raise ValueError(description)
-        with args.known_defects.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps({"issue": issue, "assertion": description}) + "\n")
-        print(f"EXPECTED FAILURE {issue}: {description}")
-
-    check(args.query_dir, anchor, expected, args.source, known_defect)
+    check(args.query_dir, anchor, expected)
     print("Hourly steps, a one-hour window and a day step match independent expectations")
 
 

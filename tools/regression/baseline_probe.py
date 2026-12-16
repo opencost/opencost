@@ -370,7 +370,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         fetch(f"/allocation/summary?window={query}&aggregate=namespace&step=1h&accumulate=false", "summary-hourly.json")
         fetch(f"/allocation?window={hour_window}&aggregate=namespace", "allocation-one-hour.json")
         fetch(f"/allocation/summary?window={query}&aggregate=namespace&step=1d&accumulate=false", "summary-daily.json")
-        run(sys.executable, str(ROOT / "validate_time_windows.py"), "--query-dir", str(output), "--anchor", anchor, "--fixture", str(scenario_fixture), "--source", source, "--known-defects", str(output / "expected-failures.jsonl"))
+        run(sys.executable, str(ROOT / "validate_time_windows.py"), "--query-dir", str(output), "--anchor", anchor, "--fixture", str(scenario_fixture))
     fetch(f"/assets?window={query}", "assets.json")
     fetch("/metrics", "metrics.txt")
     if source == "prometheus":
@@ -609,12 +609,11 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
     if scenario == "pricing-reload":
         original = json.loads((context / "default.json").read_text(encoding="utf-8"))
         reloaded_agent = cluster_name + "-reload"
-        start_pricing_agent(reloaded_agent, ["-e", "ADMIN_TOKEN=disposable-regression-token"], [])
+        namespace, configmap = "pricing-regression", "pricing-configs"
+        run(*kubectl, "create", "namespace", namespace)
+        start_pricing_agent(reloaded_agent, ["-e", "ADMIN_TOKEN=disposable-regression-token", "-e", f"INSTALL_NAMESPACE={namespace}"], [])
         metrics = pricing_metrics(reloaded_agent, ("node_cpu_hourly_cost",), "reload baseline")
         check_node_price(metrics, "node_cpu_hourly_cost", node_uid, float(original["CPU"]))
-        # The file watcher records the file's time on its first poll, 10 seconds after start; an edit
-        # made before that poll is taken as the starting state and never reported.
-        time.sleep(30)
 
         def await_cpu_price(expected, description):
             deadline = time.monotonic() + 240
@@ -629,17 +628,18 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
                 else:
                     return observed
         for mode, cpu in (("changed", 2 * float(original["CPU"])), ("restored", float(original["CPU"]))):
-            config = dict(original, CPU=format(cpu, ".6f"))
-            config_file = output / f"pricing-reload-{mode}.json"
-            config_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-            run("docker", "cp", str(config_file), f"{reloaded_agent}:/models/default.json")
-            # The file watcher polls every 10 seconds; the admin refresh then makes the price table
-            # rebuild deterministic instead of depending on the watcher's cache flush.
-            time.sleep(30)
+            value = format(cpu, ".6f")
+            if mode == "changed":
+                run(*kubectl, "create", "configmap", configmap, "-n", namespace, f"--from-literal=CPU={value}")
+            else:
+                run(*kubectl, "patch", "configmap", configmap, "-n", namespace, "--type=merge", "-p", json.dumps({"data": {"CPU": value}}))
+            # The pricing ConfigMap watcher updates the stored configuration; the admin refresh then
+            # rebuilds the custom provider's price table without waiting on a background cycle.
+            time.sleep(15)
             run("docker", "exec", client, "wget", "-q", "-O", "-", "--header=Authorization: Bearer disposable-regression-token", "--post-data=", f"http://{reloaded_agent}:9003/refreshPricing", stdout=subprocess.DEVNULL)
-            (output / f"pricing-reload-{mode}.log").write_text(run("docker", "logs", reloaded_agent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout, encoding="utf-8")
             observed = await_cpu_price(cpu, f"reload {mode}")
             (output / f"pricing-reload-{mode}.metrics").write_text(observed, encoding="utf-8")
+            (output / f"pricing-reload-{mode}.log").write_text(run("docker", "logs", reloaded_agent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout, encoding="utf-8")
             if mode == "changed":
                 try:
                     check_node_price(observed, "node_cpu_hourly_cost", node_uid, float(original["CPU"]))
@@ -649,8 +649,20 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
                     raise ValueError("original CPU price assertion accepted the reloaded rate")
         run("docker", "stop", "--time", "10", reloaded_agent, stdout=subprocess.DEVNULL)
     if pod_phase:
-        csv_copy = subprocess.run(("docker", "cp", f"{agent}:/models/export.csv", str(output / "export.csv")), env=env, capture_output=True, text=True)
-        (output / "csv-copy.txt").write_text(csv_copy.stdout + csv_copy.stderr, encoding="utf-8")
+        # With no workload the exporter reports "no data"; wait for that confirmed outcome (or a file)
+        # so a slow exporter cannot pass as an absent CSV.
+        deadline = time.monotonic() + 120
+        while True:
+            logs = run("docker", "logs", agent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+            csv_copy = subprocess.run(("docker", "cp", f"{agent}:/models/export.csv", str(output / "export.csv")), env=env, capture_output=True, text=True)
+            (output / "csv-copy.txt").write_text(csv_copy.stdout + csv_copy.stderr, encoding="utf-8")
+            if csv_copy.returncode == 0 or "no allocation data was found" in logs:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("CSV exporter produced neither a file nor a no-data outcome")
+            time.sleep(2)
+        if csv_copy.returncode != 0 and "Could not find the file" not in csv_copy.stderr:
+            raise ValueError("CSV copy failed for a reason other than a missing file: " + csv_copy.stderr.strip())
         run(sys.executable, str(ROOT / "validate_no_workload.py"), "--query-dir", str(output), "--assets", str(output / "assets.json"),
             "--metrics", str(output / "metrics.txt"), "--fixture", str(scenario_fixture), "--node-uid", node_uid, "--anchor", anchor,
             *(["--csv", str(output / "export.csv")] if csv_copy.returncode == 0 else []))
