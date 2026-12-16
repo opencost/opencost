@@ -42,3 +42,17 @@ func TestUsageApiConfiguration_UnmarshalOkeWorkloadIdentity(t *testing.T) {
 	assert.IsType(t, &OkeWorkloadIdentity{}, config.Authorizer)
 	require.NoError(t, config.Validate())
 }
+
+func TestUsageApiConfiguration_GetUsageApiClientReportsMissingWorkloadIdentity(t *testing.T) {
+	t.Setenv("OCI_RESOURCE_PRINCIPAL_VERSION", "")
+	config := &UsageApiConfiguration{
+		TenancyID:  "ocid1.tenancy.test",
+		Region:     "us-ashburn-1",
+		Authorizer: &OkeWorkloadIdentity{},
+	}
+
+	_, err := config.GetUsageApiClient()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "failed to create oci config")
+	assert.ErrorContains(t, err, "OCI_RESOURCE_PRINCIPAL_VERSION")
+}

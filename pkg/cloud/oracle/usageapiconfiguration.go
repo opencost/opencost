@@ -10,7 +10,9 @@ import (
 )
 
 type UsageApiConfiguration struct {
-	TenancyID  string     `json:"tenancyID"`
+	TenancyID string `json:"tenancyID"`
+	// Region is the usage API region. For OKE workload identity, it must match
+	// OCI_RESOURCE_PRINCIPAL_REGION, which the OCI SDK uses for request signing.
 	Region     string     `json:"region"`
 	Authorizer Authorizer `json:"authorizer"`
 }
@@ -87,7 +89,7 @@ func (uac *UsageApiConfiguration) Provider() string {
 func (uac *UsageApiConfiguration) GetUsageApiClient() (*usageapi.UsageapiClient, error) {
 	configProvider, err := uac.Authorizer.CreateOCIConfig()
 	if err != nil {
-		return nil, fmt.Errorf("failed to create oci config: %s", err.Error())
+		return nil, fmt.Errorf("failed to create oci config: %w", err)
 	}
 	client, err := usageapi.NewUsageapiClientWithConfigurationProvider(configProvider)
 	if err != nil {
