@@ -1,80 +1,73 @@
 package prom
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	prometheus "github.com/prometheus/client_golang/api"
+	prometheusAPI "github.com/prometheus/client_golang/api/prometheus/v1"
 )
 
-type testClusterInfoProvider struct{}
-
-func (testClusterInfoProvider) GetClusterInfo() map[string]string {
-	return map[string]string{"id": "test-cluster"}
-}
-
-func TestPrometheusDataSourceDetectsRangeSemanticsForNonSemverVersions(t *testing.T) {
+func TestDetectRangeOffset(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		version    string
 		probeValue string
 		wantOffset bool
 	}{
-		{name: "left-open range", probeValue: "1", wantOffset: true},
-		{name: "inclusive range", probeValue: "2", wantOffset: false},
+		{name: "Prometheus 2", version: "2.53.5"},
+		{name: "Prometheus 3", version: "3.11.3", wantOffset: true},
+		{name: "left-open range", version: "r409-4d1cd395", probeValue: "1", wantOffset: true},
+		{name: "inclusive range", version: "r409-4d1cd395", probeValue: "2"},
+		{name: "stalled probe", version: "r409-4d1cd395", probeValue: "stall"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var probed atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/api/v1/query":
-					if err := r.ParseForm(); err != nil {
-						http.Error(w, err.Error(), http.StatusBadRequest)
-						return
-					}
-					value := "1"
-					if r.Form.Get("query") == rangeSemanticsProbe {
-						evaluationTime, err := strconv.ParseInt(r.Form.Get("time"), 10, 64)
-						if err != nil {
-							t.Errorf("invalid probe evaluation time %q: %v", r.Form.Get("time"), err)
-						} else if evaluationTime%int64(time.Minute/time.Second) != 0 {
-							t.Errorf("probe evaluation time %d is not minute-aligned", evaluationTime)
-						}
-						value = tc.probeValue
-					}
-					_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"kubecost"},"value":[0,%q]}]}}`, value)
-				case "/api/v1/status/buildinfo":
-					_, _ = fmt.Fprint(w, `{"status":"success","data":{"version":"r409-4d1cd395"}}`)
-				default:
-					http.NotFound(w, r)
+				probed.Store(true)
+				if got := r.FormValue("query"); got != rangeSemanticsProbe {
+					t.Errorf("unexpected query %q", got)
 				}
+				evaluationTime, err := strconv.ParseInt(r.FormValue("time"), 10, 64)
+				if err != nil || evaluationTime%int64(time.Minute/time.Second) != 0 {
+					t.Errorf("expected a minute-aligned probe time, got %q", r.FormValue("time"))
+				}
+				if tc.probeValue == "stall" {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(2 * time.Second):
+						t.Error("probe request was not canceled")
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[0,%q]}]}}`, tc.probeValue)
 			}))
 			defer server.Close()
 
-			config := &OpenCostPrometheusConfig{
-				ServerEndpoint: server.URL,
-				ClientConfig: &PrometheusClientConfig{
-					Timeout:             time.Second,
-					KeepAlive:           time.Second,
-					TLSHandshakeTimeout: time.Second,
-					Auth:                DefaultClientAuth(),
-					QueryConcurrency:    1,
-				},
-				ScrapeInterval: time.Hour,
-				JobName:        "kubecost",
-			}
-
-			datasource, err := NewPrometheusDataSource(testClusterInfoProvider{}, config)
+			client, err := prometheus.NewClient(prometheus.Config{Address: server.URL})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if refresher, ok := datasource.ClusterMap().(interface{ StopRefresh() }); ok {
-				refresher.StopRefresh()
+			timeout := time.Second
+			var wantErr error
+			if tc.probeValue == "stall" {
+				timeout = 100 * time.Millisecond
+				wantErr = context.DeadlineExceeded
 			}
-
-			if config.IsOffsetResolution != tc.wantOffset {
-				t.Errorf("IsOffsetResolution = %t for probe value %s, want %t", config.IsOffsetResolution, tc.probeValue, tc.wantOffset)
+			got, err := detectRangeOffset(prometheusAPI.NewAPI(client), tc.version, timeout)
+			if !errors.Is(err, wantErr) || got != tc.wantOffset {
+				t.Errorf("got (%t, %v), want (%t, %v)", got, err, tc.wantOffset, wantErr)
+			}
+			if probed.Load() != (tc.probeValue != "") {
+				t.Errorf("unexpected probe behavior for version %q: probed=%t", tc.version, probed.Load())
 			}
 		})
 	}

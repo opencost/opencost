@@ -20,11 +20,25 @@ import (
 
 const rangeSemanticsProbe = "count_over_time(vector(1)[1m:1m])"
 
-func usesLeftOpenRangeSemantics(api prometheusAPI.API) (bool, error) {
+func detectRangeOffset(api prometheusAPI.API, version string, timeout time.Duration) (bool, error) {
+	// Prometheus 3 changed range selectors to exclude the left boundary.
+	if v, err := semver.NewVersion(version); err == nil {
+		return v.Major() >= 3, nil
+	}
+
+	// Grafana Cloud and Mimir can report non-semver build versions.
+	// Keep this optional startup query short even when normal queries have a long timeout.
+	const maxProbeTimeout = 5 * time.Second
+	if timeout <= 0 || timeout > maxProbeTimeout {
+		timeout = maxProbeTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
 	// Align the evaluation time with the subquery step so Prometheus 2 includes
 	// both range boundaries (two samples), while Prometheus 3 includes only the
 	// right boundary (one sample).
-	value, _, err := api.Query(context.Background(), rangeSemanticsProbe, time.Now().Truncate(time.Minute))
+	value, _, err := api.Query(ctx, rangeSemanticsProbe, time.Now().Truncate(time.Minute))
 	if err != nil {
 		return false, err
 	}
@@ -95,30 +109,17 @@ func NewPrometheusDataSource(infoProvider clusters.ClusterInfoProvider, promConf
 		log.Infof("Success: retrieved the 'up' query against prometheus at: %s", promConfig.ServerEndpoint)
 	}
 
-	// we don't consider this a fatal error, but we log for visibility
+	// A missing build version or failed probe should not prevent startup.
 	api := prometheusAPI.NewAPI(promClient)
 	bi, err := api.Buildinfo(context.Background())
-
 	if err != nil {
 		log.Infof("No valid prometheus config file at %s. Error: %s.\nTroubleshooting help available at: %s.\n**Ignore if using cortex/mimir/thanos here**", promConfig.ServerEndpoint, err.Error(), PrometheusTroubleshootingURL)
 	} else {
 		log.Infof("Retrieved a prometheus config file from: %s", promConfig.ServerEndpoint)
 		promConfig.Version = bi.Version
-
-		// for versions of prometheus >= 3.0.0, we need to offset the resolution for range queries
-		// due to a breaking change in prometheus lookback and range query alignment
-		v, err := semver.NewVersion(promConfig.Version)
+		promConfig.IsOffsetResolution, err = detectRangeOffset(api, bi.Version, promConfig.ClientConfig.Timeout)
 		if err != nil {
-			log.Warnf("Failed to parse prometheus version %s. Error: %s", promConfig.Version, err.Error())
-			// Prometheus-compatible backends such as Grafana Cloud and Mimir can
-			// expose non-semver build versions. Probe their actual range behavior
-			// instead of guessing from the version format.
-			promConfig.IsOffsetResolution, err = usesLeftOpenRangeSemantics(api)
-			if err != nil {
-				log.Warnf("Failed to detect prometheus range semantics. Error: %s", err.Error())
-			}
-		} else {
-			promConfig.IsOffsetResolution = v.Major() >= 3
+			log.Warnf("Failed to detect prometheus range semantics for version %s. Error: %s", bi.Version, err.Error())
 		}
 	}
 
