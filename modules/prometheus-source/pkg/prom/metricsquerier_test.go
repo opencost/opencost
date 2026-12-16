@@ -7,9 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/util"
 	"github.com/rs/zerolog"
 	zerologger "github.com/rs/zerolog/log"
 )
@@ -196,6 +198,67 @@ func TestQueryLogs(t *testing.T) {
 		t.Run(fmt.Sprintf("TestQueryLog_%s", testName), func(t *testing.T) {
 			checkQueryLog(t, logWriter, queryFunc, testName, queryStart, queryEnd)
 		})
+	}
+}
+
+// TestQueryGPUsRequestedMatchesAccelerators checks that GPU requests are read
+// for other vendors' accelerators as well as NVIDIA GPUs.
+func TestQueryGPUsRequestedMatchesAccelerators(t *testing.T) {
+	initLogging(t, "debug", false)
+	logWriter := new(SingleLogWriter)
+	zerologger.Logger = zerologger.Output(zerolog.ConsoleWriter{Out: logWriter, NoColor: true})
+	defer initLogging(t, "debug", false)
+
+	t.Setenv("PROMETHEUS_SERVER_ENDPOINT", "nowhere")
+	config, err := NewOpenCostPrometheusConfigFromEnv()
+	if err != nil {
+		t.Fatalf("Failed to create OpenCost Prometheus config: %v", err)
+	}
+	mock := new(NoOpPromClient)
+	querier := newPrometheusMetricsQuerier(config, mock, NewContextFactory(mock, config))
+
+	end := time.Now().UTC().Truncate(time.Hour)
+	querier.QueryGPUsRequested(end.Add(-time.Hour), end)
+
+	for _, want := range []string{"nvidia_com_gpu", `nvidia\\.com/gpu`, "amd_com_gpu", `amd\\.com/gpu`, "google_com_tpu", "gpu_intel_com_i915", "gpu_intel_com_xe"} {
+		if !bytes.Contains([]byte(logWriter.Log), []byte(want)) {
+			t.Errorf("GPU requests query does not match %q: %s", want, logWriter.Log)
+		}
+	}
+	if bytes.Contains([]byte(logWriter.Log), []byte("neuron")) {
+		t.Errorf("GPU requests query matches AWS Neuron: %s", logWriter.Log)
+	}
+}
+
+// TestGPUsRequestedQuery pins the GPU requests query: one selector for every
+// GPU resource, a per-resource label so raw and sanitized label forms merge,
+// an average per resource and a sum across resources.
+func TestGPUsRequestedQuery(t *testing.T) {
+	query := gpusRequestedQuery(`cluster_id="c1"`, "1h", "cluster_id")
+
+	if got := strings.Count(query, "kube_pod_container_resource_requests"); got != 1 {
+		t.Errorf("query reads kube_pod_container_resource_requests %d times, want 1: %s", got, query)
+	}
+	if got := strings.Count(query, "avg_over_time"); got != 1 {
+		t.Errorf("query has %d avg_over_time calls, want 1: %s", got, query)
+	}
+
+	selector := `kube_pod_container_resource_requests{resource=~"nvidia_com_gpu|nvidia\\.com/gpu|amd_com_gpu|amd\\.com/gpu|gpu_intel_com_i915|gpu\\.intel\\.com/i915|gpu_intel_com_xe|gpu\\.intel\\.com/xe|google_com_tpu|google\\.com/tpu", container!="",container!="POD", node!="", cluster_id="c1"}[1h]`
+	if !strings.Contains(query, selector) {
+		t.Errorf("query does not contain selector %s: %s", selector, query)
+	}
+
+	names := append([]string{"nvidia.com/gpu"}, util.AcceleratorResourceNames...)
+	for _, name := range names {
+		term := fmt.Sprintf(`"gpu_resource", %q, "resource", %q)`, name, util.ResourceNameRegex(name))
+		if !strings.Contains(query, term) {
+			t.Errorf("query does not tag %q (%s): %s", name, term, query)
+		}
+	}
+
+	wantSuffix := `) by (container, pod, namespace, node, uid, cluster_id, gpu_resource)) by (container, pod, namespace, node, uid, cluster_id)`
+	if !strings.HasPrefix(query, "sum(avg(") || !strings.HasSuffix(query, wantSuffix) {
+		t.Errorf("query is not a sum across resources of per-resource averages: %s", query)
 	}
 }
 

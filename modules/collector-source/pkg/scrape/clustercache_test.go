@@ -3135,3 +3135,155 @@ func TestClusterCacheScraper_Scrape_PodRetainsUIDsOfRemovedReferents(t *testing.
 		t.Errorf("expected namespace UID to be retained, got %q", second[source.NamespaceUIDLabel])
 	}
 }
+
+func TestGpuInfoForAccelerators(t *testing.T) {
+	noVGPUs := func() (float64, error) { return 0, nil }
+
+	tests := []struct {
+		name     string
+		capacity v1.ResourceList
+		want     *NodeGpuInfo
+	}{
+		{
+			name:     "AMD GPU",
+			capacity: v1.ResourceList{"amd.com/gpu": resource.MustParse("8")},
+			want:     &NodeGpuInfo{GPU: 8, VGPU: 8},
+		},
+		{
+			name:     "Intel GPU, i915 driver",
+			capacity: v1.ResourceList{"gpu.intel.com/i915": resource.MustParse("1")},
+			want:     &NodeGpuInfo{GPU: 1, VGPU: 1},
+		},
+		{
+			name:     "Intel GPU, xe driver",
+			capacity: v1.ResourceList{"gpu.intel.com/xe": resource.MustParse("2")},
+			want:     &NodeGpuInfo{GPU: 2, VGPU: 2},
+		},
+		{
+			name:     "Google Cloud TPU",
+			capacity: v1.ResourceList{"google.com/tpu": resource.MustParse("4")},
+			want:     &NodeGpuInfo{GPU: 4, VGPU: 4},
+		},
+		{
+			name: "Intel GPUs on both drivers are summed",
+			capacity: v1.ResourceList{
+				"gpu.intel.com/i915": resource.MustParse("1"),
+				"gpu.intel.com/xe":   resource.MustParse("2"),
+			},
+			want: &NodeGpuInfo{GPU: 3, VGPU: 3},
+		},
+		{
+			name: "AWS Neuron is not counted yet",
+			capacity: v1.ResourceList{
+				"aws.amazon.com/neuron":     resource.MustParse("16"),
+				"aws.amazon.com/neuroncore": resource.MustParse("32"),
+			},
+			want: nil,
+		},
+		{
+			name: "NVIDIA takes precedence over other vendors",
+			capacity: v1.ResourceList{
+				"nvidia.com/gpu": resource.MustParse("2"),
+				"amd.com/gpu":    resource.MustParse("8"),
+			},
+			want: &NodeGpuInfo{GPU: 2, VGPU: 2},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := gpuInfoFor(&clustercache.Node{Status: v1.NodeStatus{Capacity: tt.capacity}}, noVGPUs)
+			if err != nil {
+				t.Fatalf("gpuInfoFor() error = %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("gpuInfoFor() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestScrapePodsSumsAcceleratorAllocation checks that a container using two
+// accelerator resource names gets the sum of both as its GPU allocation.
+func TestScrapePodsSumsAcceleratorAllocation(t *testing.T) {
+	tests := []struct {
+		name      string
+		resources v1.ResourceRequirements
+		want      float64
+	}{
+		{
+			name:      "AMD GPU request",
+			resources: v1.ResourceRequirements{Requests: v1.ResourceList{"amd.com/gpu": resource.MustParse("2")}},
+			want:      2,
+		},
+		{
+			name:      "Google Cloud TPU limit only",
+			resources: v1.ResourceRequirements{Limits: v1.ResourceList{"google.com/tpu": resource.MustParse("4")}},
+			want:      4,
+		},
+		{
+			name: "Intel i915 request plus xe limit",
+			resources: v1.ResourceRequirements{
+				Requests: v1.ResourceList{"gpu.intel.com/i915": resource.MustParse("1")},
+				Limits: v1.ResourceList{
+					"gpu.intel.com/i915": resource.MustParse("1"),
+					"gpu.intel.com/xe":   resource.MustParse("2"),
+				},
+			},
+			want: 3,
+		},
+		{
+			name: "NVIDIA request takes precedence over other vendors",
+			resources: v1.ResourceRequirements{Requests: v1.ResourceList{
+				"nvidia.com/gpu": resource.MustParse("1"),
+				"amd.com/gpu":    resource.MustParse("2"),
+			}},
+			want: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ks := &ClusterCacheScraper{
+				clusterCache: &clustercache.MockClusterCache{
+					Nodes: []*clustercache.Node{
+						{
+							Name: "node1",
+							Status: v1.NodeStatus{Capacity: v1.ResourceList{
+								"amd.com/gpu":        resource.MustParse("8"),
+								"gpu.intel.com/i915": resource.MustParse("1"),
+								"gpu.intel.com/xe":   resource.MustParse("2"),
+								"google.com/tpu":     resource.MustParse("4"),
+							}},
+						},
+					},
+				},
+			}
+			pods := []*clustercache.Pod{
+				{
+					Name:      "pod1",
+					Namespace: "namespace1",
+					UID:       "uuid1",
+					Spec: clustercache.PodSpec{
+						NodeName: "node1",
+						Containers: []clustercache.Container{
+							{Name: "container1", Resources: tt.resources},
+						},
+					},
+				},
+			}
+
+			res := ks.scrapePods(pods, nil, map[string]types.UID{}, map[string]types.UID{}, map[pvcKey]types.UID{})
+
+			var allocs []float64
+			for _, u := range res {
+				if u.Name == metric.ContainerGPUAllocation {
+					allocs = append(allocs, u.Value)
+				}
+			}
+			if len(allocs) != 1 || allocs[0] != tt.want {
+				t.Errorf("container GPU allocation = %v, want [%v]", allocs, tt.want)
+			}
+		})
+	}
+}
