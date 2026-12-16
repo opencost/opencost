@@ -1,7 +1,9 @@
 package costmodel
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"testing"
 	"time"
 
@@ -177,4 +179,56 @@ func Test_UpdateCSV(t *testing.T) {
 		err := UpdateCSV(context.TODO(), storage, model, false, nil)
 		require.Equal(t, err, errNoData)
 	})
+}
+
+func TestUpdateCSVWritesIdleRows(t *testing.T) {
+	start := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 0, 1)
+	idle := &opencost.Allocation{
+		Name:       "cluster/__idle__",
+		Properties: &opencost.AllocationProperties{Cluster: "cluster"},
+		Start:      start,
+		End:        end,
+		Window:     opencost.NewClosedWindow(start, end),
+		GPUCost:    4,
+	}
+	base := &AllocationModelMock{
+		DateRangeFunc: func(int) (time.Time, time.Time, error) { return start, end, nil },
+	}
+	model := &csvIdleAllocationModel{
+		AllocationModel: base,
+		compute: func(from, to time.Time) (*opencost.AllocationSetRange, error) {
+			require.Equal(t, start, from)
+			require.Equal(t, end, to)
+			return opencost.NewAllocationSetRange(opencost.NewAllocationSet(start, end, idle)), nil
+		},
+	}
+	storage := &filemanager.InMemoryFile{}
+	require.NoError(t, UpdateCSV(t.Context(), storage, model, false, nil))
+	rows, err := csv.NewReader(bytes.NewReader(storage.Data)).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	row := make(map[string]string, len(rows[0]))
+	for i, column := range rows[0] {
+		row[column] = rows[1][i]
+	}
+	assert.Equal(t, "cluster", row["Cluster"])
+	assert.Equal(t, "__idle__", row["Container"])
+	assert.Equal(t, "4", row["GPUCost"])
+	assert.Equal(t, "4", row["TotalCost"])
+}
+
+func TestCSVAllocationModelIdleMode(t *testing.T) {
+	model := &CostModel{}
+	excluded, err := model.CSVAllocationModel(t.Context(), "exclude")
+	require.NoError(t, err)
+	assert.Same(t, model, excluded)
+
+	for _, mode := range []string{"separate", "share"} {
+		selected, err := model.CSVAllocationModel(t.Context(), mode)
+		require.NoError(t, err)
+		assert.IsType(t, &csvIdleAllocationModel{}, selected)
+	}
+	_, err = model.CSVAllocationModel(t.Context(), "typo")
+	require.Error(t, err)
 }

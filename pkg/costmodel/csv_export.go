@@ -23,6 +23,41 @@ type AllocationModel interface {
 	DateRange(limitDays int) (time.Time, time.Time, error)
 }
 
+// CSVAllocationModel selects the allocation source for scheduled CSV exports.
+func (cm *CostModel) CSVAllocationModel(ctx context.Context, idleMode string) (AllocationModel, error) {
+	switch idleMode {
+	case "exclude":
+		return cm, nil
+	case "separate", "share":
+		aggregate, err := ParseAggregationProperties(nil)
+		if err != nil {
+			return nil, err
+		}
+		return &csvIdleAllocationModel{AllocationModel: cm, compute: func(start, end time.Time) (*opencost.AllocationSetRange, error) {
+			return cm.QueryAllocationContext(ctx, opencost.NewClosedWindow(start, end), end.Sub(start),
+				aggregate, true, false, false, false, false, opencost.AccumulateOptionNone, idleMode == "share", "")
+		}}, nil
+	default:
+		return nil, fmt.Errorf("invalid CSV idle mode %q: expected exclude, separate, or share", idleMode)
+	}
+}
+
+type csvIdleAllocationModel struct {
+	AllocationModel
+	compute func(time.Time, time.Time) (*opencost.AllocationSetRange, error)
+}
+
+func (m *csvIdleAllocationModel) ComputeAllocation(start, end time.Time) (*opencost.AllocationSet, error) {
+	result, err := m.compute(start, end)
+	if err != nil {
+		return nil, err
+	}
+	if len(result.Allocations) != 1 {
+		return nil, fmt.Errorf("expected one daily allocation set, got %d", len(result.Allocations))
+	}
+	return result.Allocations[0], nil
+}
+
 var errNoData = errors.New("no data")
 
 func UpdateCSV(ctx context.Context, fileManager filemanager.FileManager, model AllocationModel, labelsAll bool, labels []string) error {
@@ -213,6 +248,9 @@ func (e *csvExporter) writeCSVToWriter(ctx context.Context, w io.Writer, dates [
 		{
 			column: "Container",
 			value: func(data rowData) string {
+				if data.alloc.IsIdle() {
+					return opencost.IdleSuffix
+				}
 				return data.alloc.Properties.Container
 			},
 		},

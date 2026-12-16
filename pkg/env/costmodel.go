@@ -79,6 +79,7 @@ const (
 	regionOverrideList = "REGION_OVERRIDE_LIST"
 
 	ExportCSVFile       = "EXPORT_CSV_FILE"
+	ExportCSVIdleMode   = "EXPORT_CSV_IDLE_MODE"
 	ExportCSVLabelsList = "EXPORT_CSV_LABELS_LIST"
 	ExportCSVLabelsAll  = "EXPORT_CSV_LABELS_ALL"
 	ExportCSVMaxDays    = "EXPORT_CSV_MAX_DAYS"
@@ -124,6 +125,10 @@ func GetCORSAllowedOrigins() []string {
 
 func GetExportCSVFile() string {
 	return env.Get(ExportCSVFile, "")
+}
+
+func GetExportCSVIdleMode() string {
+	return env.Get(ExportCSVIdleMode, "exclude")
 }
 
 func GetExportCSVLabelsAll() bool {
