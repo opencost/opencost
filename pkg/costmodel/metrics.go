@@ -682,7 +682,9 @@ func (cmme *CostModelMetricsEmitter) Start() bool {
 					if !found {
 						log.Tracef("cost data for node %s had GPUReq, but there was no cost data available for the node", nodeName)
 					}
-					gpualloc := gpuAllocationForRequest(costs.GPUReq[0].Value, matchedNode)
+					// The MIG share is already a fraction of one physical GPU, so the
+					// time-slicing ratio in gpuAllocationForRequest does not apply to it.
+					gpualloc := gpuAllocationForRequest(costs.GPUReq[0].Value-costs.GPUReqMIG, matchedNode) + costs.GPUReqMIG
 
 					podUID := podUIDs[podName]
 					cmme.GPUAllocationRecorder.WithLabelValues(namespace, podName, containerName, nodeName, nodeName, podUID).Set(gpualloc)
