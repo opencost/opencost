@@ -36,7 +36,10 @@ func parseNodeVCPU(value string) float64 {
 		return quantity.AsApproximateFloat64()
 	}
 
-	cpu, _ := strconv.ParseFloat(value, 64)
+	cpu, parseErr := strconv.ParseFloat(value, 64)
+	if parseErr != nil {
+		log.Warnf("Failed to parse node CPU capacity %q as a Kubernetes quantity (%v) or a float (%v)", value, err, parseErr)
+	}
 	return cpu
 }
 
