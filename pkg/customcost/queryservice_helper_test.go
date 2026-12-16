@@ -51,3 +51,25 @@ func Test_ParseCustomCostRequest_Accumulate(t *testing.T) {
 		})
 	}
 }
+
+func Test_ParseCustomCostRequest_WindowLimit(t *testing.T) {
+	t.Setenv("MAX_QUERY_WINDOW", "30d")
+
+	for name, parse := range map[string]func(qp httputil.QueryParams) error{
+		"total":      func(qp httputil.QueryParams) error { _, err := ParseCustomCostTotalRequest(qp); return err },
+		"timeseries": func(qp httputil.QueryParams) error { _, err := ParseCustomCostTimeseriesRequest(qp); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			qp := httputil.NewQueryParams(map[string][]string{})
+			qp.Set("window", "7d")
+			if err := parse(qp); err != nil {
+				t.Fatalf("a 7d window must be accepted: %v", err)
+			}
+
+			qp.Set("window", "2020-01-01T00:00:00Z,2024-01-01T00:00:00Z")
+			if err := parse(qp); err == nil {
+				t.Fatal("a multi-year window must be rejected")
+			}
+		})
+	}
+}
