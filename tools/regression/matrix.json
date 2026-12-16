@@ -9,7 +9,12 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "checks": [
+        "cluster-{source}",
+        "cluster-{source}-negative-cpu",
+        "cluster-{source}-restored-cpu"
+      ]
     },
     {
       "id": "baseline-node-assets",
@@ -30,7 +35,10 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "checks": [
+        "cluster-{source}-price-double"
+      ]
     },
     {
       "id": "baseline-csv-provider",
@@ -39,7 +47,10 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "checks": [
+        "cluster-{source}-csv-provider"
+      ]
     },
     {
       "id": "pricing-on-demand-spot",
@@ -500,10 +511,16 @@
       "id": "network-cni0-exclusion",
       "group": "network",
       "owners": [
-        "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "unsupported": [
+        "prometheus"
+      ],
+      "checks": [
+        "cluster-collector-collector-acquisition"
+      ],
+      "notes": "Only the Collector filters cni0; the Prometheus source uses cAdvisor series as supplied."
     },
     {
       "id": "network-zone-region-internet-cost",
@@ -548,7 +565,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "checks": [
+        "cluster-{source}-gpu-shared"
+      ],
+      "notes": "One pod holds half of one GPU; multi-pod sharing fairness is not covered."
     },
     {
       "id": "gpu-exporter-labels",
@@ -737,10 +758,16 @@
       "id": "output-failure-backend-error",
       "group": "output-failure",
       "owners": [
-        "prometheus",
+        "prometheus"
+      ],
+      "status": "implemented",
+      "unsupported": [
         "collector"
       ],
-      "status": "unimplemented"
+      "checks": [
+        "cluster-prometheus-backend-error"
+      ],
+      "notes": "Only the Prometheus source has an external backend to stop."
     },
     {
       "id": "bingen-allocations",
@@ -749,8 +776,12 @@
         "prometheus",
         "collector"
       ],
-      "scenarios": ["baseline"],
-      "bingenOutputs": ["allocation"],
+      "scenarios": [
+        "baseline"
+      ],
+      "bingenOutputs": [
+        "allocation"
+      ],
       "status": "implemented",
       "mandatory": true
     },
@@ -761,8 +792,12 @@
         "prometheus",
         "collector"
       ],
-      "scenarios": ["baseline"],
-      "bingenOutputs": ["asset"],
+      "scenarios": [
+        "baseline"
+      ],
+      "bingenOutputs": [
+        "asset"
+      ],
       "status": "implemented",
       "mandatory": true
     },
@@ -773,8 +808,13 @@
         "prometheus",
         "collector"
       ],
-      "scenarios": ["baseline"],
-      "bingenOutputs": ["kubemodel", "native-kubemodel"],
+      "scenarios": [
+        "baseline"
+      ],
+      "bingenOutputs": [
+        "kubemodel",
+        "native-kubemodel"
+      ],
       "status": "implemented",
       "mandatory": true
     },
@@ -785,8 +825,12 @@
         "prometheus",
         "collector"
       ],
-      "scenarios": ["network-cost"],
-      "bingenOutputs": ["network-insight"],
+      "scenarios": [
+        "network-cost"
+      ],
+      "bingenOutputs": [
+        "network-insight"
+      ],
       "status": "implemented",
       "mandatory": true
     },
@@ -796,8 +840,12 @@
       "owners": [
         "collector"
       ],
-      "scenarios": ["collector-acquisition"],
-      "bingenOutputs": ["collector-wal"],
+      "scenarios": [
+        "collector-acquisition"
+      ],
+      "bingenOutputs": [
+        "collector-wal"
+      ],
       "status": "implemented",
       "mandatory": true,
       "unsupported": [

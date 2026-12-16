@@ -18,6 +18,18 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
+def check_names(case, source):
+    """Names of the cluster checks that must all succeed for one case and source.
+
+    A case lists either `scenarios`, whose check names derive from the scenario, or
+    `checks`, explicit names for checks the scenario naming cannot express, such as a
+    negative control and its restored run. `{source}` expands to the data source.
+    """
+    if "checks" in case:
+        return [name.format(source=source) for name in case["checks"]]
+    return ["cluster-" + source + ("" if scenario == "baseline" else "-" + scenario) for scenario in case["scenarios"]]
+
+
 def matrix_results(matrix, checks):
     by_name = {check["name"]: check for check in checks}
     if len(by_name) != len(checks):
@@ -28,11 +40,10 @@ def matrix_results(matrix, checks):
             observed.append({"id": case["id"], "source": source, "status": "unsupported", "checks": []})
         if case["status"] != "implemented":
             continue
-        scenarios = case.get("scenarios")
-        if not scenarios:
-            raise ValueError(f"implemented case {case['id']} has no executable scenarios")
+        if bool(case.get("scenarios")) == bool(case.get("checks")):
+            raise ValueError(f"implemented case {case['id']} needs exactly one of scenarios or checks")
         for source in case["owners"]:
-            names = ["cluster-" + source + ("" if scenario == "baseline" else "-" + scenario) for scenario in scenarios]
+            names = check_names(case, source)
             if any(name not in by_name for name in names):
                 status = "missing"
             elif any(by_name[name]["exitCode"] != 0 for name in names):

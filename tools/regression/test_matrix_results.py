@@ -28,7 +28,7 @@ class MatrixResultTest(unittest.TestCase):
         self.assertEqual(results[('storage-bound-pvc', 'prometheus')], 'failed')
         self.assertEqual(results[('storage-bound-pvc', 'collector')], 'missing')
         self.assertEqual(results[('idle-provider-identity', 'prometheus')], 'failed')
-        self.assertNotIn(('gpu-shared', 'prometheus'), results)
+        self.assertNotIn(('lifecycle-pending', 'prometheus'), results)
         self.assertEqual(results[('bingen-collector-wal', 'prometheus')], 'unsupported')
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'results.json'
@@ -37,7 +37,7 @@ class MatrixResultTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('baseline-node-assets/collector: failed', result.stderr)
             self.assertIn('storage-bound-pvc/collector: missing', result.stderr)
-            self.assertIn('gpu-shared/prometheus: not implemented', result.stderr)
+            self.assertIn('lifecycle-pending/prometheus: not implemented', result.stderr)
 
     def test_ci_keeps_known_defects_visible_and_missing_checks_fatal(self):
         matrix = json.loads((HERE / 'matrix.json').read_text(encoding='utf-8'))
@@ -59,7 +59,7 @@ class MatrixResultTest(unittest.TestCase):
             result = subprocess.run([sys.executable, str(HERE / 'check_matrix.py'), '--results', str(path), '--implemented-only'], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('baseline-node-assets/collector: expected failure', result.stdout)
-            self.assertIn('gpu-shared/prometheus: not implemented', result.stdout)
+            self.assertIn('lifecycle-pending/prometheus: not implemented', result.stdout)
             self.assertIn('storage-bound-pvc/collector: missing', result.stderr)
 
     def test_initial_gate_rejects_a_matrix_with_no_implemented_cases(self):
@@ -170,6 +170,25 @@ class MatrixResultTest(unittest.TestCase):
         self.assertIsNone(network.find('skipped'))
         self.assertIsNone(cases['cluster-prometheus-network-cost: bingen-allocation/prometheus'].find('skipped'))
         self.assertIsNotNone(cases['unsupported: bingen-collector-wal/prometheus'].find('skipped'))
+
+    def test_case_with_explicit_checks_needs_every_named_check(self):
+        matrix = json.loads((HERE / 'matrix.json').read_text(encoding='utf-8'))
+        passed = [{'name': name, 'exitCode': 0} for name in ('cluster-collector', 'cluster-collector-negative-cpu', 'cluster-collector-restored-cpu')]
+        results = {(row['id'], row['source']): row['status'] for row in RUNNER.matrix_results(matrix, passed)['results']}
+        self.assertEqual(results[('baseline-cpu-ram-usage', 'collector')], 'passed')
+        without_control = [check for check in passed if check['name'] != 'cluster-collector-negative-cpu']
+        results = {(row['id'], row['source']): row['status'] for row in RUNNER.matrix_results(matrix, without_control)['results']}
+        self.assertEqual(results[('baseline-cpu-ram-usage', 'collector')], 'missing')
+        failed = [{**check, 'exitCode': 1} if check['name'].endswith('restored-cpu') else check for check in passed]
+        results = {(row['id'], row['source']): row['status'] for row in RUNNER.matrix_results(matrix, failed)['results']}
+        self.assertEqual(results[('baseline-cpu-ram-usage', 'collector')], 'failed')
+
+    def test_source_without_the_capability_is_unsupported_not_passed(self):
+        matrix = json.loads((HERE / 'matrix.json').read_text(encoding='utf-8'))
+        results = {(row['id'], row['source']): row['status'] for row in RUNNER.matrix_results(matrix, [])['results']}
+        self.assertEqual(results[('network-cni0-exclusion', 'prometheus')], 'unsupported')
+        self.assertEqual(results[('output-failure-backend-error', 'collector')], 'unsupported')
+        self.assertNotIn(('network-cni0-exclusion', 'prometheus'), {key for key, status in results.items() if status == 'passed'})
 
     def test_gate_rejects_duplicate_check_names(self):
         matrix = json.loads((HERE / 'matrix.json').read_text(encoding='utf-8'))
