@@ -1769,6 +1769,11 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 		for _, idleAlloc := range idleSet.Allocations {
 			aggSet.Insert(idleAlloc)
 		}
+		for name, idleAlloc := range aggSet.Allocations {
+			if !filter.Matches(idleAlloc) {
+				aggSet.Delete(name)
+			}
+		}
 		if !options.SplitIdle {
 			for _, idleAlloc := range aggSet.IdleAllocations() {
 				aggSet.Delete(idleAlloc.Name)

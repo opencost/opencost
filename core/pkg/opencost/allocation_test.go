@@ -4312,3 +4312,38 @@ func TestAggregateByRetainsIdleWhenNoWorkloadAllocations(t *testing.T) {
 		})
 	}
 }
+
+func TestAggregateByFiltersIdleOnlyAllocations(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	for _, shareIdle := range []string{ShareNone, ShareWeighted} {
+		for _, splitIdle := range []bool{false, true} {
+			t.Run(fmt.Sprintf("share=%s/split=%t", shareIdle, splitIdle), func(t *testing.T) {
+				set := NewAllocationSet(start, end,
+					&Allocation{Name: "cluster-a/" + IdleSuffix, Start: start, End: end, Window: NewClosedWindow(start, end), Properties: &AllocationProperties{Cluster: "cluster-a"}, CPUCost: 2},
+					&Allocation{Name: "cluster-b/" + IdleSuffix, Start: start, End: end, Window: NewClosedWindow(start, end), Properties: &AllocationProperties{Cluster: "cluster-b"}, CPUCost: 3},
+				)
+
+				err := set.AggregateBy([]string{AllocationClusterProp, AllocationNodeProp, AllocationNamespaceProp, AllocationPodProp, AllocationContainerProp}, &AllocationAggregationOptions{
+					Filter:    mustParseFilter(`cluster:"cluster-a"`),
+					ShareIdle: shareIdle,
+					SplitIdle: splitIdle,
+				})
+				if err != nil {
+					t.Fatalf("AggregateBy: %v", err)
+				}
+				if len(set.Allocations) != 1 {
+					t.Fatalf("expected only cluster-a idle allocation, got %d: %#v", len(set.Allocations), set.Allocations)
+				}
+				name := IdleSuffix
+				if splitIdle {
+					name = "cluster-a/" + IdleSuffix
+				}
+				got := set.Allocations[name]
+				if got == nil || got.CPUCost != 2 {
+					t.Fatalf("expected filtered idle cost 2 at %q, got %#v", name, got)
+				}
+			})
+		}
+	}
+}
