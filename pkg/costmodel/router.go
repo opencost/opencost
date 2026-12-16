@@ -2,11 +2,9 @@ package costmodel
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"net/http"
-	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -19,6 +17,8 @@ import (
 	"github.com/opencost/opencost/core/pkg/protocol"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/storage"
+	"github.com/opencost/opencost/core/pkg/util/apiutil"
+	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/core/pkg/util/retry"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/core/pkg/version"
@@ -133,35 +133,16 @@ func ParsePercentString(percentStr string) (float64, error) {
 }
 
 // adminAuthMiddleware wraps a handler and requires a Bearer token matching ADMIN_TOKEN.
-// When ADMIN_TOKEN is not set, returns 503 with Cache-Control: no-store — the endpoint is
-// disabled until configured. When ADMIN_TOKEN is set, returns 401 if the Bearer token is
-// missing or 403 if it does not match.
+// See apiutil.AdminAuth: it fails closed with 503 while ADMIN_TOKEN is unset, answers 401
+// (with WWW-Authenticate) for a missing Bearer credential and 403 for a wrong one, and marks
+// every response no-store.
 func adminAuthMiddleware(next httprouter.Handle) httprouter.Handle {
-	return func(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
-		adminToken := env.GetAdminToken()
-		if adminToken == "" {
-			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, "Admin token is required to activate this endpoint; set the ADMIN_TOKEN environment variable", http.StatusServiceUnavailable)
-			return
-		}
-		authHeader := r.Header.Get("Authorization")
-		const prefix = "Bearer "
-		if !strings.HasPrefix(authHeader, prefix) {
-			http.Error(w, "Missing or invalid authorization", http.StatusUnauthorized)
-			return
-		}
-		bearerToken := strings.TrimPrefix(authHeader, prefix)
-		if subtle.ConstantTimeCompare([]byte(bearerToken), []byte(adminToken)) != 1 {
-			http.Error(w, "Missing or invalid authorization", http.StatusForbidden)
-			return
-		}
-		next(w, r, ps)
-	}
+	return apiutil.AdminAuth(next)
 }
 
 func WriteData(w http.ResponseWriter, data interface{}, err error) {
 	if err != nil {
-		proto.WriteError(w, proto.InternalServerError(err.Error()))
+		proto.WriteError(w, proto.InternalServerError(RedactSecrets(err.Error())))
 		return
 	}
 
@@ -171,11 +152,10 @@ func WriteData(w http.ResponseWriter, data interface{}, err error) {
 // RefreshPricingData needs to be called when a new node joins the fleet, since we cache the relevant subsets of pricing data to avoid storing the whole thing.
 func (a *Accesses) RefreshPricingData(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	err := a.CloudProvider.DownloadPricingData()
 	if err != nil {
-		log.Errorf("Error refreshing pricing data: %s", err.Error())
+		log.Errorf("Error refreshing pricing data: %s", RedactSecrets(err.Error()))
 	}
 
 	WriteData(w, nil, err)
@@ -183,7 +163,6 @@ func (a *Accesses) RefreshPricingData(w http.ResponseWriter, r *http.Request, ps
 
 func (a *Accesses) CostDataModel(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	window := r.URL.Query().Get("timeWindow")
 	offset := r.URL.Query().Get("offset")
@@ -193,6 +172,11 @@ func (a *Accesses) CostDataModel(w http.ResponseWriter, r *http.Request, ps http
 	duration, err := timeutil.ParseDuration(window)
 	if err != nil {
 		WriteData(w, nil, fmt.Errorf("error parsing window (%s): %s", window, err))
+		return
+	}
+
+	if duration <= 0 || duration > sysenv.GetMaxQueryWindow() {
+		proto.WriteError(w, proto.BadRequest(fmt.Sprintf("timeWindow (%s) must be positive and no longer than %s (%s)", window, sysenv.GetMaxQueryWindow(), sysenv.MaxQueryWindowEnvVar)))
 		return
 	}
 
@@ -230,7 +214,6 @@ func (a *Accesses) CostDataModel(w http.ResponseWriter, r *http.Request, ps http
 
 func (a *Accesses) GetAllNodePricing(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	data, err := a.CloudProvider.AllNodePricing()
 	WriteData(w, data, err)
@@ -238,7 +221,6 @@ func (a *Accesses) GetAllNodePricing(w http.ResponseWriter, r *http.Request, ps 
 
 func (a *Accesses) ManagementPlatform(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	data, err := a.CloudProvider.GetManagementPlatform()
 	WriteData(w, data, err)
@@ -246,7 +228,6 @@ func (a *Accesses) ManagementPlatform(w http.ResponseWriter, r *http.Request, ps
 
 func (a *Accesses) ClusterInfo(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	data := a.ClusterInfoProvider.GetClusterInfo()
 
@@ -255,7 +236,6 @@ func (a *Accesses) ClusterInfo(w http.ResponseWriter, r *http.Request, ps httpro
 
 func (a *Accesses) GetClusterInfoMap(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	data := a.ClusterMap.AsMap()
 
@@ -264,14 +244,12 @@ func (a *Accesses) GetClusterInfoMap(w http.ResponseWriter, r *http.Request, ps 
 
 func (a *Accesses) GetServiceAccountStatus(w http.ResponseWriter, _ *http.Request, _ httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	WriteData(w, a.CloudProvider.ServiceAccountStatus(), nil)
 }
 
 func (a *Accesses) GetPricingSourceStatus(w http.ResponseWriter, _ *http.Request, _ httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	data := a.CloudProvider.PricingSourceStatus()
 	WriteData(w, data, nil)
@@ -279,7 +257,6 @@ func (a *Accesses) GetPricingSourceStatus(w http.ResponseWriter, _ *http.Request
 
 func (a *Accesses) GetPricingSourceCounts(w http.ResponseWriter, _ *http.Request, _ httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	data, err := a.Model.GetPricingSourceCounts()
 	WriteData(w, data, err)
@@ -287,7 +264,6 @@ func (a *Accesses) GetPricingSourceCounts(w http.ResponseWriter, _ *http.Request
 
 func (a *Accesses) GetPricingSourceSummary(w http.ResponseWriter, r *http.Request, p httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	data := a.CloudProvider.PricingSourceSummary()
 	WriteData(w, data, nil)
@@ -295,7 +271,6 @@ func (a *Accesses) GetPricingSourceSummary(w http.ResponseWriter, r *http.Reques
 
 func (a *Accesses) GetOrphanedPods(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	podlist := a.ClusterCache.GetAllPods()
 
@@ -316,7 +291,6 @@ func (a *Accesses) GetOrphanedPods(w http.ResponseWriter, r *http.Request, ps ht
 
 func (a *Accesses) GetInstallNamespace(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	ns := env.GetOpencostNamespace()
 	w.Write([]byte(ns))
@@ -336,7 +310,6 @@ type ContainerInfo struct {
 
 func (a *Accesses) GetInstallInfo(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	containers, err := GetKubecostContainers(a.KubeClientSet)
 	if err != nil {
@@ -396,15 +369,19 @@ func GetKubecostContainers(kubeClientSet kubernetes.Interface) ([]ContainerInfo,
 
 func (a *Accesses) AddServiceKey(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
-	r.ParseForm()
+	r.Body = http.MaxBytesReader(w, r.Body, apiutil.MaxRequestBodyBytes)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid or oversized request body", http.StatusBadRequest)
+		return
+	}
 
 	key := r.PostForm.Get("key")
 	k := []byte(key)
-	err := os.WriteFile(env.GetGCPAuthSecretFilePath(), k, 0644)
-	if err != nil {
-		fmt.Fprintf(w, "Error writing service key: %s", err)
+	if err := fileutil.WriteFilePrivate(env.GetGCPAuthSecretFilePath(), k); err != nil {
+		log.Errorf("Error writing service key: %s", err)
+		http.Error(w, "Error writing service key", http.StatusInternalServerError)
+		return
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -412,7 +389,6 @@ func (a *Accesses) AddServiceKey(w http.ResponseWriter, r *http.Request, ps http
 
 func (a *Accesses) GetHelmValues(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	encodedValues := sysenv.Get("HELM_VALUES", "")
 	if encodedValues == "" {
@@ -602,7 +578,7 @@ func Initialize(router *httprouter.Router, additionalConfigWatchers ...*watcher.
 	a.InitializeSettingsPubSub()
 	err = a.CloudProvider.DownloadPricingData()
 	if err != nil {
-		log.Infof("Failed to download pricing data: %s", err)
+		log.Infof("Failed to download pricing data: %s", RedactSecrets(err.Error()))
 	}
 
 	if !env.IsKubecostMetricsPodEnabled() {
@@ -610,14 +586,21 @@ func Initialize(router *httprouter.Router, additionalConfigWatchers ...*watcher.
 	}
 
 	a.DataSource.RegisterEndPoints(router)
+	a.registerRoutes(router)
 
+	return a
+}
+
+// registerRoutes registers the HTTP routes served by Accesses. Every state-changing route must
+// be wrapped in adminAuthMiddleware; TestStateChangingRoutesRequireAdminAuth enforces this.
+func (a *Accesses) registerRoutes(router *httprouter.Router) {
 	router.GET("/costDataModel", a.CostDataModel)
 	router.GET("/allocation/compute", a.ComputeAllocationHandler)
 	router.GET("/allocation/compute/summary", a.ComputeAllocationHandlerSummary)
 	router.GET("/allocation/autocomplete", a.ComputeAllocationAutocompleteHandler)
 	router.GET("/assets/autocomplete", a.ComputeAssetsAutocompleteHandler)
 	router.GET("/allNodePricing", a.GetAllNodePricing)
-	router.POST("/refreshPricing", a.RefreshPricingData)
+	router.POST("/refreshPricing", adminAuthMiddleware(a.RefreshPricingData))
 	router.GET("/managementPlatform", a.ManagementPlatform)
 	router.GET("/clusterInfo", a.ClusterInfo)
 	router.GET("/clusterInfoMap", a.GetClusterInfoMap)
@@ -630,8 +613,6 @@ func Initialize(router *httprouter.Router, additionalConfigWatchers ...*watcher.
 	router.GET("/installInfo", a.GetInstallInfo)
 	router.POST("/serviceKey", adminAuthMiddleware(a.AddServiceKey))
 	router.GET("/helmValues", adminAuthMiddleware(a.GetHelmValues))
-
-	return a
 }
 
 // InitializeCloudCost Initializes Cloud Cost pipeline and querier and registers endpoints
@@ -651,12 +632,12 @@ func InitializeCloudCost(router *httprouter.Router) *cloudcost.PipelineService {
 	router.GET("/cloudCost/view/table", cloudCostQueryService.GetCloudCostViewTableHandler(nil))
 
 	router.GET("/cloudCost/status", cloudCostPipelineService.GetCloudCostStatusHandler())
-	router.GET("/cloudCost/rebuild", adminAuthMiddleware(cloudCostPipelineService.GetCloudCostRebuildHandler()))
-	router.GET("/cloudCost/repair", adminAuthMiddleware(cloudCostPipelineService.GetCloudCostRepairHandler()))
+	router.POST("/cloudCost/rebuild", adminAuthMiddleware(cloudCostPipelineService.GetCloudCostRebuildHandler()))
+	router.POST("/cloudCost/repair", adminAuthMiddleware(cloudCostPipelineService.GetCloudCostRepairHandler()))
 	router.GET("/cloud/config/export", adminAuthMiddleware(cloudConfigController.GetExportConfigHandler()))
-	router.GET("/cloud/config/enable", adminAuthMiddleware(cloudConfigController.GetEnableConfigHandler()))
-	router.GET("/cloud/config/disable", adminAuthMiddleware(cloudConfigController.GetDisableConfigHandler()))
-	router.GET("/cloud/config/delete", adminAuthMiddleware(cloudConfigController.GetDeleteConfigHandler()))
+	router.POST("/cloud/config/enable", adminAuthMiddleware(cloudConfigController.GetEnableConfigHandler()))
+	router.POST("/cloud/config/disable", adminAuthMiddleware(cloudConfigController.GetDisableConfigHandler()))
+	router.DELETE("/cloud/config/delete", adminAuthMiddleware(cloudConfigController.GetDeleteConfigHandler()))
 
 	return cloudCostPipelineService
 }

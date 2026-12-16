@@ -16,6 +16,7 @@ const (
 
 	EmitDaemonSetLabelsMetricEnvVar      = "EMIT_DAEMONSET_LABELS_METRIC"
 	EmitDaemonSetAnnotationsMetricEnvVar = "EMIT_DAEMONSET_ANNOTATIONS_METRIC"
+	EmitDaemonSetArgumentsMetricEnvVar   = "EMIT_DAEMONSET_ARGUMENTS_METRIC"
 
 	EmitJobLabelsMetricEnvVar      = "EMIT_JOB_LABELS_METRIC"
 	EmitJobAnnotationsMetricEnvVar = "EMIT_JOB_ANNOTATIONS_METRIC"
@@ -75,6 +76,12 @@ func IsEmitDaemonSetLabelsMetric() bool {
 
 func IsEmitDaemonSetAnnotationsMetric() bool {
 	return GetBool(EmitDaemonSetAnnotationsMetricEnvVar, false)
+}
+
+// IsEmitDaemonSetArgumentsMetric returns true if cost-model is configured to emit the daemonset_arguments
+// metric. Container arguments can carry credentials and internal endpoints, so it is off by default.
+func IsEmitDaemonSetArgumentsMetric() bool {
+	return GetBool(EmitDaemonSetArgumentsMetricEnvVar, false)
 }
 
 func IsEmitJobLabelsMetric() bool {
