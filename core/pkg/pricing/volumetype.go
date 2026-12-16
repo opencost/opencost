@@ -48,7 +48,9 @@ const (
 	VolumeTypePDExtreme  VolumeType = "pd-extreme"
 
 	// Hyperdisk
-	VolumeTypeHyperdiskBalanced   VolumeType = "hyperdisk-balanced"
-	VolumeTypeHyperdiskExtreme    VolumeType = "hyperdisk-extreme"
-	VolumeTypeHyperdiskThroughput VolumeType = "hyperdisk-throughput"
+	VolumeTypeHyperdiskBalanced                 VolumeType = "hyperdisk-balanced"
+	VolumeTypeHyperdiskExtreme                  VolumeType = "hyperdisk-extreme"
+	VolumeTypeHyperdiskThroughput               VolumeType = "hyperdisk-throughput"
+	VolumeTypeHyperdiskML                       VolumeType = "hyperdisk-ml"
+	VolumeTypeHyperdiskBalancedHighAvailability VolumeType = "hyperdisk-balanced-high-availability"
 )
