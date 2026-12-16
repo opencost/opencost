@@ -612,6 +612,9 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         start_pricing_agent(reloaded_agent, ["-e", "ADMIN_TOKEN=disposable-regression-token"], [])
         metrics = pricing_metrics(reloaded_agent, ("node_cpu_hourly_cost",), "reload baseline")
         check_node_price(metrics, "node_cpu_hourly_cost", node_uid, float(original["CPU"]))
+        # The file watcher records the file's time on its first poll, 10 seconds after start; an edit
+        # made before that poll is taken as the starting state and never reported.
+        time.sleep(30)
 
         def await_cpu_price(expected, description):
             deadline = time.monotonic() + 240
@@ -634,7 +637,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
             # only when pricing is refreshed, so the edit is applied through the admin refresh.
             time.sleep(30)
             run("docker", "exec", client, "wget", "-q", "-O", "-", "--header=Authorization: Bearer disposable-regression-token", "--post-data=", f"http://{reloaded_agent}:9003/refreshPricing", stdout=subprocess.DEVNULL)
-            (output / f"pricing-reload-{mode}.log").write_text(run("docker", "logs", reloaded_agent, capture_output=True, text=True).stdout, encoding="utf-8")
+            (output / f"pricing-reload-{mode}.log").write_text(run("docker", "logs", reloaded_agent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout, encoding="utf-8")
             observed = await_cpu_price(cpu, f"reload {mode}")
             (output / f"pricing-reload-{mode}.metrics").write_text(observed, encoding="utf-8")
             if mode == "changed":
