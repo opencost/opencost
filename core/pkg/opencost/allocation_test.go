@@ -2095,6 +2095,43 @@ func TestAllocationSet_AggregateBy_SharedCostBreakdown(t *testing.T) {
 	}
 }
 
+// A filter must not change how shared costs are split: an allocation that is
+// filtered out keeps its part of the shared cost (the "__filtered__" bin in
+// computeShareCoeffs), so a filtered result gets the same shared cost as it
+// does without the filter.
+func TestAllocationSet_AggregateBy_ShareWithFilter(t *testing.T) {
+	start := time.Now().UTC().Truncate(day).Add(-day)
+
+	// namespace1 (28.00) is shared by weight over namespace2 (36.00) and
+	// namespace3 (18.00): namespace2 gets 28.00 * 36.00/54.00 = 18.6667.
+	for _, filter := range []string{"", `namespace:"namespace2"`} {
+		opts := &AllocationAggregationOptions{
+			Share:      mustParseFilter(`namespace:"namespace1"`),
+			ShareSplit: ShareWeighted,
+		}
+		if filter != "" {
+			opts.Filter = mustParseFilter(filter)
+		}
+
+		as := GenerateMockAllocationSetClusterIdle(start)
+		if err := as.AggregateBy([]string{AllocationNamespaceProp}, opts); err != nil {
+			t.Fatalf("AggregateBy(filter %q): %s", filter, err)
+		}
+
+		ns2 := as.Get("namespace2")
+		if ns2 == nil {
+			t.Fatalf("AggregateBy(filter %q): missing namespace2", filter)
+		}
+		wantShared := 28.00 * 36.00 / 54.00
+		if !util.IsApproximately(ns2.SharedCost, wantShared) {
+			t.Errorf("AggregateBy(filter %q): namespace2 shared cost = %f, want %f", filter, ns2.SharedCost, wantShared)
+		}
+		if !util.IsApproximately(ns2.TotalCost(), 36.00+wantShared) {
+			t.Errorf("AggregateBy(filter %q): namespace2 total cost = %f, want %f", filter, ns2.TotalCost(), 36.00+wantShared)
+		}
+	}
+}
+
 // TODO niko
 //func TestAllocationSet_Clone(t *testing.T) {}
 
