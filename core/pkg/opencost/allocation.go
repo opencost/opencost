@@ -1770,10 +1770,9 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 	// receive 16.67% of cluster1's idle CPU and GPU costs and 68.75% of its
 	// RAM costs.
 	//
-	// For a shareCoefficient example, the entries:
+	// For a shareCoefficient example, the entry:
 	//   [namespace2] = 0.666667
-	//   [__filtered__] = 0.333333
-	// mean that the post-aggregation allocation "namespace2" will receive
+	// means that the post-aggregation allocation "namespace2" will receive
 	// 66.67% of the shared resource costs, while the remaining 33.33% will
 	// be filtered out, as they were shared with allocations that did not pass
 	// one of the given filters.
@@ -2280,15 +2279,22 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		return nil, fmt.Errorf("unexpected nil filter")
 	}
 
-	// Even distribution counts aggregation groups, not costs. For each group,
-	// track its cost and allocation count, and how much of it passes the
-	// filter, so that a partially filtered group only receives the part of its
-	// share that belongs to its matching members.
-	type evenGroup struct {
+	// Every aggregation group is tracked with its cost and allocation count,
+	// and how much of it passes the filter. Even distribution counts groups,
+	// not costs, so a partially filtered group only receives the part of its
+	// share that belongs to its matching members. Weighted distribution falls
+	// back to the same even split when no allocation has a positive cost, so
+	// that shared costs are not silently dropped.
+	//
+	// Filtered weight is only added to the total, never to the coefficients:
+	// keeping it under a reserved key could collide with a real aggregation
+	// key (e.g. a label value), and the shared cost that the filtered
+	// allocations would have received is dropped either way.
+	type shareGroup struct {
 		cost, matchedCost   float64
 		count, matchedCount int
 	}
-	evenGroups := map[string]*evenGroup{}
+	groups := map[string]*shareGroup{}
 
 	// Record allocation values first, then normalize by totals to get percentages
 	for _, alloc := range as.Allocations {
@@ -2307,50 +2313,48 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		cost := alloc.TotalCost() - alloc.SharedCost - alloc.UnmountedPVCost
 		matches := filter.Matches(alloc)
 
-		if shareType == ShareEven {
-			// Every group counts once in the denominator, filtered or not, so
-			// that a filter never changes the share of the groups it keeps.
-			group, ok := evenGroups[name]
-			if !ok {
-				group = &evenGroup{}
-				evenGroups[name] = group
-			}
-			// Only positive costs weigh: a negative cost (e.g. a credit)
-			// would make the matched fractions of disjoint filters add up to
-			// more than the group's share.
-			weight := math.Max(0, cost)
-			group.cost += weight
-			group.count++
-			if matches {
-				group.matchedCost += weight
-				group.matchedCount++
-			}
-			continue
+		group, ok := groups[name]
+		if !ok {
+			group = &shareGroup{}
+			groups[name] = group
+		}
+		// Only positive costs weigh in even splits: a negative cost (e.g. a
+		// credit) would make the matched fractions of disjoint filters add up
+		// to more than the group's share.
+		weight := math.Max(0, cost)
+		group.cost += weight
+		group.count++
+		if matches {
+			group.matchedCost += weight
+			group.matchedCount++
 		}
 
-		// If the current allocation will be filtered out in step 3, contribute
-		// its share of the shared coefficient to a "__filtered__" bin, which
-		// will ultimately be dropped. This step ensures that the shared cost
-		// of a non-filtered allocation will be conserved even when the filter
-		// is removed. (Otherwise, all the shared cost will get redistributed
-		// over the unfiltered results, inflating their shared costs.)
-		if !matches {
-			name = "__filtered__"
+		// Weighted distribution: each matching allocation contributes its
+		// cost to its group, and every allocation, filtered or not, to the
+		// total. This ensures that the shared cost of a non-filtered
+		// allocation is conserved even when the filter is removed.
+		// (Otherwise, all the shared cost would get redistributed over the
+		// unfiltered results, inflating their shared costs.)
+		if matches {
+			coeffs[name] += cost
 		}
-
-		// Both are additive for weighted distribution, where each
-		// cumulative coefficient will be divided by the total.
-		coeffs[name] += cost
 		total += cost
 	}
 
-	if shareType == ShareEven && len(evenGroups) > 0 {
+	if shareType == ShareWeighted && total <= 0 && len(groups) > 0 {
+		log.DedupedWarningf(3, "Allocation: no positive cost to weigh shared costs by, sharing them evenly")
+		shareType = ShareEven
+	}
+
+	if shareType == ShareEven && len(groups) > 0 {
 		// Each group's even share is prorated to the fraction of the group
 		// that passes the filter (by positive cost, or by allocation count
-		// for a group without positive cost). The remainder goes to "__filtered__", which is
-		// dropped, so disjoint filters never count the same share twice.
-		total = float64(len(evenGroups))
-		for name, group := range evenGroups {
+		// for a group without positive cost). The rest is dropped with the
+		// filtered allocations, so disjoint filters never count the same
+		// share twice.
+		coeffs = map[string]float64{}
+		total = float64(len(groups))
+		for name, group := range groups {
 			fraction := 1.0
 			if group.matchedCount < group.count {
 				if group.cost > 0 {
@@ -2362,15 +2366,13 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 			if fraction > 0 {
 				coeffs[name] = fraction
 			}
-			if fraction < 1 {
-				coeffs["__filtered__"] += 1 - fraction
-			}
 		}
 	}
 
-	// Normalize coefficients by totals
+	// Normalize coefficients by totals. A zero coefficient is valid (e.g. a
+	// recipient without cost in a weighted split).
 	for a := range coeffs {
-		if coeffs[a] > 0 && total > 0 {
+		if coeffs[a] >= 0 && total > 0 {
 			coeffs[a] /= total
 		} else {
 			log.Warnf("Allocation: invalid values for shared coefficients: %v, %v", coeffs[a], total)
