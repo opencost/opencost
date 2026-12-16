@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"github.com/julienschmidt/httprouter"
+	"github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	proto "github.com/opencost/opencost/core/pkg/protocol"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
-	"github.com/opencost/opencost/pkg/env"
 )
 
 // protocol is the package-level HTTP response helper, mirroring the pattern
@@ -462,7 +462,7 @@ func requestReferencesUser(req *QueryRequest) bool {
 }
 
 func checkAdminAuthorized(r *http.Request) bool {
-	adminToken := env.GetAdminToken()
+	adminToken := env.Get(env.AdminTokenEnvVar, "")
 	if adminToken == "" {
 		return false
 	}
