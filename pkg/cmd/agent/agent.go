@@ -22,10 +22,10 @@ import (
 	"github.com/opencost/opencost/pkg/costmodel"
 	"github.com/opencost/opencost/pkg/env"
 	"github.com/opencost/opencost/pkg/metrics"
+	"github.com/opencost/opencost/pkg/util/httpserver"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/rs/cors"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -153,7 +153,7 @@ func Execute(opts *AgentOpts) error {
 	// download pricing data
 	err = cloudProvider.DownloadPricingData()
 	if err != nil {
-		log.Errorf("Error downloading pricing data: %s", err)
+		log.Errorf("Error downloading pricing data: %s", costmodel.RedactSecrets(err.Error()))
 	}
 
 	// start emitting metrics
@@ -162,8 +162,8 @@ func Execute(opts *AgentOpts) error {
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/healthz", Healthz)
 	rootMux.Handle("/metrics", promhttp.Handler())
-	telemetryHandler := metrics.ResponseMetricMiddleware(rootMux)
-	handler := cors.AllowAll().Handler(telemetryHandler)
+	telemetryHandler := metrics.ResponseMetricMiddleware(rootMux, metrics.NewRouteResolver(rootMux, nil))
+	handler := httpserver.CORSMiddleware(env.GetCORSAllowedOrigins())(telemetryHandler)
 
 	// Use the port from AgentOpts, or default to the environment variable value
 	port := opts.Port
@@ -171,5 +171,5 @@ func Execute(opts *AgentOpts) error {
 		port = env.GetKubecostMetricsPort()
 	}
 
-	return http.ListenAndServe(fmt.Sprintf(":%d", port), handler)
+	return httpserver.NewServer(fmt.Sprintf(":%d", port), handler).ListenAndServe()
 }

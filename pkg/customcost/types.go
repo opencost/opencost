@@ -168,7 +168,11 @@ func determineCost(cc *pb.CustomCost, costType CostType) (float32, CostType) {
 }
 func (cc *CustomCost) Add(other *CustomCost) {
 	cc.Cost += other.Cost
-	cc.ListUnitPrice += other.ListUnitPrice
+	// A unit price is a rate, so it is not summed. It is kept only while the
+	// merged costs agree on both the price and the unit it applies to.
+	if cc.ListUnitPrice != other.ListUnitPrice || cc.UsageUnit != other.UsageUnit {
+		cc.ListUnitPrice = 0
+	}
 
 	if cc.CostType != other.CostType {
 		cc.CostType = CostTypeBlended

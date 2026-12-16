@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -342,5 +343,91 @@ func TestComputeIdleAllocations_ProviderID_AzureFormat(t *testing.T) {
 	// Verify Azure ProviderID is correctly set
 	if idle.Properties.ProviderID != azureProviderID {
 		t.Errorf("Expected ProviderID %q, got %q", azureProviderID, idle.Properties.ProviderID)
+	}
+}
+
+// TestComputeIdleAllocations_ByNode_KeepsNodeIdentityWithPersistentVolume
+// reproduces a node-level idle query on a one-node cluster that also has a
+// bound persistent volume: the combined __idle__ row must still name the node
+// and its provider ID, and carry that node's idle CPU and RAM cost. The asset
+// and allocation costs are the readings an agent reported for a simulated
+// one-day window with one pod mounting an 8 GiB claim on a 10 GiB volume.
+func TestComputeIdleAllocations_ByNode_KeepsNodeIdentityWithPersistentVolume(t *testing.T) {
+	start := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	window := opencost.NewClosedWindow(start, end)
+
+	assetSet := opencost.NewAssetSet(start, end)
+
+	node := opencost.NewNode("node-000000", "pilot", "pilot-provider", start, end, window)
+	node.CPUCost = 1.517328
+	node.RAMCost = 0.406752
+	if err := assetSet.Insert(node, nil); err != nil {
+		t.Fatalf("inserting node: %v", err)
+	}
+
+	disk := opencost.NewDisk("pv-regression", "pilot", "disk-regression", start, end, window)
+	disk.Cost = 2.40
+	if err := assetSet.Insert(disk, nil); err != nil {
+		t.Fatalf("inserting disk: %v", err)
+	}
+
+	allocSet := opencost.NewAllocationSet(start, end)
+	allocSet.Insert(&opencost.Allocation{
+		Name:    "pilot/node-000000/default/pod-000000/container-0",
+		Start:   start,
+		End:     end,
+		Window:  window.Clone(),
+		CPUCost: 0.37933,
+		RAMCost: 0.10169,
+		PVs: opencost.PVAllocations{
+			{Cluster: "pilot", Name: "pv-regression"}: {
+				ByteHours:  206158430208,
+				Cost:       1.92,
+				ProviderID: "disk-regression",
+			},
+		},
+		Properties: &opencost.AllocationProperties{
+			Cluster:    "pilot",
+			Node:       "node-000000",
+			Namespace:  "default",
+			Pod:        "pod-000000",
+			Container:  "container-0",
+			ProviderID: "pilot-provider",
+		},
+	})
+
+	idleSet, err := computeIdleAllocations(allocSet, assetSet, true)
+	if err != nil {
+		t.Fatalf("computing idle allocations: %v", err)
+	}
+	for _, idle := range idleSet.Allocations {
+		allocSet.Insert(idle)
+	}
+
+	err = allocSet.AggregateBy([]string{opencost.AllocationNamespaceProp}, &opencost.AllocationAggregationOptions{
+		IdleByNode: true,
+		ShareIdle:  opencost.ShareNone,
+	})
+	if err != nil {
+		t.Fatalf("aggregating by namespace: %v", err)
+	}
+
+	idle := allocSet.Get(opencost.IdleSuffix)
+	if idle == nil {
+		t.Fatalf("no %s allocation after aggregating by namespace", opencost.IdleSuffix)
+	}
+	if idle.Properties.Node != "node-000000" {
+		t.Errorf("idle node: got %q, want %q", idle.Properties.Node, "node-000000")
+	}
+	if idle.Properties.ProviderID != "pilot-provider" {
+		t.Errorf("idle provider ID: got %q, want %q", idle.Properties.ProviderID, "pilot-provider")
+	}
+	// 1.517328 - 0.37933 and 0.406752 - 0.10169
+	if math.Abs(idle.CPUCost-1.137998) > 1e-9 {
+		t.Errorf("idle CPU cost: got %v, want 1.137998", idle.CPUCost)
+	}
+	if math.Abs(idle.RAMCost-0.305062) > 1e-9 {
+		t.Errorf("idle RAM cost: got %v, want 0.305062", idle.RAMCost)
 	}
 }
