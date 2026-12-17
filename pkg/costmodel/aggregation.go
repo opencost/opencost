@@ -346,8 +346,9 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 		}
 	}
 
-	// Accumulate, if requested
-	if accumulateBy != opencost.AccumulateOptionNone {
+	// Accumulate, if requested. A filter that matches nothing leaves no sets, and
+	// there is nothing to accumulate then.
+	if accumulateBy != opencost.AccumulateOptionNone && len(asr.Allocations) > 0 {
 		asr, err = asr.Accumulate(accumulateBy)
 		if err != nil {
 			proto.WriteError(w, proto.InternalServerError(err.Error()))

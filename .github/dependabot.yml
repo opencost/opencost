@@ -1,45 +1,38 @@
 version: 2
-
-# `cooldown` holds back version updates until a release has been out for 7 days.
-# It does not apply to security updates, which Dependabot still opens immediately.
 updates:
   # Dependencies listed in go.mod
   - package-ecosystem: "gomod"
-    directory: "/" # Location of package manifests
+    directories:
+      - "/"
+      - "/core"
+      - "/modules/collector-source"
+      - "/modules/prometheus-source"
+      - "/modules/pricing/basic"
+      - "/modules/pricing/public"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
-  - package-ecosystem: "gomod"
-    directory: "/core" # Location of package manifests
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-  - package-ecosystem: "gomod"
-    directory: "/modules/collector-source" # Location of package manifests
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-  - package-ecosystem: "gomod"
-    directory: "/modules/prometheus-source" # Location of package manifests
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-  - package-ecosystem: "gomod"
-    directory: "/modules/pricing/basic" # Location of package manifests
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-  - package-ecosystem: "gomod"
-    directory: "/modules/pricing/public" # Location of package manifests
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
+    # Majors match no group, so each gets its own PR.
+    # Patch updates are auto-merged by .github/workflows/dependabot-auto-merge.yaml.
+    groups:
+      # Security updates ignore the groups below unless a group sets applies-to: security-updates. Without
+      # this group, Dependabot opens one PR per advisory per directory. Dependabot security updates also
+      # ignore cooldown and open-pull-requests-limit.
+      go-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      k8s:
+        patterns: ["k8s.io/*"]
+      # Dependabot puts a dependency in the most specific group it matches, and update-types counts as
+      # more specific than patterns, so k8s.io/* must be excluded here to stay in the k8s group.
+      go-patch:
+        update-types: ["patch"]
+        exclude-patterns: ["k8s.io/*"]
+      go-minor:
+        update-types: ["minor"]
+        exclude-patterns: ["k8s.io/*"]
 
   # Base images in Dockerfile.cross and Dockerfile.debug (pinned by tag and digest;
   # Dependabot updates both)
@@ -47,6 +40,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
 
@@ -58,5 +52,11 @@ updates:
       - "/.github/actions/*"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    groups:
+      actions-patch:
+        update-types: ["patch"]
+      actions-minor:
+        update-types: ["minor"]
