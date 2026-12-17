@@ -61,7 +61,7 @@ package opencost
 // @bingen:generate:GPUAllocation
 // @bingen:end
 
-// @bingen:set[name=CloudCost,version=3]
+// @bingen:set[name=CloudCost,version=4]
 // @bingen:generate:CloudCost
 // @bingen:generate:CostMetric
 // @bingen:generate[streamable,stringtable]:CloudCostSet

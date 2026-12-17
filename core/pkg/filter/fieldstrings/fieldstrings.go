@@ -38,6 +38,7 @@ const (
 	FieldAccountName       string = "accountName"
 	FieldRegionID          string = "regionID"
 	FieldAvailabilityZone  string = "availabilityZone"
+	FieldProviderProperty  string = "property"
 
 	FieldVersion string = "version"
 	FieldRegion  string = "region"

@@ -131,6 +131,11 @@ func (cc *CloudCost) StringMapProperty(property string) (map[string]string, erro
 			return nil, nil
 		}
 		return cc.Properties.Labels, nil
+	case CloudCostProviderPropertyProp:
+		if cc.Properties == nil {
+			return nil, nil
+		}
+		return cc.Properties.ProviderProperties, nil
 
 	default:
 		return nil, fmt.Errorf("CloudCost: StringMapProperty: invalid property name: %s", property)

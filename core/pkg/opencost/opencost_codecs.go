@@ -37,7 +37,7 @@ const (
 	AssetsCodecVersion uint8 = 21
 
 	// CloudCostCodecVersion is used for any resources listed in the CloudCost version set
-	CloudCostCodecVersion uint8 = 3
+	CloudCostCodecVersion uint8 = 4
 
 	// NetworkInsightCodecVersion is used for any resources listed in the NetworkInsight version set
 	NetworkInsightCodecVersion uint8 = 2
@@ -4603,6 +4603,35 @@ func (target *CloudCostProperties) MarshalBinaryWithContext(ctx *EncodingContext
 	}
 	// --- [end][write][alias](CloudCostLabels) ---
 
+	// --- [begin][write][alias](CloudCostLabels) ---
+	if map[string]string(target.ProviderProperties) == nil {
+		buff.WriteUInt8(uint8(0)) // write nil byte
+	} else {
+		buff.WriteUInt8(uint8(1)) // write non-nil byte
+
+		// --- [begin][write][map](map[string]string) ---
+		buff.WriteInt(len(map[string]string(target.ProviderProperties))) // map length
+		for vv, zz := range map[string]string(target.ProviderProperties) {
+			if ctx.IsStringTable() {
+				p := ctx.Table.AddOrGet(vv)
+				buff.WriteInt(p) // write table index
+			} else {
+				buff.WriteString(vv) // write string
+			}
+
+			if ctx.IsStringTable() {
+				q := ctx.Table.AddOrGet(zz)
+				buff.WriteInt(q) // write table index
+			} else {
+				buff.WriteString(zz) // write string
+			}
+
+		}
+		// --- [end][write][map](map[string]string) ---
+
+	}
+	// --- [end][write][alias](CloudCostLabels) ---
+
 	return nil
 }
 
@@ -4823,6 +4852,52 @@ func (target *CloudCostProperties) UnmarshalBinaryWithContext(ctx *DecodingConte
 
 	target.Labels = CloudCostLabels(mm)
 	// --- [end][read][alias](CloudCostLabels) ---
+
+	// field version check
+	if uint8(4) <= version {
+		// --- [begin][read][alias](CloudCostLabels) ---
+		var ww map[string]string
+		if buff.ReadUInt8() == uint8(0) {
+			ww = nil
+		} else {
+			// --- [begin][read][map](map[string]string) ---
+			yy := buff.ReadInt() // map len
+			xx := make(map[string]string, yy)
+			for range yy {
+				var vv string
+				var bbb string
+				if ctx.IsStringTable() {
+					ccc := buff.ReadInt() // read string index
+					bbb = ctx.Table.At(ccc)
+				} else {
+					bbb = buff.ReadString() // read string
+				}
+				aaa := bbb
+				vv = aaa
+
+				var zz string
+				var eee string
+				if ctx.IsStringTable() {
+					fff := buff.ReadInt() // read string index
+					eee = ctx.Table.At(fff)
+				} else {
+					eee = buff.ReadString() // read string
+				}
+				ddd := eee
+				zz = ddd
+
+				xx[vv] = zz
+			}
+			ww = xx
+			// --- [end][read][map](map[string]string) ---
+
+		}
+
+		target.ProviderProperties = CloudCostLabels(ww)
+		// --- [end][read][alias](CloudCostLabels) ---
+
+	} else {
+	}
 
 	return nil
 }
