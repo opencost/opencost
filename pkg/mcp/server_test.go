@@ -1118,6 +1118,8 @@ func TestComputeEfficiencyMetric_ValidAllocation(t *testing.T) {
 		RAMBytesUsageAverage:   1.0e9, // 1GB average usage
 		CPUCoreRequestAverage:  2.0,   // Requested 2 cores
 		RAMBytesRequestAverage: 2.0e9, // Requested 2GB
+		CPUCoreHours:           48.0,  // max(request, usage) * 24h
+		RAMByteHours:           48.0e9,
 		CPUCost:                10.0,
 		RAMCost:                5.0,
 	}
@@ -1136,6 +1138,10 @@ func TestComputeEfficiencyMetric_ValidAllocation(t *testing.T) {
 	assert.Equal(t, 1.2e9, result.RecommendedRAMRequest) // 1GB * 1.2 = 1.2GB
 	assert.Equal(t, 1.2, result.EfficiencyBufferMultiplier)
 	assert.Greater(t, result.CostSavings, 0.0)
+	// 1.2 cores * 24h at $10/48 core-hours + 1.2GB * 24h at $5/48 GB-hours
+	assert.InDelta(t, 9.0, result.RecommendedCost, 1e-9)
+	assert.InDelta(t, 6.0, result.CostSavings, 1e-9)
+	assert.InDelta(t, 40.0, result.CostSavingsPercent, 1e-9)
 }
 
 func TestComputeEfficiencyMetric_CustomBufferMultiplier(t *testing.T) {
@@ -1199,8 +1205,10 @@ func TestComputeEfficiencyMetric_NoRequests(t *testing.T) {
 		End:                    now,
 		CPUCoreUsageAverage:    1.0,
 		RAMBytesUsageAverage:   1.0e9,
-		CPUCoreRequestAverage:  0.0, // No requests set
-		RAMBytesRequestAverage: 0.0, // No requests set
+		CPUCoreRequestAverage:  0.0,  // No requests set
+		RAMBytesRequestAverage: 0.0,  // No requests set
+		CPUCoreHours:           24.0, // billed on usage: 1 core * 24h
+		RAMByteHours:           24.0e9,
 		CPUCost:                10.0,
 		RAMCost:                5.0,
 	}
@@ -1214,6 +1222,11 @@ func TestComputeEfficiencyMetric_NoRequests(t *testing.T) {
 	// Recommendations should still be calculated based on usage
 	assert.Equal(t, 1.2, result.RecommendedCPURequest)
 	assert.Equal(t, 1.2e9, result.RecommendedRAMRequest)
+	// The recommended requests still cost money: 1.2x the usage that is billed today,
+	// so the recommendation costs more than the current $15, not $0.
+	assert.InDelta(t, 18.0, result.RecommendedCost, 1e-9)
+	assert.InDelta(t, -3.0, result.CostSavings, 1e-9)
+	assert.InDelta(t, -20.0, result.CostSavingsPercent, 1e-9)
 }
 
 func TestComputeEfficiencyMetric_OverProvisioned(t *testing.T) {
@@ -1254,6 +1267,8 @@ func TestComputeEfficiencyMetric_UnderProvisioned(t *testing.T) {
 		RAMBytesUsageAverage:   2.0e9, // 2GB average
 		CPUCoreRequestAverage:  1.0,   // Requested 1 core (under-provisioned)
 		RAMBytesRequestAverage: 1.0e9, // Requested 1GB (under-provisioned)
+		CPUCoreHours:           48.0,  // billed on usage: 2 cores * 24h
+		RAMByteHours:           48.0e9,
 		CPUCost:                10.0,
 		RAMCost:                5.0,
 	}
@@ -1267,6 +1282,10 @@ func TestComputeEfficiencyMetric_UnderProvisioned(t *testing.T) {
 	// Recommendations should be higher than current requests
 	assert.Equal(t, 2.4, result.RecommendedCPURequest)   // 2 * 1.2 = 2.4
 	assert.Equal(t, 2.4e9, result.RecommendedRAMRequest) // 2GB * 1.2 = 2.4GB
+	// Unit prices come from the billed 48 core-hours and GB-hours, so the
+	// recommendation costs 1.2x the current $15, not 2.4x.
+	assert.InDelta(t, 18.0, result.RecommendedCost, 1e-9)
+	assert.InDelta(t, -3.0, result.CostSavings, 1e-9)
 }
 
 func TestComputeEfficiencyMetric_CostCalculations(t *testing.T) {
@@ -1279,6 +1298,8 @@ func TestComputeEfficiencyMetric_CostCalculations(t *testing.T) {
 		RAMBytesUsageAverage:   1.0e9,
 		CPUCoreRequestAverage:  2.0,
 		RAMBytesRequestAverage: 2.0e9,
+		CPUCoreHours:           48.0, // max(request, usage) * 24h
+		RAMByteHours:           48.0e9,
 		CPUCost:                10.0, // $10 for CPU
 		RAMCost:                5.0,  // $5 for RAM
 		NetworkCost:            1.0,  // $1 for network
@@ -1317,6 +1338,8 @@ func TestComputeEfficiencyMetric_OtherCostsPreserved(t *testing.T) {
 		RAMBytesUsageAverage:   1.0e9,
 		CPUCoreRequestAverage:  2.0,
 		RAMBytesRequestAverage: 2.0e9,
+		CPUCoreHours:           48.0, // max(request, usage) * 24h
+		RAMByteHours:           48.0e9,
 		CPUCost:                10.0,
 		RAMCost:                5.0,
 		NetworkCost:            2.0, // Fixed cost
@@ -1337,9 +1360,9 @@ func TestComputeEfficiencyMetric_OtherCostsPreserved(t *testing.T) {
 	// Original: 10.0 + 5.0 = 15.0
 	// Usage: 1 core + 1GB
 	// Recommended: 1.2 cores + 1.2GB
-	// Cost is calculated based on REQUESTED amounts (2 cores, 2GB)
-	cpuCostPerCoreHour := 10.0 / (2.0 * 24.0)  // CPU cost / (requested cores * hours)
-	ramCostPerByteHour := 5.0 / (2.0e9 * 24.0) // RAM cost / (requested bytes * hours)
+	// Unit cost is based on the billed core-hours and byte-hours (48 each)
+	cpuCostPerCoreHour := 10.0 / 48.0  // CPU cost / CPUCoreHours
+	ramCostPerByteHour := 5.0 / 48.0e9 // RAM cost / RAMByteHours
 	expectedRecommendedCPUCost := 1.2 * 24.0 * cpuCostPerCoreHour
 	expectedRecommendedRAMCost := 1.2e9 * 24.0 * ramCostPerByteHour
 	expectedRecommendedTotal := expectedRecommendedCPUCost + expectedRecommendedRAMCost + otherCosts

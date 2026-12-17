@@ -34,6 +34,15 @@ import (
 const shutdownTimeout = 30 * time.Second
 
 func Execute(conf *Config) error {
+	// Create cancellable context for graceful shutdown
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	return execute(ctx, conf)
+}
+
+// execute runs the cost-model until ctx is cancelled or the HTTP server fails.
+func execute(ctx context.Context, conf *Config) error {
 	log.Infof("Starting cost-model version %s", version.FriendlyVersion())
 	if conf == nil {
 		conf = DefaultConfig()
@@ -48,10 +57,6 @@ func Execute(conf *Config) error {
 	if err := checkCollectorTLS(tlsConfig != nil, conf.KubernetesEnabled && env.IsCollectorDataSourceEnabled()); err != nil {
 		return err
 	}
-
-	// Create cancellable context for graceful shutdown
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 
 	router := httprouter.New()
 	var a *costmodel.Accesses
@@ -150,7 +155,8 @@ func Execute(conf *Config) error {
 	case <-ctx.Done():
 		log.Infof("Shutdown signal received, starting graceful shutdown...")
 
-		if a.KubeModelPipeline != nil {
+		// a is nil when Kubernetes is not enabled.
+		if a != nil && a.KubeModelPipeline != nil {
 			a.KubeModelPipeline.Stop()
 		}
 
