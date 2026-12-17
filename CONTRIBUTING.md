@@ -184,6 +184,12 @@ Please write a commit message with Fixes Issue # if there is an outstanding issu
 
 Please reach us on [CNCF Slack](https://slack.cncf.io/) in the [#opencost](https://cloud-native.slack.com/archives/C03D56FPD4G) channel or attend the biweekly [OpenCost Working Group community meeting](https://docs.google.com/document/d/1hDl-t7hCNN4MlDoloojTsVH0Mso-9H2p1TYPlmMeSUM/edit) from the [Community Calendar](https://bit.ly/opencost-calendar) to discuss OpenCost development.
 
+## Attaching Evidence to a Pull Request
+
+Describe how you tested a change in the pull request's Testing section. If the evidence is too long for that, such as benchmark comparisons, before/after API output, coverage reports or screenshots, you can attach it as a [pull request artifact](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/adding-artifacts-to-a-pull-request), which appears in the PR's **Artifacts** tab. Artifacts are a GitHub public preview with access granted per user, so they are optional: summarize the result in the PR description as well, so reviewers without access can still review it.
+
+Artifacts on this repository are public. Do not include credentials, real cost or billing data, or cluster, namespace or account names from real environments.
+
 ## Third Party Attributions
 
 The THIRD_PARTY_LICENSES.txt file should contain the up-to-date license, copyright, and notice information for dependencies used by Opencost.

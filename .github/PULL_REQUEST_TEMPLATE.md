@@ -10,3 +10,4 @@
 ## Testing
 <!-- Describe how you tested your changes: unit tests, manual tests, integration tests, etc. -->
 <!-- Integration tests: https://github.com/opencost/opencost-integration-tests -->
+<!-- Long evidence (benchmarks, before/after API output, screenshots) can go in this PR's Artifacts tab (GitHub preview). Summarize the result here too, and include no credentials or real cost data. -->

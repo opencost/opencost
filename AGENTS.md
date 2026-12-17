@@ -4,7 +4,7 @@ This document provides guidance for AI assistants working with the OpenCost code
 
 ## AI Assistant Behaviour
 
-- Never include AI assistant session links or URLs (e.g. claude.ai) in commit messages or pull request bodies.
+- Never include AI assistant session links or URLs (e.g. claude.ai) in commit messages, pull request bodies, or pull request artifacts.
 
 ## Project Overview
 
@@ -310,6 +310,42 @@ log.Debugf("Detailed debug information")
 3. Include test coverage for new functionality
 4. Run `just test` before submitting
 5. Use signed commits (`Signed-off-by` header required)
+
+### Pull Request Artifacts (GitHub preview)
+
+[Pull request artifacts](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/adding-artifacts-to-a-pull-request) add an **Artifacts** tab to a PR that holds Markdown or HTML review evidence, optionally tied to a commit. They are a GitHub public preview (since 2026-12-15) and may change. Access is granted per user during the preview, so they are optional on this project.
+
+Use one for evidence too long for the PR description, such as:
+
+- `benchstat` comparisons for performance changes
+- before/after `/allocation`, `/assets` or `/cloudCost` responses for cost-model changes
+- coverage reports or MCP tool-call transcripts
+- screenshots or recordings of UI changes
+
+Rules:
+
+- **Summarize in the PR body.** Put the result, and the command that produced it, in the PR's Testing section. A PR must be reviewable by someone who cannot see the Artifacts tab.
+- **Treat artifacts as public.** Use synthetic data or a kind cluster. Never publish credentials, `ADMIN_TOKEN`, kubeconfigs, cloud account or billing IDs, real cluster or namespace names, or real cost data. Read every file and attachment before publishing. Keep HTML self-contained: no external scripts, fonts or trackers.
+- **Ask before publishing.** Publishing is outward-facing. Show the user the target PR, artifact name, body and attachments first.
+- **Change only your own artifacts.** `edit` and `delete` accept any artifact number on the PR, including other people's. Use your artifact's name, which matches only your own, or confirm the number with `list` first.
+- **Keep evidence current.** A version is tied to the PR head when published (`--commit <full SHA>` picks another commit), and versions tied to older commits drop out of the default list. Republish under the same name after pushing changes that affect the evidence.
+- **Do not publish from fork PRs with `pull_request_target`.** It runs with a write token, and building or running the fork's code there hands that token to the fork. Publishing from a workflow needs `pull-requests: write`, plus `contents: write` for image or video uploads.
+
+Publish with GitHub's [`gh pr-artifact`](https://github.com/github/gh-pr-artifact) extension (or `PUT /repos/{owner}/{repo}/pulls/{pull_number}/artifacts/{name}`):
+
+```bash
+gh extension install github/gh-pr-artifact
+```
+
+```bash
+gh pr-artifact list "$PR" --repo opencost/opencost
+```
+
+```bash
+gh pr-artifact publish "$PR" --repo opencost/opencost --name benchmark-results --body-file bench.md
+```
+
+`publish` creates the artifact or replaces your artifact of the same name; `.html` files become interactive HTML artifacts. Markdown artifacts take images and videos with one `--attach <file>` per file, which needs write access to `opencost/opencost`. See the [extension README](https://github.com/github/gh-pr-artifact#readme) and the [artifacts reference](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts) for limits and flags.
 
 ## Architecture Notes
 
