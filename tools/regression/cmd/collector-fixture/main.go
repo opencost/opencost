@@ -75,6 +75,7 @@ func main() {
 	pvUID := flag.String("pv-uid", "", "simulated PV UID")
 	pvcUID := flag.String("pvc-uid", "", "simulated PVC UID")
 	container := flag.String("container", "", "simulated container name")
+	world := flag.String("world", "", "resolved multi-object world written by tools/regression/world.py")
 	observe := flag.String("observe-node-cpu", "", "Collector WAL directory to inspect")
 	observeNetwork := flag.String("observe-pod-network", "", "Collector WAL directory to inspect for pod network counters")
 	restoreLive := flag.String("restore-live-wal", "", "Collector WAL storage root to restore and query")
@@ -85,7 +86,9 @@ func main() {
 	expectedTransmit := flag.Float64("expected-network-transmit", math.NaN(), "expected pod transmit byte counter")
 	flag.Parse()
 	var err error
-	if *restoreLive != "" {
+	if *world != "" {
+		err = runWorld(*anchorArg, *root, *world)
+	} else if *restoreLive != "" {
 		err = restoreLiveWAL(*restoreLive, *nodeUID, *podUID, *restoreNodeCores, *restoreCPURequest)
 	} else if *observe != "" {
 		err = observeNodeCPU(*observe, *nodeUID, *expectedCPU)
