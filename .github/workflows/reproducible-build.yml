@@ -1,0 +1,176 @@
+name: Reproducible Build Check
+
+# Rebuilds the binaries of a release from its tag and compares them, byte for
+# byte, with the binaries in the published image.
+
+on:
+  workflow_run:
+    workflows: ["Build and Publish Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release to rebuild, e.g. 1.122.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reproducible-build-${{ github.event.workflow_run.head_branch || inputs.release_version }}
+  cancel-in-progress: false
+
+jobs:
+  rebuild-and-compare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read # crane pulls the released image from ghcr.io
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      || (github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    steps:
+      - name: Harden the runner (audit outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Determine release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            version="${INPUT_RELEASE_VERSION#v}"
+          else
+            # The release workflow ran for a vX.Y.Z tag push. GitHub records
+            # the pushed tag as that run's head_branch, so this is the release
+            # that triggered the run even when another tag names the same commit.
+            version="${HEAD_BRANCH#v}"
+          fi
+          if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Could not determine a X.Y.Z release version (got '${version}')"
+            exit 1
+          fi
+          echo "Rebuilding v${version}"
+          echo "RELEASE_VERSION=${version}" >> "$GITHUB_OUTPUT"
+
+      # Install crane from this workflow's own commit, not from the release
+      # tag: older tags do not have the action, and no code from the tag
+      # should run before the build. The action checkout is removed before
+      # the tag is checked out, so it leaves no untracked files in the tree.
+      - name: Check out the install-crane action
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: workflow-actions
+          sparse-checkout: .github/actions/install-crane
+          persist-credentials: false
+
+      - name: Install crane
+        uses: ./workflow-actions/.github/actions/install-crane
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove the action checkout
+        run: rm -rf "${GITHUB_WORKSPACE}/workflow-actions"
+
+      - name: Extract the released binaries from the image
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/opencost:${{ steps.version.outputs.RELEASE_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/released"
+          for arch in amd64 arm64; do
+            crane export --platform "linux/${arch}" "${IMAGE}" - \
+              | tar -xOf - --wildcards '*go/bin/app' > "${RUNNER_TEMP}/released/costmodel-${arch}"
+          done
+          sha256sum "${RUNNER_TEMP}/released/"*
+
+      # Check out the release tag, as the release build does: Go records the
+      # tag at HEAD as the module version in the binary's build info.
+      - name: Checkout Repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: 'refs/tags/v${{ steps.version.outputs.RELEASE_VERSION }}'
+          persist-credentials: false
+
+      - name: Verify the checkout is the tagged commit
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.RELEASE_VERSION }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          want="$(git rev-list -n1 "refs/tags/v${RELEASE_VERSION}")"
+          have="$(git rev-parse HEAD)"
+          if [ "${want}" != "${have}" ]; then
+            echo "::error::HEAD ${have} is not the commit tagged v${RELEASE_VERSION} (${want})"
+            exit 1
+          fi
+          # After a release run, the tag must still name the commit it built.
+          if [ -n "${HEAD_SHA}" ] && [ "${HEAD_SHA}" != "${have}" ]; then
+            echo "::error::v${RELEASE_VERSION} is at ${have}, but the release run built ${HEAD_SHA}"
+            exit 1
+          fi
+          # Go stamps a binary built from a tree with changes or untracked
+          # files as modified, so the tree must be clean.
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            echo "::error::the checkout has changes or untracked files"
+            exit 1
+          fi
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Set up just
+        uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+
+      - name: Rebuild the binaries
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.RELEASE_VERSION }}
+        run: |
+          set -euo pipefail
+          # Use the same Go toolchain as the release; its version is in the
+          # binary's build info.
+          GOTOOLCHAIN="$(go version "${RUNNER_TEMP}/released/costmodel-amd64" | awk '{ print $2 }')"
+          export GOTOOLCHAIN
+          go version
+          just build-binary "${RELEASE_VERSION}"
+
+      - name: Compare the rebuilt binaries with the release
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.RELEASE_VERSION }}
+        run: |
+          set -euo pipefail
+          status=0
+          {
+            echo "## Reproducible build check for v${RELEASE_VERSION}"
+            echo ""
+            echo "| Platform | Released sha256 | Rebuilt sha256 | Result |"
+            echo "|----------|-----------------|----------------|--------|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for arch in amd64 arm64; do
+            released="${RUNNER_TEMP}/released/costmodel-${arch}"
+            rebuilt="cmd/costmodel/costmodel-${arch}"
+            released_sum="$(sha256sum < "${released}" | cut -d' ' -f1)"
+            rebuilt_sum="$(sha256sum < "${rebuilt}" | cut -d' ' -f1)"
+            if [ "${released_sum}" = "${rebuilt_sum}" ]; then
+              result="identical"
+            else
+              result="DIFFERENT"
+              status=1
+              echo "::error::linux/${arch}: the rebuilt binary differs from the released one"
+              diff <(go version -m "${released}") <(go version -m "${rebuilt}") || true
+            fi
+            echo "linux/${arch}: ${result} (released ${released_sum}, rebuilt ${rebuilt_sum})"
+            echo "| linux/${arch} | \`${released_sum}\` | \`${rebuilt_sum}\` | ${result} |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "${status}"
