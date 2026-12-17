@@ -8,7 +8,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,6 +17,7 @@ import (
 	"syscall"
 
 	"github.com/opencost/opencost/tools/regression/internal/probe"
+	"github.com/opencost/opencost/tools/regression/internal/repo"
 )
 
 func main() {
@@ -103,14 +103,8 @@ func locate(cfg *probe.Config) error {
 		if err != nil {
 			return err
 		}
-		for ; ; dir = filepath.Dir(dir) {
-			if _, err := os.Stat(filepath.Join(dir, "tools", "regression", "versions.json")); err == nil {
-				cfg.RepoRoot = dir
-				break
-			}
-			if filepath.Dir(dir) == dir {
-				return errors.New("run from the OpenCost checkout or pass --repo-root")
-			}
+		if cfg.RepoRoot, err = repo.Find(dir); err != nil {
+			return err
 		}
 	}
 	cfg.Root = filepath.Join(cfg.RepoRoot, "tools", "regression")

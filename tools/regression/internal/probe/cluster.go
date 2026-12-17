@@ -119,10 +119,12 @@ func contains(list []string, item string) bool {
 // Versions is versions.json: the pinned tools and images a probe may use.
 type Versions struct {
 	Kwokctl struct {
-		SHA256 map[string]string `json:"sha256"`
+		Version string            `json:"version"`
+		SHA256  map[string]string `json:"sha256"`
 	} `json:"kwokctl"`
 	Kubectl struct {
-		SHA256 map[string]string `json:"sha256"`
+		Version string            `json:"version"`
+		SHA256  map[string]string `json:"sha256"`
 	} `json:"kubectl"`
 	Images map[string]string `json:"images"`
 }

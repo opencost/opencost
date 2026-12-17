@@ -35,6 +35,7 @@ type Commander interface {
 // inherited, so a probe cannot reach a Docker daemon or proxy other than the one chosen.
 type Shell struct {
 	Env    []string
+	Dir    string
 	Stderr io.Writer
 	// Context, when cancelled, kills the command in flight; nil means never.
 	Context context.Context
@@ -48,6 +49,7 @@ func (s *Shell) Try(args ...string) Result {
 	}
 	command := exec.CommandContext(ctx, args[0], args[1:]...)
 	command.Env = s.Env
+	command.Dir = s.Dir
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	err := command.Run()
@@ -178,3 +180,14 @@ func marshalJSON(value any) ([]byte, error) { return json.Marshal(value) }
 func trim(b []byte) []byte { return bytes.TrimSpace(b) }
 
 func containsText(haystack, needle string) bool { return strings.Contains(haystack, needle) }
+
+// ShellFactory makes a Commander with a complete environment and working directory, so tests
+// can replace every external program a staging step runs.
+type ShellFactory func(env []string, dir string) Commander
+
+// ShellFor returns the factory of real shells that stop their command when ctx is cancelled.
+func ShellFor(ctx context.Context, stderr io.Writer) ShellFactory {
+	return func(env []string, dir string) Commander {
+		return &Shell{Env: env, Dir: dir, Stderr: stderr, Context: ctx}
+	}
+}
