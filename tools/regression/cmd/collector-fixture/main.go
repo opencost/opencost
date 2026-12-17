@@ -75,7 +75,7 @@ func main() {
 	pvUID := flag.String("pv-uid", "", "simulated PV UID")
 	pvcUID := flag.String("pvc-uid", "", "simulated PVC UID")
 	container := flag.String("container", "", "simulated container name")
-	world := flag.String("world", "", "resolved multi-object world written by tools/regression/world.py")
+	world := flag.String("world", "", "resolved multi-object world.json written by probe-cluster")
 	observe := flag.String("observe-node-cpu", "", "Collector WAL directory to inspect")
 	observeNetwork := flag.String("observe-pod-network", "", "Collector WAL directory to inspect for pod network counters")
 	restoreLive := flag.String("restore-live-wal", "", "Collector WAL storage root to restore and query")

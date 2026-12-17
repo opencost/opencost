@@ -30,12 +30,12 @@ jobs:
         run: |
           REGRESSION_WORKSPACE="$RUNNER_TEMP/opencost-regression"
           mkdir -p "$REGRESSION_WORKSPACE/stage" "$REGRESSION_WORKSPACE/go-modules"
-          python3 tools/regression/stage_images.py --docker-host "$DOCKER_HOST" --output "$REGRESSION_WORKSPACE/stage" --linux-arch amd64
-          python3 tools/regression/stage_go_dependencies.py --go "$(command -v go)" --module-cache "$REGRESSION_WORKSPACE/go-modules" --linux-arch amd64
+          go run ./tools/regression/cmd/stage-images --docker-host "$DOCKER_HOST" --output "$REGRESSION_WORKSPACE/stage" --linux-arch amd64
+          go run ./tools/regression/cmd/stage-go-dependencies --go "$(command -v go)" --module-cache "$REGRESSION_WORKSPACE/go-modules" --linux-arch amd64
       - name: Run implemented regression scenarios without external network
         run: |
           REGRESSION_WORKSPACE="$RUNNER_TEMP/opencost-regression"
-          python3 tools/regression/regression_local.py --docker-host "$DOCKER_HOST" --stage-dir "$REGRESSION_WORKSPACE/stage" --module-cache "$REGRESSION_WORKSPACE/go-modules" --workspace "$REGRESSION_WORKSPACE" --output "$REGRESSION_WORKSPACE/results" --linux-arch amd64 --implemented-only
+          go run ./tools/regression/cmd/regression-local --docker-host "$DOCKER_HOST" --stage-dir "$REGRESSION_WORKSPACE/stage" --module-cache "$REGRESSION_WORKSPACE/go-modules" --workspace "$REGRESSION_WORKSPACE" --output "$REGRESSION_WORKSPACE/results" --linux-arch amd64 --implemented-only
       - name: Make results readable
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/opencost-regression/results" && sudo chmod -R u+rX "$RUNNER_TEMP/opencost-regression/results"
@@ -52,4 +52,9 @@ jobs:
             !${{ runner.temp }}/opencost-regression/results/unit/collector-fixture
             !${{ runner.temp }}/opencost-regression/results/unit/bingen-export
             !${{ runner.temp }}/opencost-regression/results/unit/bingen-inspect
+            !${{ runner.temp }}/opencost-regression/results/unit/probe-cluster
+            !${{ runner.temp }}/opencost-regression/results/unit/validate-baseline
+            !${{ runner.temp }}/opencost-regression/results/unit/validate-no-workload
+            !${{ runner.temp }}/opencost-regression/results/unit/validate-time-windows
+            !${{ runner.temp }}/opencost-regression/results/unit/validate-world
           if-no-files-found: warn
