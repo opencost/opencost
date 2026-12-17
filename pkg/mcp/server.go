@@ -1379,10 +1379,12 @@ func computeEfficiencyMetric(alloc *opencost.Allocation, bufferMultiplier float6
 	resultingCPUEff := safeDiv(cpuCoresUsed, recommendedCPU)
 	resultingMemEff := safeDiv(ramBytesUsed, recommendedRAM)
 
-	// Calculate cost per unit based on REQUESTED amounts (not used amounts)
-	// This gives us the cost per core-hour or byte-hour that the cluster charges
-	cpuCostPerCoreHour := safeDiv(alloc.CPUCost, cpuCoresRequested*hours)
-	ramCostPerByteHour := safeDiv(alloc.RAMCost, ramBytesRequested*hours)
+	// Calculate cost per unit from the billed core-hours and byte-hours, which are
+	// max(request, usage) over the window. Dividing by the requested amount instead
+	// gives a zero price when nothing is requested and an inflated price when usage
+	// exceeds the request.
+	cpuCostPerCoreHour := safeDiv(alloc.CPUCost, alloc.CPUCoreHours)
+	ramCostPerByteHour := safeDiv(alloc.RAMCost, alloc.RAMByteHours)
 
 	// Current total cost
 	currentTotalCost := alloc.TotalCost()
