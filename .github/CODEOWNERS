@@ -1,29 +1,6 @@
 # Syntax: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# The maintainers own the whole repository. The last matching line wins, so a
+# line added below this one gives its paths a different owner.
 
-/.github/**                                         @opencost/opencost-maintainers
-/justfile                                           @opencost/opencost-maintainers
-Dockerfile*                                         @opencost/opencost-maintainers
-
-/core/pkg/util/apiutil/                             @opencost/opencost-maintainers
-/pkg/util/httpserver/                               @opencost/opencost-maintainers
-/pkg/mcp/server.go                                  @opencost/opencost-maintainers
-
-/pkg/cloud/authorizer.go                            @opencost/opencost-maintainers
-/pkg/cloud/*/authorizer.go                          @opencost/opencost-maintainers
-/pkg/cloud/aws/webidentity.go                       @opencost/opencost-maintainers
-/pkg/cloud/azure/storageauthorizer.go               @opencost/opencost-maintainers
-/pkg/cloud/config/                                  @opencost/opencost-maintainers
-
-/core/pkg/storage/http.go                           @opencost/opencost-maintainers
-/core/pkg/storage/s3storage.go                      @opencost/opencost-maintainers
-/core/pkg/storage/gcsstorage.go                     @opencost/opencost-maintainers
-/core/pkg/storage/azurestorage.go                   @opencost/opencost-maintainers
-/core/pkg/storage/clusterstorage.go                 @opencost/opencost-maintainers
-
-/core/pkg/nodestats/                                @opencost/opencost-maintainers
-/pkg/costmodel/nodeclientconfig.go                  @opencost/opencost-maintainers
-/pkg/env/nodestats.go                               @opencost/opencost-maintainers
-
-/modules/prometheus-source/pkg/prom/config.go       @opencost/opencost-maintainers
-/modules/prometheus-source/pkg/prom/prom.go         @opencost/opencost-maintainers
-/modules/prometheus-source/pkg/env/promenv.go       @opencost/opencost-maintainers
+*       @opencost/opencost-maintainers
