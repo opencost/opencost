@@ -35,7 +35,7 @@ func ValidateNoWorkload(req NoWorkloadRequest) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if len(asList(data)) != 0 {
+		if reportsAllocation(data) {
 			return "", fmt.Errorf("%s: an allocation was reported although nothing ran", name)
 		}
 	}
@@ -123,4 +123,15 @@ func readData(dir, name string) (any, error) {
 		return nil, fmt.Errorf("%s: query did not succeed", name)
 	}
 	return asMap(document)["data"], nil
+}
+
+// reportsAllocation is true when any allocation set holds a row. The API answers an
+// empty day with one empty set ([{}]), not with an empty list.
+func reportsAllocation(data any) bool {
+	for _, set := range asList(data) {
+		if len(asMap(set)) != 0 {
+			return true
+		}
+	}
+	return false
 }

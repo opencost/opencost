@@ -39,7 +39,7 @@ func allocation(end string, cpu, ram float64) map[string]any {
 func TestTimeWindowsShortHourlyResponse(t *testing.T) {
 	root := t.TempDir()
 	writeJSON(t, filepath.Join(root, "allocation-hourly.json"), map[string]any{"code": 200, "data": []any{}})
-	writeJSON(t, filepath.Join(root, "summary-hourly.json"), map[string]any{"code": 200, "data": map[string]any{"sets": []any{}}})
+	writeJSON(t, filepath.Join(root, "summary-hourly.json"), map[string]any{"code": 200, "data": map[string]any{"sets": []any{map[string]any{"allocations": map[string]any{}}}}})
 	expected := loadExpected(t, filepath.Join("..", "..", "baseline.json"))
 	err := CheckTimeWindows(root, time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), expected)
 	if err == nil || !strings.Contains(err.Error(), "expected 24 hourly sets") {
@@ -349,7 +349,7 @@ func writeEmptyDay(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range []string{"allocation.json", "allocation-namespace.json", "allocation-node.json", "allocation-idle-cluster.json"} {
-		writeJSON(t, filepath.Join(dir, name), map[string]any{"code": 200, "data": []any{}})
+		writeJSON(t, filepath.Join(dir, name), map[string]any{"code": 200, "data": []any{map[string]any{}}})
 	}
 	writeJSON(t, filepath.Join(dir, "allocation-idle-cluster.json"), map[string]any{"code": 200, "data": []any{nil}})
 	for _, name := range []string{"summary.json", "summary-namespace.json"} {
