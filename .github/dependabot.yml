@@ -2,24 +2,51 @@ version: 2
 updates:
   # Dependencies listed in go.mod
   - package-ecosystem: "gomod"
-    directory: "/" # Location of package manifests
+    directories:
+      - "/"
+      - "/core"
+      - "/modules/collector-source"
+      - "/modules/prometheus-source"
+      - "/modules/pricing/basic"
+      - "/modules/pricing/public"
     schedule:
       interval: "weekly"
-  - package-ecosystem: "gomod"
-    directory: "/core" # Location of package manifests
-    schedule:
-      interval: "weekly"
-  - package-ecosystem: "gomod"
-    directory: "/modules/collector-source" # Location of package manifests
-    schedule:
-      interval: "weekly"
-  - package-ecosystem: "gomod"
-    directory: "/modules/prometheus-source" # Location of package manifests
-    schedule:
-      interval: "weekly"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    # Majors match no group, so each gets its own PR.
+    # Patch updates are auto-merged by .github/workflows/dependabot-auto-merge.yaml.
+    groups:
+      # Security updates ignore the groups below unless a group sets applies-to: security-updates. Without
+      # this group, Dependabot opens one PR per advisory per directory. Dependabot security updates also
+      # ignore cooldown and open-pull-requests-limit.
+      go-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      k8s:
+        patterns: ["k8s.io/*"]
+      # Dependabot puts a dependency in the most specific group it matches, and update-types counts as
+      # more specific than patterns, so k8s.io/* must be excluded here to stay in the k8s group.
+      go-patch:
+        update-types: ["patch"]
+        exclude-patterns: ["k8s.io/*"]
+      go-minor:
+        update-types: ["minor"]
+        exclude-patterns: ["k8s.io/*"]
 
-  # Dependencies listed in .github/workflows/*.yml
+  # Dependencies listed in .github/workflows/*.yml and the composite actions in .github/actions/*/action.yaml
+  # (every action is pinned to a commit SHA, so Dependabot is what keeps them current)
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    groups:
+      actions-patch:
+        update-types: ["patch"]
+      actions-minor:
+        update-types: ["minor"]
