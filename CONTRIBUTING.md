@@ -150,6 +150,7 @@ End-to-end tests live in [opencost-integration-tests](https://github.com/opencos
 All pull requests must be reviewed before merging. The review process ensures:
 
 ### What reviewers check:
+- **Explanation:** Does the PR, or its walkthrough, explain how the change works and what was and was not tested?
 - **Correctness:** Does the code do what it claims?
 - **Tests:** Are new features and bug fixes covered by tests?
 - **Style:** Does the code follow Go conventions (`gofmt`, `go vet`)?
@@ -184,11 +185,15 @@ Please write a commit message with Fixes Issue # if there is an outstanding issu
 
 Please reach us on [CNCF Slack](https://slack.cncf.io/) in the [#opencost](https://cloud-native.slack.com/archives/C03D56FPD4G) channel or attend the biweekly [OpenCost Working Group community meeting](https://docs.google.com/document/d/1hDl-t7hCNN4MlDoloojTsVH0Mso-9H2p1TYPlmMeSUM/edit) from the [Community Calendar](https://bit.ly/opencost-calendar) to discuss OpenCost development.
 
-## Attaching Evidence to a Pull Request
+## Explaining Your Pull Request
 
-Describe how you tested a change in the pull request's Testing section. If the evidence is too long for that, such as benchmark comparisons, before/after API output, coverage reports or screenshots, you can attach it as a [pull request artifact](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/adding-artifacts-to-a-pull-request), which appears in the PR's **Artifacts** tab. Artifacts are a GitHub public preview that each person must turn on under **Feature preview → Pull Request Artifacts**, so they are optional: summarize the result in the PR description as well, so reviewers without access can still review it.
+A pull request should let a reviewer understand what changed, why you did it this way, and what you checked, without reconstructing that from the diff. Fill in every section of the pull request template, including the Review Guide.
 
-Artifacts on this repository are public. Do not include credentials, real cost or billing data, or cluster, namespace or account names from real environments.
+For anything beyond a small change, write a walkthrough: the problem, how the change works through the code, the alternatives you considered, behaviour changes, what you tested and did not test, and where reviewers should focus. For cost-model changes, include a worked example with numbers. [AGENTS.md](AGENTS.md#explaining-a-pull-request) has the full outline.
+
+Publish the walkthrough, and evidence such as benchmark comparisons, before/after API output or screenshots, as [pull request artifacts](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/adding-artifacts-to-a-pull-request) in the PR's **Artifacts** tab, and link them from the PR description. Artifacts are a GitHub public preview: authors and reviewers turn them on under **Feature preview → Pull Request Artifacts**. If you can't publish one, put the walkthrough in the PR description instead.
+
+Artifacts on this repository are public. Do not include credentials, real cost or billing data, or cluster, namespace or account names from real environments, and never describe an undisclosed vulnerability (see [SECURITY.md](SECURITY.md)).
 
 ## Third Party Attributions
 

@@ -8,6 +8,8 @@
 <!-- Describe any user-facing changes. Is this a breaking change? Is there backwards compatibility? -->
 
 ## Testing
-<!-- Describe how you tested your changes: unit tests, manual tests, integration tests, etc. -->
+<!-- Describe how you tested your changes: unit tests, manual tests, integration tests, etc. Say what you did not test. -->
 <!-- Integration tests: https://github.com/opencost/opencost-integration-tests -->
-<!-- Long evidence (benchmarks, before/after API output, screenshots) can go in this PR's Artifacts tab (GitHub preview). Summarize the result here too, and include no credentials or real cost data. -->
+
+## Review Guide
+<!-- How the change works, why you chose this approach, and where reviewers should focus. For larger changes, publish a `walkthrough` PR artifact (see CONTRIBUTING.md) and link it here. -->
