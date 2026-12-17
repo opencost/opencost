@@ -171,13 +171,15 @@ func RewriteKubeconfig(raw, name string) (string, error) {
 // CheckNodeResources requires the node's capacity and allocatable to equal want.
 func CheckNodeResources(nodeJSON []byte, want map[string]string) error {
 	var observed struct {
-		Status map[string]map[string]string `json:"status"`
+		Status struct {
+			Capacity    map[string]string `json:"capacity"`
+			Allocatable map[string]string `json:"allocatable"`
+		} `json:"status"`
 	}
 	if err := json.Unmarshal(nodeJSON, &observed); err != nil {
 		return err
 	}
-	for _, key := range []string{"capacity", "allocatable"} {
-		got := observed.Status[key]
+	for _, got := range []map[string]string{observed.Status.Capacity, observed.Status.Allocatable} {
 		if len(got) != len(want) {
 			return errors.New("simulated node capacity does not match the baseline fixture")
 		}

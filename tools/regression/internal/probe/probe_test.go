@@ -153,7 +153,7 @@ func TestRewriteKubeconfig(t *testing.T) {
 func TestCheckNodeResources(t *testing.T) {
 	want := map[string]string{"cpu": "2", "memory": "4Gi", "pods": "110"}
 	node := func(capacity, allocatable string) []byte {
-		return []byte(`{"status":{"capacity":` + capacity + `,"allocatable":` + allocatable + `}}`)
+		return []byte(`{"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.1"}],"conditions":[{"type":"Ready","status":"True"}],"capacity":` + capacity + `,"allocatable":` + allocatable + `,"nodeInfo":{"kubeletVersion":"v1.33.0"}}}`)
 	}
 	exact := `{"cpu":"2","memory":"4Gi","pods":"110"}`
 	if err := CheckNodeResources(node(exact, exact), want); err != nil {
