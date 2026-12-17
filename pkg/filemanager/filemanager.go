@@ -256,18 +256,24 @@ func (s *SystemFile) Upload(ctx context.Context, f *os.File) error {
 	if err != nil {
 		return err
 	}
-	tmpFilePath := filepath.Join(filepath.Dir(s.filePath), fmt.Sprintf(".tmp-%d", time.Now().UnixNano()))
-	tmpF, err := os.Create(tmpFilePath)
+	// both files are opened through an os.Root at the export directory, so neither can be written outside it
+	root, err := os.OpenRoot(filepath.Dir(s.filePath))
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmpF.Name())
+	defer root.Close()
+	tmpName := fmt.Sprintf(".tmp-%d", time.Now().UnixNano())
+	tmpF, err := root.Create(tmpName)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmpName)
 	defer tmpF.Close()
 	_, err = io.Copy(tmpF, f)
 	if err != nil {
 		return err
 	}
-	err = os.Rename(tmpF.Name(), s.filePath)
+	err = root.Rename(tmpName, filepath.Base(s.filePath))
 	if err != nil {
 		return err
 	}

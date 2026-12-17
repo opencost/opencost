@@ -1582,3 +1582,31 @@ func TestFileControllerStorage_SavePrivate(t *testing.T) {
 		t.Error("expected error saving into a missing directory")
 	}
 }
+
+// Saves are confined to the storage's directory.
+func TestFileControllerStorageStaysInDir(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+
+	inside := &FileControllerStorage{dir: dir, path: filepath.Join(dir, "statuses.json")}
+	if err := inside.save(Statuses{}); err != nil {
+		t.Fatalf("save inside the directory: %s", err)
+	}
+
+	for _, path := range []string{
+		filepath.Join(outside, "statuses.json"),
+		filepath.Join(dir, "..", filepath.Base(outside), "statuses.json"),
+	} {
+		storage := &FileControllerStorage{dir: dir, path: path}
+		if err := storage.save(Statuses{}); err == nil {
+			t.Errorf("expected an error saving to %s outside %s", path, dir)
+		}
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		t.Errorf("%s was written outside the directory", e.Name())
+	}
+}

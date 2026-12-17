@@ -48,3 +48,36 @@ func Test_NewFileManager(t *testing.T) {
 		require.Equal(t, "test-content", string(data))
 	})
 }
+
+// The local export is written through a temporary file in the export directory, which is renamed
+// over the target and leaves nothing else behind.
+func TestSystemFileUploadLeavesOnlyTheTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "export.csv")
+	fm := NewSystemFile(target)
+
+	for _, content := range []string{"first", "second"} {
+		src, err := os.CreateTemp(t.TempDir(), "upload-*")
+		require.NoError(t, err)
+		_, err = src.WriteString(content)
+		require.NoError(t, err)
+		require.NoError(t, fm.Upload(context.TODO(), src))
+		src.Close()
+
+		got, err := os.ReadFile(target)
+		require.NoError(t, err)
+		require.Equal(t, content, string(got))
+	}
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "only the export file may remain in the export directory")
+}
+
+func TestSystemFileUploadMissingDirectory(t *testing.T) {
+	fm := NewSystemFile(filepath.Join(t.TempDir(), "missing", "export.csv"))
+	src, err := os.CreateTemp(t.TempDir(), "upload-*")
+	require.NoError(t, err)
+	defer src.Close()
+	require.Error(t, fm.Upload(context.TODO(), src))
+}
