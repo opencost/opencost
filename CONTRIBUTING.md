@@ -186,7 +186,7 @@ Please reach us on [CNCF Slack](https://slack.cncf.io/) in the [#opencost](https
 
 ## Attaching Evidence to a Pull Request
 
-Describe how you tested a change in the pull request's Testing section. If the evidence is too long for that, such as benchmark comparisons, before/after API output, coverage reports or screenshots, you can attach it as a [pull request artifact](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/adding-artifacts-to-a-pull-request), which appears in the PR's **Artifacts** tab. Artifacts are a GitHub public preview with access granted per user, so they are optional: summarize the result in the PR description as well, so reviewers without access can still review it.
+Describe how you tested a change in the pull request's Testing section. If the evidence is too long for that, such as benchmark comparisons, before/after API output, coverage reports or screenshots, you can attach it as a [pull request artifact](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/adding-artifacts-to-a-pull-request), which appears in the PR's **Artifacts** tab. Artifacts are a GitHub public preview that each person must turn on under **Feature preview → Pull Request Artifacts**, so they are optional: summarize the result in the PR description as well, so reviewers without access can still review it.
 
 Artifacts on this repository are public. Do not include credentials, real cost or billing data, or cluster, namespace or account names from real environments.
 
