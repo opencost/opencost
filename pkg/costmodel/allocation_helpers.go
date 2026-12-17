@@ -1727,17 +1727,22 @@ func applyLoadBalancersToPods(window opencost.Window, podMap map[podKey]*pod, lb
 				hours = allocHours[alloc]
 			}
 
+			var share float64
+			if hours > 0 {
+				share = lb.TotalCost * hours / totalHours
+			}
+
 			if alloc.LoadBalancers == nil {
 				alloc.LoadBalancers = opencost.LbAllocations{}
 			}
 
 			if _, found := alloc.LoadBalancers[sKey.String()]; found {
-				alloc.LoadBalancers[sKey.String()].Cost += alloc.LoadBalancerCost
+				alloc.LoadBalancers[sKey.String()].Cost += share
 				alloc.LoadBalancers[sKey.String()].Hours += hours
 			} else {
 				alloc.LoadBalancers[sKey.String()] = &opencost.LbAllocation{
 					Service: sKey.Namespace + "/" + sKey.Service,
-					Cost:    alloc.LoadBalancerCost,
+					Cost:    share,
 					Private: lb.Private,
 					Ip:      lb.Ip,
 					Hours:   hours,
