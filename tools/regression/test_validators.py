@@ -30,17 +30,19 @@ class TruncationSignatureTest(unittest.TestCase):
 
 
 class NativeTargetHourTest(unittest.TestCase):
-    def test_target_leaves_setup_time_before_the_hour_begins(self):
+    def test_target_leaves_setup_time_and_stays_inside_the_replayed_day(self):
         utc = bingen_native.datetime.timezone.utc
         datetime = bingen_native.datetime.datetime
         for now, want in (
             (datetime(2026, 12, 16, 10, 5, tzinfo=utc), datetime(2026, 12, 16, 11, 0, tzinfo=utc)),
             (datetime(2026, 12, 16, 10, 49, 59, tzinfo=utc), datetime(2026, 12, 16, 11, 0, tzinfo=utc)),
             (datetime(2026, 12, 16, 10, 50, 1, tzinfo=utc), datetime(2026, 12, 16, 12, 0, tzinfo=utc)),
-            (datetime(2026, 12, 16, 22, 30, tzinfo=utc), datetime(2026, 12, 17, 1, 0, tzinfo=utc)),
-            (datetime(2026, 12, 16, 23, 15, tzinfo=utc), datetime(2026, 12, 17, 1, 0, tzinfo=utc)),
-            (datetime(2026, 12, 16, 23, 59, tzinfo=utc), datetime(2026, 12, 17, 1, 0, tzinfo=utc)),
             (datetime(2026, 12, 16, 0, 5, tzinfo=utc), datetime(2026, 12, 16, 1, 0, tzinfo=utc)),
+            (datetime(2026, 12, 16, 21, 49, tzinfo=utc), datetime(2026, 12, 16, 22, 0, tzinfo=utc)),
+            (datetime(2026, 12, 16, 21, 51, tzinfo=utc), None),
+            (datetime(2026, 12, 16, 22, 30, tzinfo=utc), None),
+            (datetime(2026, 12, 16, 23, 15, tzinfo=utc), None),
+            (datetime(2026, 12, 16, 23, 59, tzinfo=utc), None),
         ):
             with self.subTest(now=now):
                 self.assertEqual(bingen_native.target_hour_start(now), want)

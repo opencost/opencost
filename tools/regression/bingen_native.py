@@ -70,23 +70,36 @@ SETUP_MARGIN = datetime.timedelta(minutes=10)
 
 
 def target_hour_start(now):
-    """Start of the hour the native check observes.
+    """Start of the hour the native check observes, or None when no suitable hour remains in now's UTC day.
 
     Setup must finish before the hour begins, so a start inside the last SETUP_MARGIN of an hour skips that hour.
-    The replay covers one UTC day, so the first and last hours of a day are skipped as well: the agent initializes
-    from data before the target hour (absent at 00:00) and keeps exporting windows after it (beyond the replay at 23:00).
+    The replay covers one UTC day: the agent initializes from samples at the time it starts, so the target must be
+    on the same UTC day as now, and its first and last hours are skipped (00:00 has no earlier history to initialize
+    from; 23:00 ends at midnight, when newly exported windows extend beyond the replay).
     """
     start = now.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
-    while start - now < SETUP_MARGIN or start.hour in (0, 23):
+    while start - now < SETUP_MARGIN:
         start += datetime.timedelta(hours=1)
+    if start.date() != now.date() or start.hour == 23:
+        return None
     return start
+
+
+def wait_for_target_hour():
+    """Return the target hour start, first sleeping into the next UTC day when today has no suitable hour left."""
+    while True:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        start = target_hour_start(now)
+        if start is not None:
+            return now, start
+        tomorrow = (now + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=30, microsecond=0)
+        time.sleep((tomorrow - now).total_seconds())
 
 
 def check_native(run, env, create, containers, cluster_name, network, temporary, output, images,
                  image_tag, source, stats, fixture_path, decoder, objects):
     """Seed simulated telemetry, wait for the native controller, and validate its completed export."""
-    now = datetime.datetime.now(datetime.timezone.utc)
-    start = target_hour_start(now)
+    now, start = wait_for_target_hour()
     end = start + datetime.timedelta(hours=1)
     replay_anchor = ((end - datetime.timedelta(microseconds=1)) + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     anchor = replay_anchor.strftime("%Y-%m-%dT%H:%M:%SZ")
