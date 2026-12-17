@@ -10,3 +10,7 @@
 ## Testing
 <!-- Describe how you tested your changes: unit tests, manual tests, integration tests, etc. -->
 <!-- Integration tests: https://github.com/opencost/opencost-integration-tests -->
+
+## Security
+<!-- The questions to answer are under "Security considerations" in https://github.com/opencost/opencost/blob/develop/docs/design-proposal-template.md -->
+- [ ] I have checked whether this change affects authentication, credentials, network exposure or the parsing of untrusted input, and described any effect above.
