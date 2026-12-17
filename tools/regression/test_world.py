@@ -6,40 +6,11 @@ import unittest
 from pathlib import Path
 
 import validate_world
-import world as worldlib
 
 HERE = Path(__file__).resolve().parent
 ANCHOR = datetime.datetime(2026, 12, 17, tzinfo=datetime.timezone.utc)
 # Real output of the world-lifecycle scenario against the Prometheus source.
 CAPTURE = HERE / 'testdata' / 'world-lifecycle'
-
-
-class WorldTest(unittest.TestCase):
-    def test_colliding_label_keys_keep_both_values_with_a_conflict_suffix(self):
-        # Sanitization of 'app.kubernetes.io/name' and 'app_kubernetes_io_name' collides.
-        labels = worldlib.sanitized_labels({'app.kubernetes.io/name': 'a', 'app_kubernetes_io_name': 'b'})
-        self.assertEqual(labels, {'label_app_kubernetes_io_name': 'a', 'label_app_kubernetes_io_name_conflict1': 'b'})
-
-    def test_pod_cost_is_hours_times_the_larger_of_request_and_usage_times_price(self):
-        pod = {'active': [24, 12], 'cpu_request': 0.25, 'cpu_usage': 0.5, 'memory_request': 2 * 2**30, 'memory_usage': 2**30}
-        cost = worldlib.pod_cost(pod, {'cpu_price': 0.04, 'memory_price': 0.01})
-        self.assertAlmostEqual(cost['cpu'], 12 * 0.5 * 0.04)
-        self.assertAlmostEqual(cost['ram'], 12 * 2 * 0.01)
-        self.assertEqual(cost['gpu'], 0)
-
-    def test_openmetrics_replay_has_one_sample_per_step_and_ends_with_eof(self):
-        world = json.loads((CAPTURE / 'world.json').read_text(encoding='utf-8'))
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / 'replay.om'
-            worldlib.emit_openmetrics(world, int(ANCHOR.timestamp()), output)
-            lines = output.read_text(encoding='utf-8').splitlines()
-        self.assertEqual(lines[-1], '# EOF')
-        steady = [line for line in lines if line.startswith('container_cpu_usage_seconds_total') and 'pod="steady"' in line]
-        self.assertEqual(len(steady), 24 * 12 + 1)  # both ends of the window are sampled
-        reborn_uids = {pod['uid'] for pod in world['pods'] if pod['name'] == 'reborn'}
-        self.assertEqual(len(reborn_uids), 2)
-        for uid in reborn_uids:
-            self.assertTrue(any(f'uid="{uid}"' in line for line in lines))
 
 
 class ValidateWorldTest(unittest.TestCase):

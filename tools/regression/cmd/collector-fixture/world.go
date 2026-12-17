@@ -18,7 +18,7 @@ import (
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
 )
 
-// resolvedWorld is the multi-object replay input written by tools/regression/world.py.
+// resolvedWorld is the multi-object replay input that replay.Resolve in tools/regression/internal/replay produces.
 type resolvedWorld struct {
 	ResolutionSeconds int `json:"resolution_seconds"`
 	Days              int `json:"days"`
