@@ -10,94 +10,19 @@ import signal
 import subprocess
 import sys
 import time
-import xml.etree.ElementTree as ET
 from pathlib import Path
-
-from scenarios import LOOPED_SCENARIOS, PROMETHEUS_ONLY_WORLD_SCENARIOS
 
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
-def check_names(case, source):
-    """Names of the cluster checks that must all succeed for one case and source.
-
-    A case lists either `scenarios`, whose check names derive from the scenario, or
-    `checks`, explicit names for checks the scenario naming cannot express, such as a
-    negative control and its restored run. `{source}` expands to the data source.
-    """
-    if "checks" in case:
-        return [name.format(source=source) for name in case["checks"]]
-    return ["cluster-" + source + ("" if scenario == "baseline" else "-" + scenario) for scenario in case["scenarios"]]
+def go_matrix(*args):
+    return subprocess.run(["go", "run", "./tools/regression/cmd/check-matrix", *args], cwd=ROOT, check=False)
 
 
-def matrix_results(matrix, checks):
-    by_name = {check["name"]: check for check in checks}
-    if len(by_name) != len(checks):
-        raise ValueError("duplicate check names cannot establish matrix coverage")
-    observed = []
-    for case in matrix["cases"]:
-        for source in case.get("unsupported", []):
-            observed.append({"id": case["id"], "source": source, "status": "unsupported", "checks": []})
-        if case["status"] != "implemented":
-            continue
-        if bool(case.get("scenarios")) == bool(case.get("checks")):
-            raise ValueError(f"implemented case {case['id']} needs exactly one of scenarios or checks")
-        for source in case["owners"]:
-            names = check_names(case, source)
-            if any(name not in by_name for name in names):
-                status = "missing"
-            elif any(by_name[name]["exitCode"] != 0 for name in names):
-                status = "failed"
-            elif case.get("bingenOutputs"):
-                actual = [item for name in names for item in by_name[name].get("bingenResults", []) if item.get("source") == source and item.get("output") in case["bingenOutputs"]]
-                if len(actual) != len(case["bingenOutputs"]) or {item["output"] for item in actual} != set(case["bingenOutputs"]):
-                    status = "missing"
-                elif any(item["status"] == "failed" for item in actual):
-                    status = "failed"
-                elif any(item["status"] == "expected-failure" for item in actual):
-                    status = "expected-failure"
-                elif all(item["status"] == "passed" for item in actual):
-                    status = "passed"
-                else:
-                    status = "failed"
-            elif any(by_name[name].get("expectedFailures") for name in names):
-                status = "expected-failure"
-            else:
-                status = "passed"
-            observed.append({"id": case["id"], "source": source, "status": status, "checks": names})
-    output_results = [{"check": check["name"], **result} for check in checks for result in check.get("bingenResults", [])]
-    return {"results": observed, "bingenOutputs": output_results}
-
-
-def build_junit(results, uncovered, mandatory_uncovered, unsupported):
-    expected_failures = sum(len(item.get("expectedFailures", [])) for item in results)
-    bingen = [case for item in results for case in item.get("bingenResults", [])]
-    suite = ET.Element("testsuite", name="opencost-regression-incomplete", tests=str(len(results) + expected_failures + len(bingen) + len(uncovered) + len(mandatory_uncovered) + len(unsupported)), failures=str(sum(item["exitCode"] != 0 for item in results) + sum(case["status"] == "failed" for case in bingen) + len(mandatory_uncovered)), skipped=str(expected_failures + sum(case["status"] == "expected-failure" for case in bingen) + len(uncovered) + len(unsupported)))
-    for item in results:
-        case = ET.SubElement(suite, "testcase", name=item["name"], time=str(item["elapsedSeconds"]))
-        if item["exitCode"]:
-            ET.SubElement(case, "failure", message=f"exit {item['exitCode']}; see {item['log']}")
-        for failure in item.get("expectedFailures", []):
-            expected_case = ET.SubElement(suite, "testcase", name=f"{item['name']}: {failure['issue']}")
-            ET.SubElement(expected_case, "skipped", message=failure["assertion"])
-        for result in item.get("bingenResults", []):
-            output_case = ET.SubElement(suite, "testcase", name=f"{item['name']}: bingen-{result['output']}/{result['source']}")
-            if result["status"] == "expected-failure":
-                ET.SubElement(output_case, "skipped", message=result["detail"])
-            elif result["status"] == "failed":
-                ET.SubElement(output_case, "failure", message=result["detail"])
-    for name in mandatory_uncovered:
-        missing_case = ET.SubElement(suite, "testcase", name=f"required: {name}")
-        ET.SubElement(missing_case, "failure", message="Required output is not implemented")
-    for name in uncovered:
-        uncovered_case = ET.SubElement(suite, "testcase", name=f"uncovered: {name}")
-        ET.SubElement(uncovered_case, "skipped", message="Not implemented")
-    for name in unsupported:
-        unsupported_case = ET.SubElement(suite, "testcase", name=f"unsupported: {name}")
-        ET.SubElement(unsupported_case, "skipped", message="Unsupported source and output combination")
-    return ET.ElementTree(suite)
+def write_checks(output, started, results):
+    (output / "checks.json").write_text(json.dumps({"elapsedSeconds": round(time.monotonic() - started, 3), "checks": results}, indent=2) + "\n", encoding="utf-8")
 
 
 def main():
@@ -132,9 +57,6 @@ def main():
     baseline_pool = None
     interrupted = None
     results = []
-    uncovered = []
-    mandatory_uncovered = []
-    unsupported = []
     started = time.monotonic()
 
     def on_signal(signum, _frame):
@@ -270,19 +192,13 @@ def main():
             baseline_pool.shutdown()
             baseline_pool = None
         matrix_path = output / "matrix-results.json"
-        matrix = json.loads((HERE / "matrix.json").read_text(encoding="utf-8"))
-        matrix_path.write_text(json.dumps(matrix_results(matrix, results), indent=2) + "\n", encoding="utf-8")
-        matrix_command = [sys.executable, str(HERE / "check_matrix.py"), "--results", str(matrix_path)]
+        write_checks(output, started, results)
+        if go_matrix("derive", "--checks", str(output / "checks.json"), "--output", str(matrix_path)).returncode != 0:
+            raise RuntimeError("matrix result derivation failed")
+        matrix_command = ["go", "run", "./tools/regression/cmd/check-matrix", "gate", "--results", str(matrix_path)]
         if args.implemented_only:
             matrix_command.append("--implemented-only")
         check("required-matrix", matrix_command)
-        for case in matrix["cases"]:
-            if case["status"] != "implemented":
-                for source in case["owners"]:
-                    target = mandatory_uncovered if case.get("mandatory", False) else uncovered
-                    target.append(f"{case['id']}/{source}")
-            for source in case.get("unsupported", []):
-                unsupported.append(f"{case['id']}/{source}")
     except InterruptedError as error:
         results.append({"name": "interrupted", "exitCode": 1, "elapsedSeconds": 0, "log": str(error)})
     except Exception as error:
@@ -300,8 +216,8 @@ def main():
             baseline_pool.shutdown(wait=True, cancel_futures=True)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-        (output / "checks.json").write_text(json.dumps({"elapsedSeconds": round(time.monotonic() - started, 3), "checks": results}, indent=2) + "\n", encoding="utf-8")
-        build_junit(results, uncovered, mandatory_uncovered, unsupported).write(output / "junit.xml", encoding="utf-8", xml_declaration=True)
+        write_checks(output, started, results)
+        go_matrix("junit", "--checks", str(output / "checks.json"), "--output", str(output / "junit.xml"))
     if interrupted is not None or any(item["exitCode"] for item in results):
         raise SystemExit("Local regression failed or required scenarios remain unimplemented")
 
