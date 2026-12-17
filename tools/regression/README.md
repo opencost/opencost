@@ -1,6 +1,10 @@
 # Local regression suite
 
-The initial CI gate runs the implemented scenarios, not the complete regression matrix. `matrix.json` records 73 cases: 60 mapped and 13 not yet implemented, including five mandatory Bingen output cases among those mapped. Missing or failed implemented checks and unimplemented mandatory cases fail the gate, even with `--implemented-only`. Other unimplemented cases are reported as skipped, not passed; narrowly identified known defects are recorded as expected failures. This is not full matrix coverage.
+The CI gate runs every scenario in the regression matrix. `matrix.json` records 73 cases, all implemented, including five mandatory Bingen output cases. Missing or failed checks fail the gate. Narrowly identified known defects are recorded as expected failures, and cases a source cannot express are marked unsupported for that source.
+
+Multi-object scenarios (lifecycle, metadata, storage, GPU exporter labels, tenancy and the CSV new day) are described by a `world-*.json` fixture. `world_probe.py` turns it into real Kubernetes objects (namespaces, claims, pods, a Deployment, a CronJob and its Job), reads back the real UIDs into `world.json`, and generates the same cluster state for both sources: `world.py` writes the Prometheus replay and `cmd/collector-fixture --world` writes the Collector WAL. `validate_world.py` checks the results against costs worked out independently from the fixture. The two tenancy scenarios run on Prometheus only, because one Collector store holds one cluster.
+
+World-scenario observations: Deployment attribution comes from `deployment_match_labels`, not ReplicaSet ownership; reading the default `cluster_id` label on series that only carry another cluster label mixes clusters; the Collector fixture ignores duplicate volume updates because a duplicate within one update set inflates the volume cost.
 
 After separately staging the pinned images, binaries and Go module cache, the initial CI subset can be exercised with a dedicated Docker daemon and a private workspace visible to that daemon:
 

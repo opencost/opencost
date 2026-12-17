@@ -191,7 +191,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-lifecycle"
+      ],
+      "notes": "A pod the API server reports Succeeded stops costing at the instant its telemetry ends."
     },
     {
       "id": "lifecycle-deleted",
@@ -200,7 +204,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-lifecycle"
+      ],
+      "notes": "A deleted pod is priced only for the interval it was observed."
     },
     {
       "id": "lifecycle-uid-recreation",
@@ -209,7 +217,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-lifecycle"
+      ],
+      "notes": "A pod recreated under the same name keeps one allocation per UID; the two intervals meet without overlap."
     },
     {
       "id": "metadata-pod-labels",
@@ -266,7 +278,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-metadata"
+      ],
+      "notes": "Labels whose sanitized names collide both survive, the second with a _conflict suffix as kube-state-metrics writes it."
     },
     {
       "id": "metadata-deployment-replicaset",
@@ -275,7 +291,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-metadata"
+      ],
+      "notes": "Pods of a real Deployment and ReplicaSet are attributed through the Deployment's match labels."
     },
     {
       "id": "metadata-job-cronjob",
@@ -284,7 +304,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-metadata"
+      ],
+      "notes": "A Job owned by a CronJob is reported under the CronJob's name with kind job."
     },
     {
       "id": "queries-namespace-aggregation",
@@ -451,7 +475,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-storage"
+      ],
+      "notes": "One volume mounted by two pods is split between them and priced once in total."
     },
     {
       "id": "storage-unmounted-pv",
@@ -460,7 +488,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-storage"
+      ],
+      "notes": "A bound but unmounted claim is charged to its namespace's unmounted pod and a claimless volume to the cluster's."
     },
     {
       "id": "storage-deduplication",
@@ -469,7 +501,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-storage"
+      ],
+      "notes": "Prometheus averages a volume reported by two exporters, so it is priced once. The Collector reads each object from one informer, so its WAL has no second exporter and the check covers per-scrape repetition only."
     },
     {
       "id": "storage-requested-versus-used",
@@ -590,7 +626,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-gpu-labels"
+      ],
+      "notes": "Two pods on two GPUs keep their own usage when the DCGM exporter labels carry device, UUID and model."
     },
     {
       "id": "time-tenancy-hour-day",
@@ -644,19 +684,31 @@
       "id": "time-tenancy-colliding-clusters",
       "group": "time-tenancy",
       "owners": [
-        "prometheus",
-        "collector"
+        "prometheus"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-tenancy-colliding"
+      ],
+      "notes": "Only the Prometheus source has a cluster label; one Collector store holds one cluster.",
+      "unsupported": [
+        "collector"
+      ]
     },
     {
       "id": "time-tenancy-custom-cluster-label",
       "group": "time-tenancy",
       "owners": [
-        "prometheus",
-        "collector"
+        "prometheus"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-tenancy-custom-label"
+      ],
+      "notes": "Only the Prometheus source reads PROM_CLUSTER_ID_LABEL.",
+      "unsupported": [
+        "collector"
+      ]
     },
     {
       "id": "output-failure-csv-disabled",
@@ -737,7 +789,11 @@
         "prometheus",
         "collector"
       ],
-      "status": "unimplemented"
+      "status": "implemented",
+      "scenarios": [
+        "world-csv-new-day"
+      ],
+      "notes": "A previously exported day is kept verbatim and the next completed day is appended once. The Collector may also add the incomplete current day, recorded as issue #4374."
     },
     {
       "id": "output-failure-csv-incomplete-day",
