@@ -50,6 +50,10 @@ def main():
     parser.add_argument("--bingen-export", type=Path, help="Linux binary for completed-window production exports")
     parser.add_argument("--bingen-inspect", type=Path, help="Linux typed Bingen decoder")
     parser.add_argument("--native-replay-agent", type=Path, help="Linux replay-only agent for native KubeModel validation")
+    parser.add_argument("--validate-baseline", type=Path, help="Linux binary for the daily baseline validator; omit to use go run")
+    parser.add_argument("--validate-no-workload", type=Path, help="Linux binary for the empty-workload validator; omit to use go run")
+    parser.add_argument("--validate-time-windows", type=Path, help="Linux binary for the hour and day window validator; omit to use go run")
+    parser.add_argument("--validate-world", type=Path, help="Linux binary for the multi-object world validator; omit to use go run")
     parser.add_argument("--omit-cpu-usage", action="store_true", help="negative control: remove raw CPU usage from replay")
     parser.add_argument("--zero-collector-cpu", action="store_true", help="negative control: change the Collector CPU counter")
     parser.add_argument("--csv-labels", action="store_true", help="check all-label JSON and selected label columns")
@@ -179,8 +183,9 @@ def main():
                          args.collector_fixture.resolve(strict=True) if args.collector_fixture else None,
                          args.omit_cpu_usage, args.zero_collector_cpu, args.csv_labels, args.restart_check, containers, image_tags, args.scenario,
                          args.bingen_export.resolve(strict=True) if args.bingen_export else None,
-             args.bingen_inspect.resolve(strict=True) if args.bingen_inspect else None,
-                         args.native_replay_agent.resolve(strict=True) if args.native_replay_agent else None)
+                         args.bingen_inspect.resolve(strict=True) if args.bingen_inspect else None,
+                         args.native_replay_agent.resolve(strict=True) if args.native_replay_agent else None,
+                         {name: getattr(args, name.replace("-", "_")).resolve(strict=True) for name in ("validate-baseline", "validate-no-workload", "validate-time-windows", "validate-world") if getattr(args, name.replace("-", "_"))})
         finally:
             for container in containers:
                 logs = subprocess.run(("docker", "logs", container), env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

@@ -76,6 +76,13 @@ if go build -p 1 -o /results/bingen-inspect ./tools/regression/cmd/bingen-inspec
 else
   printf 'build-bingen-inspect\t1\n' >> /results/status.tsv
 fi
+for validator in validate-baseline validate-no-workload validate-time-windows validate-world; do
+  if go build -p 1 -o "/results/$validator" "./tools/regression/cmd/$validator" > "/results/build-$validator.log" 2>&1; then
+    printf 'build-%s\t0\n' "$validator" >> /results/status.tsv
+  else
+    printf 'build-%s\t1\n' "$validator" >> /results/status.tsv
+  fi
+done
 printf '%s\n' "$SECONDS" > /results/elapsed-seconds
 if [ -r /sys/fs/cgroup/memory.peak ]; then cat /sys/fs/cgroup/memory.peak > /results/memory-peak-bytes; fi
 if grep -q "$(printf '\t1')$" /results/status.tsv; then exit 1; fi
@@ -132,7 +139,7 @@ def main():
         for line in (output / "status.tsv").read_text(encoding="utf-8").splitlines():
             name, status = line.split("\t")
             statuses.append((name, int(status)))
-        expected = {"network", "format", "build-agent", "build-native-replay-agent", "build-collector-fixture", "build-bingen-export", "build-bingen-inspect"} | {f"{kind}-{module}" for module in ("root", "core", "prometheus", "collector", "pricing-basic", "pricing-public") for kind in ("test", "vet")}
+        expected = {"network", "format", "build-agent", "build-native-replay-agent", "build-collector-fixture", "build-bingen-export", "build-bingen-inspect", "build-validate-baseline", "build-validate-no-workload", "build-validate-time-windows", "build-validate-world"} | {f"{kind}-{module}" for module in ("root", "core", "prometheus", "collector", "pricing-basic", "pricing-public") for kind in ("test", "vet")}
         if {name for name, _ in statuses} != expected or len(statuses) != len(expected):
             raise RuntimeError("unit container did not report every required check exactly once")
         suite = ET.Element("testsuite", name="offline-unit-probe", tests=str(len(statuses)), failures=str(sum(status != 0 for _, status in statuses)))

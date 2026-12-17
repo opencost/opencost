@@ -143,7 +143,9 @@ def main():
                                       "--source-archive", str(archive), "--output", str(output / "python")])
             check("offline-unit", [sys.executable, str(HERE / "offline_unit_probe.py"), "--docker-host", args.docker_host,
                                    "--source-archive", str(archive), "--module-cache", str(cache), "--output", str(unit)])
-        binaries_ready = all((unit / binary).is_file() for binary in ("opencost", "opencost-native-replay", "collector-fixture", "bingen-export", "bingen-inspect"))
+        validator_names = ("validate-baseline", "validate-no-workload", "validate-time-windows", "validate-world")
+        binaries_ready = all((unit / binary).is_file() for binary in ("opencost", "opencost-native-replay", "collector-fixture", "bingen-export", "bingen-inspect", *validator_names))
+        validator_args = [item for name in validator_names for item in (f"--{name}", str(unit / name))]
         if captured and binaries_ready:
             baseline_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
             baseline_futures = []
@@ -159,7 +161,7 @@ def main():
                     command = [sys.executable, str(HERE / "offline_cluster_probe.py"), "--docker-host", args.docker_host,
                         "--daemon-socket", args.daemon_socket, "--source-archive", str(archive), "--agent-binary", str(unit / "opencost"),
                         "--collector-fixture", str(unit / "collector-fixture"), "--stage-dir", str(stage), "--workspace", str(output / name),
-                        "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", source, "--scenario", scenario, *bingen_args]
+                        "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", source, "--scenario", scenario, *validator_args, *bingen_args]
                     if scenario == "baseline":
                         baseline_futures.append(baseline_pool.submit(check, name, command, anchor=anchor))
                     else:
@@ -169,13 +171,13 @@ def main():
             check(name, [sys.executable, str(HERE / "offline_cluster_probe.py"), "--docker-host", args.docker_host,
                 "--daemon-socket", args.daemon_socket, "--source-archive", str(archive), "--agent-binary", str(unit / "opencost"),
                 "--collector-fixture", str(unit / "collector-fixture"), "--stage-dir", str(stage), "--workspace", str(output / name),
-                "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", "prometheus", "--scenario", "prometheus-backend-error"], anchor=anchor)
+                "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", "prometheus", "--scenario", "prometheus-backend-error", *validator_args], anchor=anchor)
             anchor = current_anchor()
             name = "cluster-collector-collector-acquisition"
             check(name, [sys.executable, str(HERE / "offline_cluster_probe.py"), "--docker-host", args.docker_host,
                 "--daemon-socket", args.daemon_socket, "--source-archive", str(archive), "--agent-binary", str(unit / "opencost"),
                 "--collector-fixture", str(unit / "collector-fixture"), "--bingen-inspect", str(unit / "bingen-inspect"), "--stage-dir", str(stage), "--workspace", str(output / name),
-                "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", "collector", "--scenario", "collector-acquisition"], anchor=anchor)
+                "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", "collector", "--scenario", "collector-acquisition", *validator_args], anchor=anchor)
             for source, mutation in (("prometheus", "--omit-cpu-usage"), ("collector", "--zero-collector-cpu")):
                 anchor = current_anchor()
                 for name_suffix, extra, expected_error in (("negative-cpu", [mutation], "expected 0.25000 within 1e-06, got 0.0"), ("restored-cpu", [], None)):
@@ -183,7 +185,7 @@ def main():
                     check(name, [sys.executable, str(HERE / "offline_cluster_probe.py"), "--docker-host", args.docker_host,
                         "--daemon-socket", args.daemon_socket, "--source-archive", str(archive), "--agent-binary", str(unit / "opencost"),
                         "--collector-fixture", str(unit / "collector-fixture"), "--stage-dir", str(stage), "--workspace", str(output / name),
-                        "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", source, "--scenario", "baseline", *extra], expected_error, anchor=anchor)
+                        "--linux-arch", args.linux_arch, "--anchor", anchor, "--source", source, "--scenario", "baseline", *validator_args, *extra], expected_error, anchor=anchor)
         else:
             results.append({"name": "cluster-binaries", "exitCode": 1, "elapsedSeconds": 0, "log": "offline-unit.log"})
         if baseline_pool is not None:

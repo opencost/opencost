@@ -4,6 +4,7 @@ import csv
 import datetime
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -75,13 +76,27 @@ def check_node_price(metrics, metric_name, node_uid, expected):
         raise ValueError(f"emitted {metric_name} price {observed} differs from {expected}")
 
 
-def exercise(run, env, cluster_name, network, client, kubectl, temporary, output, images, agent_binary, anchor, source, collector_fixture, omit_cpu_usage, zero_collector_cpu, csv_labels, restart_check, containers, image_tags, scenario, bingen_export=None, bingen_inspect=None, native_replay_agent=None):
+def validator_argv(validators, name):
+    binary = None if not validators else validators.get(name)
+    if binary:
+        return [str(binary)]
+    return ["go", "run", str(ROOT.parents[1] / "tools" / "regression" / "cmd" / name)]
+
+
+def run_validator(run, env, argv, **kwargs):
+    # A staged binary runs in the probe environment. go run needs the module root and a live module cache, which the probe proxy would block.
+    if argv[0] != "go":
+        return run(*argv, **kwargs)
+    return subprocess.run(argv, cwd=str(ROOT.parents[1]), env=os.environ.copy(), check=True, **kwargs)
+
+
+def exercise(run, env, cluster_name, network, client, kubectl, temporary, output, images, agent_binary, anchor, source, collector_fixture, omit_cpu_usage, zero_collector_cpu, csv_labels, restart_check, containers, image_tags, scenario, bingen_export=None, bingen_inspect=None, native_replay_agent=None, validators=None):
     anchor_time = datetime.datetime.fromisoformat(anchor.replace("Z", "+00:00"))
     if anchor_time.utcoffset() != datetime.timedelta(0) or anchor_time.time() != datetime.time():
         raise ValueError("anchor must be UTC midnight")
     if scenario in WORLD_SCENARIOS:
         from world_probe import exercise_world
-        return exercise_world(run, env, cluster_name, network, client, kubectl, temporary, output, images, agent_binary, anchor, source, collector_fixture, containers, image_tags, scenario)
+        return exercise_world(run, env, cluster_name, network, client, kubectl, temporary, output, images, agent_binary, anchor, source, collector_fixture, containers, image_tags, scenario, validators)
     csv_disabled = scenario == "csv-disabled"
     csv_mode = {"csv-none": "none", "csv-all": "all", "csv-list": "list"}.get(scenario, "both" if csv_labels else "none")
     if scenario == "collector-acquisition" and source != "collector":
@@ -373,7 +388,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         fetch(f"/allocation/summary?window={query}&aggregate=namespace&step=1h&accumulate=false", "summary-hourly.json")
         fetch(f"/allocation?window={hour_window}&aggregate=namespace", "allocation-one-hour.json")
         fetch(f"/allocation/summary?window={query}&aggregate=namespace&step=1d&accumulate=false", "summary-daily.json")
-        run(sys.executable, str(ROOT / "validate_time_windows.py"), "--query-dir", str(output), "--anchor", anchor, "--fixture", str(scenario_fixture))
+        run_validator(run, env, validator_argv(validators, "validate-time-windows") + ["--query-dir", str(output), "--anchor", anchor, "--fixture", str(scenario_fixture)])
     fetch(f"/assets?window={query}", "assets.json")
     fetch("/metrics", "metrics.txt")
     if source == "prometheus":
@@ -666,9 +681,9 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
             time.sleep(2)
         if csv_copy.returncode != 0 and "Could not find the file" not in csv_copy.stderr:
             raise ValueError("CSV copy failed for a reason other than a missing file: " + csv_copy.stderr.strip())
-        run(sys.executable, str(ROOT / "validate_no_workload.py"), "--query-dir", str(output), "--assets", str(output / "assets.json"),
+        run_validator(run, env, validator_argv(validators, "validate-no-workload") + ["--query-dir", str(output), "--assets", str(output / "assets.json"),
             "--metrics", str(output / "metrics.txt"), "--fixture", str(scenario_fixture), "--node-uid", node_uid, "--anchor", anchor,
-            *(["--csv", str(output / "export.csv")] if csv_copy.returncode == 0 else []))
+            *(["--csv", str(output / "export.csv")] if csv_copy.returncode == 0 else [])])
         return
     if csv_disabled:
         logs = run("docker", "logs", agent, capture_output=True, text=True)
@@ -687,7 +702,7 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
             if time.monotonic() >= deadline:
                 raise RuntimeError("native CSV did not appear")
             time.sleep(1)
-    validator = [sys.executable, str(ROOT / "validate_baseline.py"), "--allocation", str(output / "allocation.json"),
+    validator = validator_argv(validators, "validate-baseline") + ["--allocation", str(output / "allocation.json"),
                  "--summary", str(output / "summary.json"), "--metrics", str(output / "metrics.txt"),
                  "--assets", str(output / "assets.json"), "--csv", str(output / "export.csv"), "--anchor", anchor,
                  "--pod-uid", pod_uid, "--node-uid", node_uid, "--container", container,
@@ -713,13 +728,13 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
         control[control.index("--csv") + 1] = str(changed_csv)
         query = control.index("--query-dir")
         del control[query:query + 2]
-        rejected = subprocess.run(control, env=env, capture_output=True, text=True)
+        rejected = subprocess.run(control, cwd=None if control[0] != "go" else str(ROOT.parents[1]), env=env if control[0] != "go" else os.environ.copy(), capture_output=True, text=True)
         (output / "csv-label-rejection.txt").write_text(rejected.stdout + rejected.stderr, encoding="utf-8")
         if rejected.returncode == 0 or "CSV header mismatch" not in rejected.stderr:
             raise ValueError("missing CSV team column did not fail the header assertion")
         control[control.index("--csv") + 1] = str(output / "export.csv")
-        run(*control)
-    run(*validator)
+        run_validator(run, env, control)
+    run_validator(run, env, validator)
     if restart_check and not csv_disabled:
         before_restart = run("docker", "logs", agent, capture_output=True, text=True)
         run("docker", "restart", agent, stdout=subprocess.DEVNULL)

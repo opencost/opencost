@@ -6,18 +6,25 @@ import hashlib
 import json
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 from urllib.parse import quote
 
 import world as worldlib
-from validate_baseline import CSV_HEADER
+from baseline_probe import run_validator, validator_argv
+
+# Native export columns before optional label columns. Kept here so the seed file matches cmd/validate-world.
+CSV_HEADER = [
+    "Date", "Namespace", "Cluster", "ControllerKind", "ControllerName", "Pod", "Container",
+    "CPUCoreUsageAverage", "CPUCoreRequestAverage", "RAMBytesUsageAverage", "RAMBytesRequestAverage",
+    "NetworkReceiveBytes", "NetworkTransferBytes", "GPUs", "PVBytes", "CPUCost", "RAMCost",
+    "NetworkCost", "PVCost", "GPUCost", "TotalCost",
+]
 
 ROOT = Path(__file__).resolve().parent
 
 
-def exercise_world(run, env, cluster_name, network, client, kubectl, temporary, output, images, agent_binary, anchor, source, collector_fixture, containers, image_tags, scenario):
+def exercise_world(run, env, cluster_name, network, client, kubectl, temporary, output, images, agent_binary, anchor, source, collector_fixture, containers, image_tags, scenario, validators=None):
     anchor_time = datetime.datetime.fromisoformat(anchor.replace("Z", "+00:00"))
     fixture_path = ROOT / f"{scenario}.json"
     fixture = worldlib.load_world(fixture_path)
@@ -253,5 +260,5 @@ def exercise_world(run, env, cluster_name, network, client, kubectl, temporary, 
                 if time.monotonic() >= deadline:
                     raise RuntimeError("the CSV exporter did not report an update")
                 time.sleep(2)
-    run(sys.executable, str(ROOT / "validate_world.py"), "--world", str(output / "world.json"), "--fixture", str(fixture_path), "--result-dir", str(output),
-        "--anchor", anchor, "--source", source, "--known-defects", str(output / "expected-failures.jsonl"))
+    run_validator(run, env, validator_argv(validators, "validate-world") + ["--world", str(output / "world.json"), "--fixture", str(fixture_path), "--result-dir", str(output),
+        "--anchor", anchor, "--source", source, "--known-defects", str(output / "expected-failures.jsonl")])

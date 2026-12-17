@@ -28,7 +28,7 @@ if [ "$ZERO_COLLECTOR_CPU" = 1 ]; then set -- "$@" --zero-collector-cpu; fi
 if [ "$BINGEN_EXPORT" = 1 ]; then set -- "$@" --bingen-export "$WORKSPACE/bingen-export"; fi
 if [ "$BINGEN_INSPECT" = 1 ]; then set -- "$@" --bingen-inspect "$WORKSPACE/bingen-inspect"; fi
 if [ "$NATIVE_REPLAY_AGENT" = 1 ]; then set -- "$@" --native-replay-agent "$WORKSPACE/native-replay-agent"; fi
-exec python3 /repo/tools/regression/probe_cluster.py --docker-host unix:///var/run/docker.sock --stage-dir /tmp/stage --linux-arch "$ARCH" --workspace "$WORKSPACE" --output "$WORKSPACE/result" --agent-binary "$WORKSPACE/agent" --anchor "$ANCHOR" --source "$SOURCE" --scenario "$SCENARIO" --collector-fixture "$WORKSPACE/collector-fixture" --run-id "$RUN_ID" --csv-labels --restart-check "$@"
+exec python3 /repo/tools/regression/probe_cluster.py --docker-host unix:///var/run/docker.sock --stage-dir /tmp/stage --linux-arch "$ARCH" --workspace "$WORKSPACE" --output "$WORKSPACE/result" --agent-binary "$WORKSPACE/agent" --anchor "$ANCHOR" --source "$SOURCE" --scenario "$SCENARIO" --collector-fixture "$WORKSPACE/collector-fixture" --run-id "$RUN_ID" --csv-labels --restart-check --validate-baseline "$WORKSPACE/validate-baseline" --validate-no-workload "$WORKSPACE/validate-no-workload" --validate-time-windows "$WORKSPACE/validate-time-windows" --validate-world "$WORKSPACE/validate-world" "$@"
 '''
 
 
@@ -42,6 +42,10 @@ def main():
     parser.add_argument("--bingen-export", type=Path, help="Linux binary for completed-window production exports")
     parser.add_argument("--bingen-inspect", type=Path, help="Linux typed Bingen decoder")
     parser.add_argument("--native-replay-agent", type=Path, help="Linux agent with live Collector scraping disabled for native replay")
+    parser.add_argument("--validate-baseline", type=Path, required=True)
+    parser.add_argument("--validate-no-workload", type=Path, required=True)
+    parser.add_argument("--validate-time-windows", type=Path, required=True)
+    parser.add_argument("--validate-world", type=Path, required=True)
     parser.add_argument("--stage-dir", type=Path, required=True)
     parser.add_argument("--workspace", type=Path, required=True, help="new, Docker-visible directory")
     parser.add_argument("--linux-arch", choices=("amd64", "arm64"), required=True)
@@ -65,6 +69,7 @@ def main():
     bingen = args.bingen_export.resolve(strict=True) if args.bingen_export else None
     inspector = args.bingen_inspect.resolve(strict=True) if args.bingen_inspect else None
     native_replay_agent = args.native_replay_agent.resolve(strict=True) if args.native_replay_agent else None
+    validators = {name: getattr(args, name.replace("-", "_")).resolve(strict=True) for name in ("validate-baseline", "validate-no-workload", "validate-time-windows", "validate-world")}
     if args.bingen_export and args.scenario == "baseline" and not native_replay_agent:
         parser.error("Bingen baseline requires the native replay agent")
     stage = args.stage_dir.absolute()
@@ -97,6 +102,9 @@ def main():
             if inspector:
                 shutil.copyfile(inspector, workspace / "bingen-inspect")
                 (workspace / "bingen-inspect").chmod(0o755)
+            for name, binary in validators.items():
+                shutil.copyfile(binary, workspace / name)
+                (workspace / name).chmod(0o755)
             image_attempted = True
             run("docker", "build", "--network", "none", "--tag", image, str(context))
             creation_attempted = True
@@ -156,7 +164,7 @@ def main():
                     errors.append("inspecting controller image: " + inspection.stderr.strip())
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
-            for binary in (workspace / "agent", workspace / "collector-fixture", workspace / "bingen-export", workspace / "bingen-inspect", workspace / "native-replay-agent"):
+            for binary in (workspace / "agent", workspace / "collector-fixture", workspace / "bingen-export", workspace / "bingen-inspect", workspace / "native-replay-agent", workspace / "validate-baseline", workspace / "validate-no-workload", workspace / "validate-time-windows", workspace / "validate-world"):
                 try:
                     binary.unlink(missing_ok=True)
                 except OSError as error:
