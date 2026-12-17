@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	coreenv "github.com/opencost/opencost/core/pkg/env"
@@ -18,6 +19,9 @@ import (
 const (
 	ServiceCA = `/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt`
 )
+
+// insecureSkipVerifyWarning makes sure the INSECURE_SKIP_VERIFY warning is logged once per process.
+var insecureSkipVerifyWarning sync.Once
 
 type OpenCostPrometheusConfig struct {
 	ServerEndpoint        string
@@ -122,11 +126,18 @@ func NewOpenCostPrometheusConfigFromEnv() (*OpenCostPrometheusConfig, error) {
 		resolutionMinutes = 1
 	}
 
+	insecureSkipVerify := env.IsInsecureSkipVerify()
+	if insecureSkipVerify {
+		insecureSkipVerifyWarning.Do(func() {
+			log.Warnf("%s is true: TLS certificate verification is disabled for connections to Prometheus", env.InsecureSkipVerifyEnvVar)
+		})
+	}
+
 	clientConfig := &PrometheusClientConfig{
 		Timeout:               timeout,
 		KeepAlive:             keepAlive,
 		TLSHandshakeTimeout:   tlsHandshakeTimeout,
-		TLSInsecureSkipVerify: env.IsInsecureSkipVerify(),
+		TLSInsecureSkipVerify: insecureSkipVerify,
 		RootCAs:               tlsCaCert,
 		ClientCertificates:    tlsClientCertificates,
 		RateLimitRetryOpts:    rateLimitRetryOpts,
