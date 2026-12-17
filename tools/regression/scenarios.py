@@ -11,7 +11,14 @@ OWN_FIXTURE_SCENARIOS = (
     "missing-labels", "network-traffic", "network-reset", "network-interfaces", "network-cost", "pv-bound",
     "gpu-dedicated", "gpu-shared", "resolution-1m", "empty-input", "pending-pod", "missing-request",
 )
+# Multi-object scenarios: several pods, workloads, volumes or clusters described in world-<name>.json.
+WORLD_SCENARIOS = (
+    "world-lifecycle", "world-metadata", "world-storage", "world-gpu-labels",
+    "world-tenancy-colliding", "world-tenancy-custom-label", "world-csv-new-day",
+)
+# World scenarios that need a Prometheus-only feature and so run for that source alone.
+PROMETHEUS_ONLY_WORLD_SCENARIOS = ("world-tenancy-colliding", "world-tenancy-custom-label")
 # Scenarios the runner starts outside the per-source loop.
 SINGLE_SOURCE_SCENARIOS = ("collector-acquisition", "prometheus-backend-error")
-LOOPED_SCENARIOS = ("baseline",) + OWN_FIXTURE_SCENARIOS + BASELINE_FIXTURE_SCENARIOS
+LOOPED_SCENARIOS = ("baseline",) + OWN_FIXTURE_SCENARIOS + BASELINE_FIXTURE_SCENARIOS + WORLD_SCENARIOS
 ALL_SCENARIOS = LOOPED_SCENARIOS + SINGLE_SOURCE_SCENARIOS

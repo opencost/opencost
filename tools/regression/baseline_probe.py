@@ -16,7 +16,7 @@ from bingen_controls import check_controls
 from bingen_native import check_native
 from bingen_wal import validate_update_set
 from bingen_wal_store import IncompleteWAL, validate_wal_store
-from scenarios import BASELINE_FIXTURE_SCENARIOS, SINGLE_SOURCE_SCENARIOS
+from scenarios import BASELINE_FIXTURE_SCENARIOS, SINGLE_SOURCE_SCENARIOS, WORLD_SCENARIOS
 
 
 ROOT = Path(__file__).resolve().parent
@@ -79,6 +79,9 @@ def exercise(run, env, cluster_name, network, client, kubectl, temporary, output
     anchor_time = datetime.datetime.fromisoformat(anchor.replace("Z", "+00:00"))
     if anchor_time.utcoffset() != datetime.timedelta(0) or anchor_time.time() != datetime.time():
         raise ValueError("anchor must be UTC midnight")
+    if scenario in WORLD_SCENARIOS:
+        from world_probe import exercise_world
+        return exercise_world(run, env, cluster_name, network, client, kubectl, temporary, output, images, agent_binary, anchor, source, collector_fixture, containers, image_tags, scenario)
     csv_disabled = scenario == "csv-disabled"
     csv_mode = {"csv-none": "none", "csv-all": "all", "csv-list": "list"}.get(scenario, "both" if csv_labels else "none")
     if scenario == "collector-acquisition" and source != "collector":

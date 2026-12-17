@@ -13,7 +13,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from scenarios import LOOPED_SCENARIOS
+from scenarios import LOOPED_SCENARIOS, PROMETHEUS_ONLY_WORLD_SCENARIOS
 
 
 HERE = Path(__file__).resolve().parent
@@ -227,6 +227,8 @@ def main():
             baseline_futures = []
             for scenario in LOOPED_SCENARIOS:
                 for source in ("prometheus", "collector"):
+                    if scenario in PROMETHEUS_ONLY_WORLD_SCENARIOS and source != "prometheus":
+                        continue
                     anchor = current_anchor()
                     name = "cluster-" + source + ("" if scenario == "baseline" else "-" + scenario)
                     bingen_args = ["--bingen-export", str(unit / "bingen-export"), "--bingen-inspect", str(unit / "bingen-inspect")] if scenario in ("baseline", "network-cost") else []
