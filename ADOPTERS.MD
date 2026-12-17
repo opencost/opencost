@@ -16,3 +16,4 @@ If you would like to be included in this table, please submit a PR to this file 
 | mindcurv group                             | *                                 | Consultancy            | [mindcurv group](https://mindcurv.com/en/) |
 | Zendesk                                    | *                                 | end user               | [Zendesk](https://www.zendesk.com/) |
 | OpenChoreo                                 |OpenChoreo                         | Another Project        | [OpenChoreo](https://openchoreo.dev/) |
+| Todea                                      | *                                 | Consultancy            | [Todea](https://todea.co.kr) |
