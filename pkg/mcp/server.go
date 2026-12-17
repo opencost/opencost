@@ -689,7 +689,7 @@ func transformAllocationSet(allocSet *opencost.AllocationSet) *AllocationRespons
 			CPUCoreHours: alloc.CPUCoreHours,
 			RAMByteHours: alloc.RAMByteHours,
 			GPUHours:     alloc.GPUHours,
-			PVByteHours:  alloc.PVBytes(), // Use the method directly
+			PVByteHours:  alloc.PVByteHours(), // Call the method
 			Start:        alloc.Start,
 			End:          alloc.End,
 		}

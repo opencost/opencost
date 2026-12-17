@@ -753,6 +753,42 @@ func TestTransformAllocationSet_EmptyInput(t *testing.T) {
 	assert.Len(t, result.Allocations["allocations"].Allocations, 0)
 }
 
+func TestTransformAllocationSet_PVByteHours(t *testing.T) {
+	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+
+	alloc := &opencost.Allocation{
+		Name:         "ns-pv",
+		Start:        start,
+		End:          end,
+		CPUCoreHours: 48.0,
+		RAMByteHours: 24e9,
+		GPUHours:     24.0,
+		PVs: opencost.PVAllocations{
+			opencost.PVKey{Cluster: "cluster-1", Name: "pv-1"}: {
+				ByteHours: 24e9,
+				Cost:      1.5,
+			},
+			opencost.PVKey{Cluster: "cluster-1", Name: "pv-2"}: {
+				ByteHours: 48e9,
+				Cost:      3.0,
+			},
+		},
+	}
+
+	result := transformAllocationSet(opencost.NewAllocationSet(start, end, alloc))
+
+	require.Contains(t, result.Allocations, "allocations")
+	require.Len(t, result.Allocations["allocations"].Allocations, 1)
+
+	got := result.Allocations["allocations"].Allocations[0]
+	assert.Equal(t, 48.0, got.CPUCoreHours)
+	assert.Equal(t, 24e9, got.RAMByteHours)
+	assert.Equal(t, 24.0, got.GPUHours)
+	assert.Equal(t, 72e9, got.PVByteHours)
+	assert.Equal(t, 4.5, got.PVCost)
+}
+
 func TestTransformAllocationSetRange_NilAndEmpty(t *testing.T) {
 	for name, asr := range map[string]*opencost.AllocationSetRange{
 		"nil":      nil,
