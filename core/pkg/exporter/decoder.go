@@ -1,12 +1,12 @@
 package exporter
 
 import (
-	"bytes"
-	"compress/gzip"
 	"encoding"
 	"fmt"
 	"io"
 
+	"github.com/opencost/opencost/core/pkg/env"
+	"github.com/opencost/opencost/core/pkg/util/gziputil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"google.golang.org/protobuf/proto"
 )
@@ -74,16 +74,9 @@ func GetGzipDecoder[T any](decoder Decoder[T]) Decoder[T] {
 	return func(data []byte) (*T, error) {
 		// Check for gzip compression. Ref: https://www.ietf.org/rfc/rfc1952.txt Page 5
 		if len(data) > 2 && data[0] == 0x1F && data[1] == 0x8B {
-			buf := bytes.NewBuffer(data)
-			reader, err := gzip.NewReader(buf)
+			decompressed, err := gziputil.Decompress(data, env.GetMaxDecompressedBytes())
 			if err != nil {
-				return nil, fmt.Errorf("failed to decompress gzip: %w", err)
-
-			}
-			defer reader.Close()
-			decompressed, err := io.ReadAll(reader)
-			if err != nil {
-				return nil, fmt.Errorf("failed to read decompressed gzip: %w", err)
+				return nil, err
 			}
 
 			data = decompressed

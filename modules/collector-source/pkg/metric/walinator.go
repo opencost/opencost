@@ -1,20 +1,19 @@
 package metric
 
 import (
-	"bytes"
-	"compress/gzip"
 	"fmt"
-	"io"
 	"path"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/exporter"
 	"github.com/opencost/opencost/core/pkg/exporter/pathing"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/storage"
+	"github.com/opencost/opencost/core/pkg/util/gziputil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/core/pkg/util/worker"
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
@@ -156,16 +155,9 @@ func deserializeUpdateSet(ext string, b []byte) (*UpdateSet, error) {
 		}
 		return updateSet, nil
 	case "gz":
-		buf := bytes.NewBuffer(b)
-		reader, err := gzip.NewReader(buf)
+		decompressed, err := gziputil.Decompress(b, env.GetMaxDecompressedBytes())
 		if err != nil {
-			return nil, fmt.Errorf("failed to decompress gzip: %w", err)
-
-		}
-		defer reader.Close()
-		decompressed, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read decompressed gzip: %w", err)
+			return nil, err
 		}
 
 		return deserializeUpdateSet(strings.TrimSuffix(ext, ".gz"), decompressed)

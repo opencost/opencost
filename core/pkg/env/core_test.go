@@ -49,3 +49,25 @@ func TestGetMaxQuerySteps(t *testing.T) {
 		})
 	}
 }
+
+func TestGetMaxDecompressedBytes(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  int64
+	}{
+		{"unset uses default", "", DefaultMaxDecompressedBytes},
+		{"explicit", "1048576", 1048576},
+		{"garbage uses default", "lots", DefaultMaxDecompressedBytes},
+		{"zero uses default", "0", DefaultMaxDecompressedBytes},
+		{"negative uses default", "-1", DefaultMaxDecompressedBytes},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(MaxDecompressedBytesEnvVar, tt.value)
+			if got := GetMaxDecompressedBytes(); got != tt.want {
+				t.Errorf("GetMaxDecompressedBytes() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
