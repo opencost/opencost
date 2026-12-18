@@ -1,0 +1,60 @@
+name: Local regression
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      DOCKER_HOST: unix:///var/run/docker.sock
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Stage pinned images and dependencies
+        run: |
+          REGRESSION_WORKSPACE="$RUNNER_TEMP/opencost-regression"
+          mkdir -p "$REGRESSION_WORKSPACE/stage" "$REGRESSION_WORKSPACE/go-modules"
+          go run ./tools/regression/cmd/stage-images --docker-host "$DOCKER_HOST" --output "$REGRESSION_WORKSPACE/stage" --linux-arch amd64
+          go run ./tools/regression/cmd/stage-go-dependencies --go "$(command -v go)" --module-cache "$REGRESSION_WORKSPACE/go-modules" --linux-arch amd64
+      - name: Run implemented regression scenarios without external network
+        run: |
+          REGRESSION_WORKSPACE="$RUNNER_TEMP/opencost-regression"
+          go run ./tools/regression/cmd/regression-local --docker-host "$DOCKER_HOST" --stage-dir "$REGRESSION_WORKSPACE/stage" --module-cache "$REGRESSION_WORKSPACE/go-modules" --workspace "$REGRESSION_WORKSPACE" --output "$REGRESSION_WORKSPACE/results" --linux-arch amd64 --implemented-only
+      - name: Make results readable
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/opencost-regression/results" && sudo chmod -R u+rX "$RUNNER_TEMP/opencost-regression/results"
+      - name: Retain results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-regression-results
+          path: |
+            ${{ runner.temp }}/opencost-regression/results/
+            !${{ runner.temp }}/opencost-regression/results/source.tar
+            !${{ runner.temp }}/opencost-regression/results/unit/opencost
+            !${{ runner.temp }}/opencost-regression/results/unit/opencost-native-replay
+            !${{ runner.temp }}/opencost-regression/results/unit/collector-fixture
+            !${{ runner.temp }}/opencost-regression/results/unit/bingen-export
+            !${{ runner.temp }}/opencost-regression/results/unit/bingen-inspect
+            !${{ runner.temp }}/opencost-regression/results/unit/probe-cluster
+            !${{ runner.temp }}/opencost-regression/results/unit/validate-baseline
+            !${{ runner.temp }}/opencost-regression/results/unit/validate-no-workload
+            !${{ runner.temp }}/opencost-regression/results/unit/validate-time-windows
+            !${{ runner.temp }}/opencost-regression/results/unit/validate-world
+          if-no-files-found: warn

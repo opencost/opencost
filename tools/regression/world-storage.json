@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "origin": "Simulated Kubernetes objects and telemetry values; not a recorded workload.",
+  "interval": "5m",
+  "window": "[T-24h,T] where T is a captured UTC midnight",
+  "warmup": "none; each pod's samples start at its first active instant",
+  "units": {
+    "cpu_request": "cores",
+    "memory_request": "bytes",
+    "cpu_price": "USD/core-hour",
+    "memory_price": "USD/GiB-hour",
+    "active": "[hours before T when the pod starts, hours before T when it ends]"
+  },
+  "id": "world-storage",
+  "inputs": {
+    "node_cpu_cores": 2,
+    "node_memory_bytes": 4294967296,
+    "cpu_price": 0.031611,
+    "memory_price": 0.004237
+  },
+  "objects": {
+    "volumes": [
+      {
+        "pv": "pv-shared",
+        "pvc": "shared-data",
+        "namespace": "store",
+        "storage_class": "standard",
+        "bytes": 10737418240,
+        "requested_bytes": 8589934592,
+        "used_bytes": 1073741824,
+        "price_per_gib_hour": 0.01,
+        "provider_id": "disk-pv-shared"
+      },
+      {
+        "pv": "pv-idle",
+        "pvc": "idle-claim",
+        "namespace": "store",
+        "storage_class": "standard",
+        "bytes": 4294967296,
+        "requested_bytes": 2147483648,
+        "used_bytes": 1073741824,
+        "price_per_gib_hour": 0.01,
+        "provider_id": "disk-pv-idle"
+      },
+      {
+        "pv": "pv-orphan",
+        "pvc": "",
+        "namespace": "store",
+        "storage_class": "standard",
+        "bytes": 5368709120,
+        "requested_bytes": 5368709120,
+        "used_bytes": 1073741824,
+        "price_per_gib_hour": 0.02,
+        "provider_id": "disk-pv-orphan"
+      },
+      {
+        "pv": "pv-dup",
+        "pvc": "dup-claim",
+        "namespace": "store",
+        "storage_class": "standard",
+        "bytes": 6442450944,
+        "requested_bytes": 6442450944,
+        "used_bytes": 1073741824,
+        "price_per_gib_hour": 0.01,
+        "provider_id": "disk-pv-dup",
+        "duplicate": true
+      }
+    ],
+    "pods": [
+      {
+        "name": "shared-a",
+        "namespace": "store",
+        "labels": {
+          "team": "world"
+        },
+        "cpu_request": 0.5,
+        "cpu_usage": 0.25,
+        "memory_request": 1073741824,
+        "memory_usage": 805306368,
+        "active": [
+          24,
+          0
+        ],
+        "pvcs": [
+          "shared-data"
+        ],
+        "end_state": "running"
+      },
+      {
+        "name": "shared-b",
+        "namespace": "store",
+        "labels": {
+          "team": "world"
+        },
+        "cpu_request": 0.5,
+        "cpu_usage": 0.25,
+        "memory_request": 1073741824,
+        "memory_usage": 805306368,
+        "active": [
+          24,
+          0
+        ],
+        "pvcs": [
+          "shared-data"
+        ],
+        "end_state": "running"
+      },
+      {
+        "name": "dup-user",
+        "namespace": "store",
+        "labels": {
+          "team": "world"
+        },
+        "cpu_request": 0.5,
+        "cpu_usage": 0.25,
+        "memory_request": 1073741824,
+        "memory_usage": 805306368,
+        "active": [
+          24,
+          0
+        ],
+        "pvcs": [
+          "dup-claim"
+        ],
+        "end_state": "running"
+      }
+    ]
+  },
+  "queries": {
+    "namespace": "aggregate=namespace"
+  }
+}

@@ -1,0 +1,148 @@
+{
+  "resolution_seconds": 300,
+  "days": 1,
+  "cluster_label": "cluster_id",
+  "node": {
+    "name": "node-000000",
+    "cpu": 2,
+    "memory": 4294967296,
+    "cpu_price": 0.031611,
+    "memory_price": 0.004237,
+    "provider_id": "pilot-provider",
+    "gpu_count": 0,
+    "gpu_price": 0
+  },
+  "clusters": [
+    {
+      "id": "pilot",
+      "node_uid": "8069c41a-2cb3-4383-8e2d-babf6e04f25e",
+      "node_cpu_scale": 1
+    }
+  ],
+  "namespaces": [
+    {
+      "name": "default",
+      "uid": "39836ce4-ac01-4e9a-b2b7-9400acca1ee4"
+    }
+  ],
+  "pods": [
+    {
+      "cluster": "pilot",
+      "namespace": "default",
+      "name": "steady",
+      "uid": "975aae23-bbec-4221-904c-510cce13b905",
+      "container": "container-0",
+      "node": "node-000000",
+      "labels": {
+        "team": "world"
+      },
+      "cpu_request": 0.5,
+      "cpu_usage": 0.25,
+      "memory_request": 1073741824,
+      "memory_usage": 805306368,
+      "active": [
+        24,
+        0
+      ],
+      "owner": null,
+      "pvcs": [],
+      "gpu": null,
+      "kube_state": "running"
+    },
+    {
+      "cluster": "pilot",
+      "namespace": "default",
+      "name": "finished",
+      "uid": "647d6d81-b471-4ca7-82fd-587cb18cbcc1",
+      "container": "container-0",
+      "node": "node-000000",
+      "labels": {
+        "team": "world"
+      },
+      "cpu_request": 0.25,
+      "cpu_usage": 0.25,
+      "memory_request": 1073741824,
+      "memory_usage": 805306368,
+      "active": [
+        24,
+        12
+      ],
+      "owner": null,
+      "pvcs": [],
+      "gpu": null,
+      "kube_state": "succeeded"
+    },
+    {
+      "cluster": "pilot",
+      "namespace": "default",
+      "name": "removed",
+      "uid": "7a32fdae-4de4-4af4-bbe8-986a24c19122",
+      "container": "container-0",
+      "node": "node-000000",
+      "labels": {
+        "team": "world"
+      },
+      "cpu_request": 0.25,
+      "cpu_usage": 0.25,
+      "memory_request": 1073741824,
+      "memory_usage": 805306368,
+      "active": [
+        18,
+        6
+      ],
+      "owner": null,
+      "pvcs": [],
+      "gpu": null,
+      "kube_state": "deleted"
+    },
+    {
+      "cluster": "pilot",
+      "namespace": "default",
+      "name": "reborn",
+      "uid": "0457e3cd-6a02-473c-9cea-53ed436ba687",
+      "container": "container-0",
+      "node": "node-000000",
+      "labels": {
+        "team": "world"
+      },
+      "cpu_request": 0.5,
+      "cpu_usage": 0.25,
+      "memory_request": 1073741824,
+      "memory_usage": 805306368,
+      "active": [
+        24,
+        12
+      ],
+      "owner": null,
+      "pvcs": [],
+      "gpu": null,
+      "kube_state": "replaced"
+    },
+    {
+      "cluster": "pilot",
+      "namespace": "default",
+      "name": "reborn",
+      "uid": "d1b64606-84ae-4548-b997-5127f1b4d6b3",
+      "container": "container-0",
+      "node": "node-000000",
+      "labels": {
+        "team": "world"
+      },
+      "cpu_request": 0.5,
+      "cpu_usage": 0.25,
+      "memory_request": 1073741824,
+      "memory_usage": 805306368,
+      "active": [
+        12,
+        0
+      ],
+      "owner": null,
+      "pvcs": [],
+      "gpu": null,
+      "kube_state": "running"
+    }
+  ],
+  "replicasets": [],
+  "deployments": [],
+  "volumes": []
+}

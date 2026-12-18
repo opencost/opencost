@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "origin": "Simulated Kubernetes objects and telemetry values; not a recorded workload.",
+  "interval": "5m",
+  "window": "[T-24h,T] where T is a captured UTC midnight",
+  "warmup": "none; each pod's samples start at its first active instant",
+  "units": {
+    "cpu_request": "cores",
+    "memory_request": "bytes",
+    "cpu_price": "USD/core-hour",
+    "memory_price": "USD/GiB-hour",
+    "active": "[hours before T when the pod starts, hours before T when it ends]"
+  },
+  "id": "world-metadata",
+  "inputs": {
+    "node_cpu_cores": 2,
+    "node_memory_bytes": 4294967296,
+    "cpu_price": 0.031611,
+    "memory_price": 0.004237
+  },
+  "objects": {
+    "pods": [
+      {
+        "name": "collide",
+        "namespace": "meta",
+        "labels": {
+          "team": "meta",
+          "app.kubernetes.io_name": "alpha",
+          "app_kubernetes.io_name": "beta"
+        },
+        "cpu_request": 0.5,
+        "cpu_usage": 0.25,
+        "memory_request": 1073741824,
+        "memory_usage": 805306368,
+        "active": [
+          24,
+          0
+        ],
+        "end_state": "running"
+      }
+    ],
+    "workloads": [
+      {
+        "kind": "Deployment",
+        "name": "web",
+        "namespace": "meta",
+        "replicas": 2,
+        "template": {
+          "name": "web",
+          "namespace": "meta",
+          "labels": {
+            "team": "meta",
+            "app": "web"
+          },
+          "cpu_request": 0.25,
+          "cpu_usage": 0.25,
+          "memory_request": 1073741824,
+          "memory_usage": 805306368,
+          "active": [
+            24,
+            0
+          ]
+        }
+      },
+      {
+        "kind": "CronJob",
+        "name": "nightly",
+        "job": "nightly-28934400",
+        "namespace": "meta",
+        "template": {
+          "name": "nightly",
+          "namespace": "meta",
+          "labels": {
+            "team": "meta",
+            "app": "nightly"
+          },
+          "cpu_request": 0.25,
+          "cpu_usage": 0.25,
+          "memory_request": 1073741824,
+          "memory_usage": 805306368,
+          "active": [
+            18,
+            12
+          ]
+        }
+      }
+    ]
+  },
+  "limitations": [
+    "The Deployment, ReplicaSet, CronJob and Job are real objects on the simulated API server; their pods are fake and run for the replayed interval only."
+  ],
+  "queries": {
+    "controller": "aggregate=namespace,controllerKind,controller",
+    "deployment": "aggregate=deployment",
+    "job": "aggregate=job"
+  }
+}

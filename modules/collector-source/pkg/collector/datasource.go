@@ -19,6 +19,13 @@ import (
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
 )
 
+// regressionReplayOnly is set only on the dedicated replay agent built by the regression harness.
+var regressionReplayOnly string
+
+func liveScrapeEnabled() bool {
+	return regressionReplayOnly != "true"
+}
+
 type collectorDataSource struct {
 	metricsQuerier    *collectorMetricsQuerier
 	clusterMap        clusters.ClusterMap
@@ -107,7 +114,9 @@ func NewCollectorDataSource(
 		statSummaryClient,
 		externalLabelProvider,
 	)
-	scrapeController.Start()
+	if liveScrapeEnabled() {
+		scrapeController.Start()
+	}
 
 	metricQuerier := newCollectorMetricsQuerier(repo, config.Resolutions)
 
