@@ -885,6 +885,11 @@ func (m *RecordMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *Future[In
 	return m.Querier.QueryInferenceCacheConfig(t)
 }
 
+func (m *RecordMetricsQuerier) QueryInferencePodModels(start, end time.Time) *Future[InferencePodModelResult] {
+	m.recordCall(QueryInferencePodModels)
+	return m.Querier.QueryInferencePodModels(start, end)
+}
+
 // Data Coverage Query
 
 func (m *RecordMetricsQuerier) QueryDataCoverage(limitDays int) (time.Time, time.Time, error) {

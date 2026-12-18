@@ -225,6 +225,7 @@ const (
 	QueryInferenceOutputProcessingTime = "QueryInferenceOutputProcessingTime"
 	QueryInferenceCachedTokens         = "QueryInferenceCachedTokens"
 	QueryInferenceCacheConfig          = "QueryInferenceCacheConfig"
+	QueryInferencePodModels            = "QueryInferencePodModels"
 )
 
 type MetricsQuerier interface {
@@ -462,6 +463,11 @@ type MetricsQuerier interface {
 
 	// QueryInferenceCacheConfig returns cache configuration (prefix caching enabled) by model_name and namespace
 	QueryInferenceCacheConfig(t time.Time) *Future[InferenceCacheConfigResult]
+
+	// QueryInferencePodModels returns the model identity of pods as published by
+	// the k8s-aibom aibom_pod_info series, one result per (namespace, pod, model).
+	// Only queried when INFERENCE_MODEL_SOURCE is set to k8s-aibom.
+	QueryInferencePodModels(start, end time.Time) *Future[InferencePodModelResult]
 }
 
 type OpenCostDataSource interface {
