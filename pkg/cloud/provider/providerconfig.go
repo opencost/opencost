@@ -13,6 +13,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/aws"
 	"github.com/opencost/opencost/pkg/cloud/azure"
 	"github.com/opencost/opencost/pkg/cloud/gcp"
+	"github.com/opencost/opencost/pkg/cloud/magalu"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloud/oracle"
 	"github.com/opencost/opencost/pkg/cloud/otc"
@@ -46,6 +47,20 @@ func NewProviderConfig(configManager *config.ConfigFileManager, fileName string)
 	return pc
 }
 
+func (pc *ProviderConfig) defaultPricing() *models.CustomPricing {
+	if filenameInConfigPath(pc.configFile.Path()) == "magalu.json" {
+		return magalu.DefaultPricing()
+	}
+	return DefaultPricing()
+}
+
+func (pc *ProviderConfig) applyDefaults(pricing *models.CustomPricing) *models.CustomPricing {
+	if filenameInConfigPath(pc.configFile.Path()) == "magalu.json" {
+		return magalu.ApplyPricingDefaults(pricing)
+	}
+	return updateDefaultsOnEmpty(pricing)
+}
+
 // onConfigFileUpdated handles any time the config file contents are updated, created, or deleted
 func (pc *ProviderConfig) onConfigFileUpdated(changeType config.ChangeType, data []byte) {
 	// TODO: (bolt) Currently this has the side-effect of setting pc.customPricing twice when the update
@@ -64,10 +79,10 @@ func (pc *ProviderConfig) onConfigFileUpdated(changeType config.ChangeType, data
 		err := json.Unmarshal(data, customPricing)
 		if err != nil {
 			log.Infof("Could not decode Custom Pricing file at path %s. Using default.", pc.configFile.Path())
-			customPricing = DefaultPricing()
+			customPricing = pc.defaultPricing()
 		}
 
-		pc.customPricing = updateDefaultsOnEmpty(customPricing)
+		pc.customPricing = pc.applyDefaults(customPricing)
 	}
 }
 
@@ -82,12 +97,12 @@ func (pc *ProviderConfig) loadConfig(writeIfNotExists bool) (*models.CustomPrici
 	// File Error other than NotExists
 	if err != nil {
 		log.Infof("Custom Pricing file at path '%s' read error: '%s'", pc.configFile.Path(), err.Error())
-		return DefaultPricing(), err
+		return pc.defaultPricing(), err
 	}
 
 	// File Doesn't Exist
 	if !exists {
-		pc.customPricing = DefaultPricing()
+		pc.customPricing = pc.defaultPricing()
 		// If config file is not present use the contents from mount models/ as pricing data
 		// in closed source rather than from from  DefaultPricing as first source of truth.
 		// since most images will already have a mount, to avail this facility user needs to delete the
@@ -95,7 +110,7 @@ func (pc *ProviderConfig) loadConfig(writeIfNotExists bool) (*models.CustomPrici
 		fileName := filenameInConfigPath(pc.configFile.Path())
 		defaultPricing, err := ReturnPricingFromConfigs(fileName)
 		if err == nil {
-			pc.customPricing = defaultPricing
+			pc.customPricing = pc.applyDefaults(defaultPricing)
 		}
 
 		// Only write the file if flag enabled
@@ -120,17 +135,17 @@ func (pc *ProviderConfig) loadConfig(writeIfNotExists bool) (*models.CustomPrici
 	if err != nil {
 		log.Infof("Could not read Custom Pricing file at path %s", pc.configFile.Path())
 		// If read fails, we don't want to cache default, assuming that the file is valid
-		return DefaultPricing(), err
+		return pc.defaultPricing(), err
 	}
 
 	var customPricing models.CustomPricing
 	err = json.Unmarshal(byteValue, &customPricing)
 	if err != nil {
 		log.Infof("Could not decode Custom Pricing file at path %s", pc.configFile.Path())
-		return DefaultPricing(), err
+		return pc.defaultPricing(), err
 	}
 
-	pc.customPricing = updateDefaultsOnEmpty(&customPricing)
+	pc.customPricing = pc.applyDefaults(&customPricing)
 
 	return pc.customPricing, nil
 }
@@ -176,7 +191,7 @@ func (pc *ProviderConfig) Update(updateFunc func(*models.CustomPricing) error) (
 	}
 
 	// Cache Update (possible the ptr already references the cached value)
-	pc.customPricing = updateDefaultsOnEmpty(c)
+	pc.customPricing = pc.applyDefaults(c)
 
 	cj, err := json.Marshal(c)
 	if err != nil {
@@ -292,6 +307,9 @@ func ReturnPricingFromConfigs(filename string) (*models.CustomPricing, error) {
 	if err != nil {
 		return &models.CustomPricing{}, fmt.Errorf("ReturnPricingFromConfigs: unable to open file %s with err: %v", providerConfigFile, err)
 	}
+	if filename == "magalu.json" {
+		return magalu.ApplyPricingDefaults(defaultPricing), nil
+	}
 	return updateDefaultsOnEmpty(defaultPricing), nil
 }
 
@@ -316,6 +334,8 @@ func ExtractConfigFromProviders(prov models.Provider) models.ProviderConfig {
 	case *oracle.Oracle:
 		return p.Config
 	case *otc.OTC:
+		return p.Config
+	case *magalu.Magalu:
 		return p.Config
 	default:
 		log.Errorf("failed to extract config from provider")

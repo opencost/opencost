@@ -10,6 +10,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/azure"
 	"github.com/opencost/opencost/pkg/cloud/gcp"
 	"github.com/opencost/opencost/pkg/cloud/ibm"
+	"github.com/opencost/opencost/pkg/cloud/magalu"
 	"github.com/opencost/opencost/pkg/cloud/oracle"
 	"github.com/opencost/opencost/pkg/cloud/stackit"
 )
@@ -115,6 +116,8 @@ func GetIntegrationFromConfig(kc cloud.KeyedConfig) CloudCostIntegration {
 		return &ibm.UsageIntegration{
 			UsageConfiguration: *keyedConfig,
 		}
+	case *magalu.UsageConfiguration:
+		return &magalu.UsageIntegration{UsageConfiguration: *keyedConfig}
 	default:
 		return nil
 	}

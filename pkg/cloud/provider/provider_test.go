@@ -1,16 +1,86 @@
 package provider
 
 import (
+	"encoding/json"
+	"os"
+	"reflect"
 	"testing"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/storage"
+	"github.com/opencost/opencost/pkg/cloud/magalu"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
+
+func TestMagaluDefaultPricingMatchesConfig(t *testing.T) {
+	data, err := os.ReadFile("../../../configs/magalu.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packaged models.CustomPricing
+	if err := json.Unmarshal(data, &packaged); err != nil {
+		t.Fatal(err)
+	}
+	if defaults := magalu.DefaultPricing(); !reflect.DeepEqual(defaults, &packaged) {
+		t.Fatalf("Magalu Go defaults differ from configs/magalu.json: got %+v, want %+v", defaults, &packaged)
+	}
+}
+
+func TestMagaluProviderConfigDefaults(t *testing.T) {
+	t.Setenv("CONFIG_PATH", t.TempDir())
+	manager := config.NewConfigFileManager(storage.NewMemoryStorage())
+	pc := NewProviderConfig(manager, "magalu.json")
+	pricing, err := pc.GetCustomPricingData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pricing.Provider != "Magalu" || pricing.CurrencyCode != "BRL" || pricing.CPU != magalu.DefaultPricing().CPU || pricing.NatGatewayEgress != "0" || pricing.NatGatewayIngress != "0" {
+		t.Fatalf("missing config used non-Magalu defaults: %+v", pricing)
+	}
+
+	manager = config.NewConfigFileManager(storage.NewMemoryStorage())
+	file := manager.ConfigFileAt(coreenv.GetPathFromConfig("magalu.json"))
+	if err := file.Write([]byte(`{"provider":"Magalu","CPU":"0.1","natGatewayIngress":"0.02"}`)); err != nil {
+		t.Fatal(err)
+	}
+	pc = NewProviderConfig(manager, "magalu.json")
+	pricing, err = pc.GetCustomPricingData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pricing.CPU != "0.1" || pricing.RAM != magalu.DefaultPricing().RAM || pricing.SpotGPU != "6" || pricing.NatGatewayEgress != "0" || pricing.NatGatewayIngress != "0.02" {
+		t.Fatalf("persisted config defaults or overrides are wrong: %+v", pricing)
+	}
+}
+
+func TestNewProviderMagaluOverrideWithoutNodes(t *testing.T) {
+	for _, providerName := range []string{"Magalu", "mgc"} {
+		t.Run(providerName, func(t *testing.T) {
+			t.Setenv("CLOUD_PROVIDER", providerName)
+			cache := &clustercache.MockClusterCache{}
+			manager := config.NewConfigFileManager(storage.NewMemoryStorage())
+			p, err := NewProvider(cache, "", manager)
+			if err != nil {
+				t.Fatal(err)
+			}
+			magaluProvider, ok := p.(*magalu.Magalu)
+			if !ok {
+				t.Fatalf("NewProvider() = %T, want *magalu.Magalu", p)
+			}
+			c, err := magaluProvider.GetConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.CurrencyCode != "BRL" {
+				t.Fatalf("currency = %q, want BRL", c.CurrencyCode)
+			}
+		})
+	}
+}
 
 func TestParseLocalDiskID(t *testing.T) {
 	tests := map[string]struct {
