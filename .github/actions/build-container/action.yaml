@@ -14,6 +14,11 @@ inputs:
     GITHUB_TOKEN:
         required: true
         type: string
+    third_party_licenses_file:
+        description: 'Optional file that replaces THIRD_PARTY_LICENSES.txt in the image'
+        required: false
+        default: ''
+        type: string
 
 runs:
     using: "composite"
@@ -30,10 +35,30 @@ runs:
         with:
           buildkitd-flags: --debug
 
+      # Pass the version explicitly rather than go-version-file: setup-go
+      # exports GOTOOLCHAIN=local, and once that is set, a later setup-go in
+      # the same job ignores go.mod's toolchain line and installs the go line's
+      # version. The release job runs setup-go before this action.
+      - name: Read the Go version from go.mod
+        id: go-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^toolchain go\([0-9][0-9.]*\)$/\1/p' go.mod)"
+          if [ -z "${version}" ]; then
+            version="$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' go.mod)"
+          fi
+          if [ -z "${version}" ]; then
+            echo "::error::no toolchain or go line in go.mod"
+            exit 1
+          fi
+          echo "Go ${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
       - name: Install Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: 'stable'
+          go-version: ${{ steps.go-version.outputs.version }}
 
       - name: Set up just
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
@@ -57,5 +82,6 @@ runs:
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
           RELEASE_VERSION: ${{ inputs.release_version }}
+          THIRD_PARTY_LICENSES_FILE: ${{ inputs.third_party_licenses_file }}
         run: |
           just build '$IMAGE_TAG' '$RELEASE_VERSION'
