@@ -308,3 +308,143 @@ func TestCollectorReplay_StaleKubeletTimestamps(t *testing.T) {
 		t.Errorf("RAMBytesAllocated = %v bytes, want %v", got, wantRAMAlloc)
 	}
 }
+
+// TestCollectorReplay_MultiContainerAsyncTimestamps verifies that node-summed AverageOverTime
+// collectors (LocalStorageUsedAverage, KMLocalStorageUsedAverage, NodeRAMSystemPercent,
+// NodeRAMUserPercent) do not undercount when containers report distinct or cached .Time stamps.
+func TestCollectorReplay_MultiContainerAsyncTimestamps(t *testing.T) {
+	const miB = 1024.0 * 1024.0
+
+	res10m, err := optutil.NewResolution(optutil.ResolutionConfiguration{
+		Interval:  "10m",
+		Retention: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewResolution: %v", err)
+	}
+	resConfigs := []optutil.ResolutionConfiguration{
+		{Interval: "10m", Retention: 2},
+	}
+
+	windowStart := res10m.Current()
+	windowEnd := res10m.Next()
+	baseTime := windowStart.Add(2 * time.Second)
+
+	repo := metric.NewMetricRepository([]*optutil.Resolution{res10m}, NewOpenCostMetricStore)
+	cache := &clustercache.MockClusterCache{
+		Nodes: []*clustercache.Node{{Name: "node1", UID: types.UID("node-uid-1")}},
+	}
+	statClient := &replayStatSummaryClient{}
+	scraper := scrape.NewStatSummaryScraper(statClient, cache)
+
+	buildNodeSummary := func(tUserA, tUserB, tSysA time.Time, userARAM, userBRAM, sysARAM, userAFS, userBFS, sysAFS uint64) []*stats.Summary {
+		return []*stats.Summary{
+			{
+				Node: stats.NodeStats{NodeName: "node1"},
+				Pods: []stats.PodStats{
+					{
+						PodRef: stats.PodReference{Name: "user-a", Namespace: "default", UID: "pod-ua"},
+						Containers: []stats.ContainerStats{
+							{
+								Name:   "app-a",
+								Memory: &stats.MemoryStats{Time: metav1.NewTime(tUserA), WorkingSetBytes: &userARAM},
+								Rootfs: &stats.FsStats{Time: metav1.NewTime(tUserA), UsedBytes: &userAFS},
+							},
+						},
+					},
+					{
+						PodRef: stats.PodReference{Name: "user-b", Namespace: "default", UID: "pod-ub"},
+						Containers: []stats.ContainerStats{
+							{
+								Name:   "app-b",
+								Memory: &stats.MemoryStats{Time: metav1.NewTime(tUserB), WorkingSetBytes: &userBRAM},
+								Rootfs: &stats.FsStats{Time: metav1.NewTime(tUserB), UsedBytes: &userBFS},
+							},
+						},
+					},
+					{
+						PodRef: stats.PodReference{Name: "sys-a", Namespace: "kube-system", UID: "pod-sa"},
+						Containers: []stats.ContainerStats{
+							{
+								Name:   "sys",
+								Memory: &stats.MemoryStats{Time: metav1.NewTime(tSysA), WorkingSetBytes: &sysARAM},
+								Rootfs: &stats.FsStats{Time: metav1.NewTime(tSysA), UsedBytes: &sysAFS},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	nodeCapLabels := map[string]string{
+		source.NodeLabel: "node1",
+		source.UIDLabel:  "node-uid-1",
+	}
+
+	// Scrape 0 (t=2s): staggered container timestamps (tUserA=base, tUserB=base+1s, tSysA=base+2s).
+	statClient.summaries = buildNodeSummary(
+		baseTime,
+		baseTime.Add(1*time.Second),
+		baseTime.Add(2*time.Second),
+		uint64(100*miB), uint64(200*miB), uint64(50*miB),
+		1000, 2000, 500,
+	)
+	updates0 := append(scraper.Scrape(), metric.Update{
+		Name:   metric.KubeNodeStatusCapacityMemoryBytes,
+		Labels: nodeCapLabels,
+		Value:  1000 * miB,
+	})
+	repo.Update(&metric.UpdateSet{Timestamp: baseTime.Add(2 * time.Second), Updates: updates0})
+
+	// Scrape 1 (t=5s): user-a and sys-a stay frozen while only user-b advances.
+	statClient.summaries = buildNodeSummary(
+		baseTime,
+		baseTime.Add(5*time.Second),
+		baseTime.Add(2*time.Second),
+		uint64(100*miB), uint64(200*miB), uint64(50*miB),
+		1000, 2000, 500,
+	)
+	updates1 := append(scraper.Scrape(), metric.Update{
+		Name:   metric.KubeNodeStatusCapacityMemoryBytes,
+		Labels: nodeCapLabels,
+		Value:  1000 * miB,
+	})
+	repo.Update(&metric.UpdateSet{Timestamp: baseTime.Add(5 * time.Second), Updates: updates1})
+
+	querier := &collectorMetricsQuerier{
+		collectorProvider: newRepoStoreProvider(repo, resConfigs),
+	}
+
+	lsAvg, err := querier.QueryLocalStorageUsedAvg(windowStart, windowEnd).Await()
+	if err != nil {
+		t.Fatalf("QueryLocalStorageUsedAvg: %v", err)
+	}
+	if len(lsAvg) != 1 || !util.IsApproximately(lsAvg[0].Data[0].Value, 3500) {
+		t.Errorf("QueryLocalStorageUsedAvg = %+v, want 3500", lsAvg)
+	}
+
+	kmAvg, err := querier.QueryKMLocalStorageUsedAvg(windowStart, windowEnd).Await()
+	if err != nil {
+		t.Fatalf("QueryKMLocalStorageUsedAvg: %v", err)
+	}
+	if len(kmAvg) != 1 || !util.IsApproximately(kmAvg[0].Value, 3500) {
+		t.Errorf("QueryKMLocalStorageUsedAvg = %+v, want 3500", kmAvg)
+	}
+
+	userPct, err := querier.QueryNodeRAMUserPercent(windowStart, windowEnd).Await()
+	if err != nil {
+		t.Fatalf("QueryNodeRAMUserPercent: %v", err)
+	}
+	if len(userPct) != 1 || !util.IsApproximately(userPct[0].Data[0].Value, 0.30) {
+		t.Errorf("QueryNodeRAMUserPercent = %+v, want 0.30", userPct)
+	}
+
+	sysPct, err := querier.QueryNodeRAMSystemPercent(windowStart, windowEnd).Await()
+	if err != nil {
+		t.Fatalf("QueryNodeRAMSystemPercent: %v", err)
+	}
+	if len(sysPct) != 1 || !util.IsApproximately(sysPct[0].Data[0].Value, 0.05) {
+		t.Errorf("QueryNodeRAMSystemPercent = %+v, want 0.05", sysPct)
+	}
+}

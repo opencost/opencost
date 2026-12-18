@@ -15,8 +15,10 @@ type retainedAllocationMetric interface {
 	IsValid() bool
 	Synthesize() metric.Update
 	Cycle()
+	ClearUsage()
 	IsEmpty() bool
 	LastSeen() time.Time
+	LastUsageSeen() time.Time
 }
 
 func advanceMaxTime(current *time.Time, candidate time.Time) {
@@ -51,10 +53,13 @@ func synthesizeRetained[T retainedAllocationMetric](byPod map[string]map[string]
 	return updates
 }
 
-func clearRetained[T retainedAllocationMetric](byPod map[string]map[string]T, latestTime time.Time) { // Runs at the end of every scrape round.
+func clearRetained[T retainedAllocationMetric](byPod map[string]map[string]T, latestTime time.Time) {
 	for podKey, pod := range byPod {
 		for synthKey, allocMetric := range pod {
 			allocMetric.Cycle()
+			if !latestTime.IsZero() && !allocMetric.LastUsageSeen().IsZero() && latestTime.Sub(allocMetric.LastUsageSeen()) > usageRetentionWindow {
+				allocMetric.ClearUsage()
+			}
 			expired := !latestTime.IsZero() && !allocMetric.LastSeen().IsZero() && latestTime.Sub(allocMetric.LastSeen()) > usageRetentionWindow
 			if allocMetric.IsEmpty() || expired {
 				delete(pod, synthKey)

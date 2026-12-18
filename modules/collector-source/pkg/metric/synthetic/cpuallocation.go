@@ -104,8 +104,9 @@ func (usage *CpuUsageMetric) Shift() {
 type ContainerCpuAllocationMetric struct {
 	requestMetric *metric.Update
 	usageMetric   *CpuUsageMetric
-	hasFreshUsage bool // set to true when addUsageMetric adds a new usage
+	hasFreshUsage bool
 	lastSeen      time.Time
+	lastUsageSeen time.Time
 }
 
 // IsActive returns true when the container received a request or fresh usage sample in this round.
@@ -116,6 +117,18 @@ func (cmam *ContainerCpuAllocationMetric) IsActive() bool {
 // LastSeen returns the latest sample timestamp recorded for this container.
 func (cmam *ContainerCpuAllocationMetric) LastSeen() time.Time {
 	return cmam.lastSeen
+}
+
+// LastUsageSeen returns the latest usage measurement timestamp recorded for this container.
+func (cmam *ContainerCpuAllocationMetric) LastUsageSeen() time.Time {
+	return cmam.lastUsageSeen
+}
+
+// ClearUsage discards retained CPU usage samples once usage stops refreshing independently of requests.
+func (cmam *ContainerCpuAllocationMetric) ClearUsage() {
+	cmam.usageMetric = nil
+	cmam.hasFreshUsage = false
+	cmam.lastUsageSeen = time.Time{}
 }
 
 // IsValid returns true if we can synthesize an update from the samples available
@@ -258,6 +271,7 @@ func (cmas *ContainerCpuAllocationSynthesizer) addUsageMetric(t time.Time, updat
 	}
 	allocMetric.hasFreshUsage = true
 	advanceMaxTime(&allocMetric.lastSeen, t)
+	advanceMaxTime(&allocMetric.lastUsageSeen, t)
 }
 
 func (cmas *ContainerCpuAllocationSynthesizer) isValidRequests(labels map[string]string) bool {

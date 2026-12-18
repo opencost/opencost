@@ -688,6 +688,7 @@ func TestMetricSynthesizer_RetainsUsageAcrossSkippedStaleTicks(t *testing.T) {
 	assertMetricValue(t, lastOut, metric.ContainerMemoryAllocationBytes, "requested", 500*miB)
 
 	// Once besteffort stops reporting, it emits nothing immediately and is evicted after retention expires.
+	// Requested's stale usage must also expire at >10m even though Requests continue arriving.
 	synth.Update(&metric.UpdateSet{
 		Timestamp: t0.Add(12 * time.Minute),
 		Updates: []metric.Update{
@@ -703,4 +704,15 @@ func TestMetricSynthesizer_RetainsUsageAcrossSkippedStaleTicks(t *testing.T) {
 	if _, ok := ramSynth.byPod["pod-uuid2"]; ok {
 		t.Fatalf("expected inactive pod-uuid2 to be evicted from RAM synthesizer after retention window")
 	}
+
+	// Next request-only tick for requested after usage expiry must fall back to request (0.2 CPU, 100 MiB RAM).
+	synth.Update(&metric.UpdateSet{
+		Timestamp: t0.Add(12*time.Minute + time.Second),
+		Updates: []metric.Update{
+			{Name: metric.KubePodContainerResourceRequests, Labels: toCpuResource(c1Info), Value: 0.2},
+			{Name: metric.KubePodContainerResourceRequests, Labels: toMemoryResource(c1Info), Value: 100 * miB},
+		},
+	})
+	assertMetricValue(t, lastOut, metric.ContainerCPUAllocation, "requested", 0.2)
+	assertMetricValue(t, lastOut, metric.ContainerMemoryAllocationBytes, "requested", 100*miB)
 }

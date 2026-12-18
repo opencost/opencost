@@ -23,7 +23,6 @@ const (
 	statKindPVC
 	statKindContainerCPU
 	statKindContainerMemory
-	statKindContainerRootfs
 )
 
 type statTimestampKey struct {
@@ -165,6 +164,8 @@ func (s *StatSummaryScraper) Scrape() []metric.Update {
 	for _, stat := range nodeStats {
 		nodeName := stat.Node.NodeName
 		nodeUID := string(nodeNameToUID[nodeName])
+		var nodeSystemRAMBytes, nodeUserRAMBytes float64
+		var hasSystemRAM, hasUserRAM bool
 
 		if stat.Node.CPU != nil && stat.Node.CPU.UsageCoreNanoSeconds != nil {
 			sampleTime := stat.Node.CPU.Time.Time
@@ -279,6 +280,16 @@ func (s *StatSummaryScraper) Scrape() []metric.Update {
 					}
 				}
 				if container.Memory != nil && container.Memory.WorkingSetBytes != nil {
+					workingSet := float64(*container.Memory.WorkingSetBytes)
+					if container.Name != "" && container.Name != "POD" {
+						if namespace == "kube-system" {
+							nodeSystemRAMBytes += workingSet
+							hasSystemRAM = true
+						} else {
+							nodeUserRAMBytes += workingSet
+							hasUserRAM = true
+						}
+					}
 					sampleTime := container.Memory.Time.Time
 					if tsCache.recordIfFresh(statTimestampKey{kind: statKindContainerMemory, a: podUID, b: container.Name}, sampleTime, now) {
 						scrapeResults = append(scrapeResults, metric.Update{
@@ -292,30 +303,49 @@ func (s *StatSummaryScraper) Scrape() []metric.Update {
 								source.UIDLabel:       podUID,
 								source.NodeUIDLabel:   nodeUID,
 							},
-							Value:     float64(*container.Memory.WorkingSetBytes),
+							Value:     workingSet,
 							Timestamp: sampleTime,
 						})
 					}
 				}
 
 				if container.Rootfs != nil && container.Rootfs.UsedBytes != nil {
-					sampleTime := container.Rootfs.Time.Time
-					if tsCache.recordIfFresh(statTimestampKey{kind: statKindContainerRootfs, a: podUID, b: container.Name}, sampleTime, now) {
-						scrapeResults = append(scrapeResults, metric.Update{
-							Name: metric.ContainerFSUsageBytes,
-							Labels: map[string]string{
-								source.InstanceLabel:  nodeName,
-								source.DeviceLabel:    "local",
-								source.UIDLabel:       podUID,
-								source.NodeUIDLabel:   nodeUID,
-								source.ContainerLabel: container.Name,
-							},
-							Value:     float64(*container.Rootfs.UsedBytes),
-							Timestamp: sampleTime,
-						})
-					}
+					// Rootfs usage is summed across all containers per node under AverageOverTime,
+					// so all containers must remain synchronized at the scrape batch timestamp.
+					scrapeResults = append(scrapeResults, metric.Update{
+						Name: metric.ContainerFSUsageBytes,
+						Labels: map[string]string{
+							source.InstanceLabel:  nodeName,
+							source.DeviceLabel:    "local",
+							source.UIDLabel:       podUID,
+							source.NodeUIDLabel:   nodeUID,
+							source.ContainerLabel: container.Name,
+						},
+						Value: float64(*container.Rootfs.UsedBytes),
+					})
 				}
 			}
+		}
+
+		if hasSystemRAM {
+			scrapeResults = append(scrapeResults, metric.Update{
+				Name: metric.NodeRAMSystemWorkingSetBytes,
+				Labels: map[string]string{
+					source.InstanceLabel: nodeName,
+					source.UIDLabel:      nodeUID,
+				},
+				Value: nodeSystemRAMBytes,
+			})
+		}
+		if hasUserRAM {
+			scrapeResults = append(scrapeResults, metric.Update{
+				Name: metric.NodeRAMUserWorkingSetBytes,
+				Labels: map[string]string{
+					source.InstanceLabel: nodeName,
+					source.UIDLabel:      nodeUID,
+				},
+				Value: nodeUserRAMBytes,
+			})
 		}
 	}
 

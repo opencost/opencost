@@ -14,8 +14,9 @@ import (
 type ContainerMemoryAllocationMetric struct {
 	requestMetric *metric.Update
 	usageMetric   *metric.Update
-	hasFreshUsage bool // set to true when addUsageMetric adds a new usage
+	hasFreshUsage bool
 	lastSeen      time.Time
+	lastUsageSeen time.Time
 }
 
 // IsActive returns true when the container received a request or fresh usage sample in this round.
@@ -40,9 +41,21 @@ func (cmam *ContainerMemoryAllocationMetric) Cycle() {
 	cmam.hasFreshUsage = false
 }
 
+// ClearUsage discards retained memory usage samples once usage stops refreshing independently of requests.
+func (cmam *ContainerMemoryAllocationMetric) ClearUsage() {
+	cmam.usageMetric = nil
+	cmam.hasFreshUsage = false
+	cmam.lastUsageSeen = time.Time{}
+}
+
 // LastSeen returns the latest sample timestamp recorded for this container.
 func (cmam *ContainerMemoryAllocationMetric) LastSeen() time.Time {
 	return cmam.lastSeen
+}
+
+// LastUsageSeen returns the latest usage measurement timestamp recorded for this container.
+func (cmam *ContainerMemoryAllocationMetric) LastUsageSeen() time.Time {
+	return cmam.lastUsageSeen
 }
 
 // Synthesize returns a new ContainerMemoryAllocationBytes metric update with the max(request, usage)
@@ -164,6 +177,7 @@ func (cmas *ContainerMemoryAllocationSynthesizer) addUsageMetric(t time.Time, up
 	allocMetric.usageMetric = update
 	allocMetric.hasFreshUsage = true
 	advanceMaxTime(&allocMetric.lastSeen, t)
+	advanceMaxTime(&allocMetric.lastUsageSeen, t)
 }
 
 func (cmas *ContainerMemoryAllocationSynthesizer) isValidRequests(labels map[string]string) bool {

@@ -91,6 +91,8 @@ const (
 	ContainerNetworkTransmitBytesTotal = "container_network_transmit_bytes_total"
 	ContainerCPUUsageSecondsTotal      = "container_cpu_usage_seconds_total"
 	ContainerMemoryWorkingSetBytes     = "container_memory_working_set_bytes"
+	NodeRAMSystemWorkingSetBytes       = "node_ram_system_working_set_bytes"
+	NodeRAMUserWorkingSetBytes         = "node_ram_user_working_set_bytes"
 	ContainerFSUsageBytes              = "container_fs_usage_bytes"
 	KubeletVolumeStatsUsedBytes        = "kubelet_volume_stats_used_bytes"
 )

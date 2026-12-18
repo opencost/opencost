@@ -593,6 +593,7 @@ func TestMetricRepository_UpdateUsesEffectiveTimestamp(t *testing.T) {
 	boundary := res10m.Current()
 	prevSeedTime := boundary.Add(-9 * time.Minute)
 	sampleTime := boundary.Add(-2 * time.Second)
+	expiredTime := res10m.Limit().Add(-1 * time.Second)
 
 	repo.Update(&UpdateSet{
 		Timestamp: prevSeedTime,
@@ -606,6 +607,7 @@ func TestMetricRepository_UpdateUsesEffectiveTimestamp(t *testing.T) {
 		Updates: []Update{
 			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 2, Timestamp: sampleTime},
 			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 3},
+			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 4, Timestamp: expiredTime},
 		},
 	})
 
@@ -613,12 +615,13 @@ func TestMetricRepository_UpdateUsesEffectiveTimestamp(t *testing.T) {
 		t.Fatalf("expected 2 resolution stores (prev and current), got %d", len(stores))
 	}
 
+	// Delayed sampleTime (10:09:58) must land only in prevCollector; boundary applies to both; expiredTime is dropped.
 	wantPrev := []time.Time{prevSeedTime, sampleTime, boundary}
 	if !reflect.DeepEqual(stores[0].timestamps, wantPrev) {
 		t.Errorf("prevCollector timestamps = %v, want %v", stores[0].timestamps, wantPrev)
 	}
 
-	wantCurr := []time.Time{sampleTime, boundary}
+	wantCurr := []time.Time{boundary}
 	if !reflect.DeepEqual(stores[1].timestamps, wantCurr) {
 		t.Errorf("collector timestamps = %v, want %v", stores[1].timestamps, wantCurr)
 	}

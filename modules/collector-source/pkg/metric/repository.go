@@ -125,30 +125,27 @@ func (r *resolutionStores) update(
 	r.lock.Lock()
 	defer r.lock.Unlock()
 	limit := r.resolution.Limit()
-	if updateSet.Timestamp.Before(limit) {
-		return
-	}
-
-	resolutionStart := r.resolution.Get(updateSet.Timestamp)
-	key := resolutionStart.UnixMilli()
-
-	collector, ok := r.collectors[key]
-	if !ok {
-		collector = r.factory()
-		r.collectors[key] = collector
-	}
 
 	for _, update := range updateSet.Updates {
 		ts := update.EffectiveTimestamp(updateSet.Timestamp)
-		collector.Update(update.Name, update.Labels, update.Value, ts, update.AdditionalInfo)
-	}
+		if ts.Before(limit) {
+			continue
+		}
 
-	// check if update needs to be applied to previous collector, because some aggregators are inclusive
-	if resolutionStart.Equal(updateSet.Timestamp) {
-		prevKey := r.resolution.Get(updateSet.Timestamp.Add(-1)).UnixMilli()
-		if prevCollector, ok := r.collectors[prevKey]; ok {
-			for _, update := range updateSet.Updates {
-				ts := update.EffectiveTimestamp(updateSet.Timestamp)
+		resolutionStart := r.resolution.Get(ts)
+		key := resolutionStart.UnixMilli()
+
+		collector, ok := r.collectors[key]
+		if !ok {
+			collector = r.factory()
+			r.collectors[key] = collector
+		}
+		collector.Update(update.Name, update.Labels, update.Value, ts, update.AdditionalInfo)
+
+		// check if update needs to be applied to previous collector, because some aggregators are inclusive
+		if resolutionStart.Equal(ts) {
+			prevKey := r.resolution.Get(ts.Add(-1)).UnixMilli()
+			if prevCollector, ok := r.collectors[prevKey]; ok {
 				prevCollector.Update(update.Name, update.Labels, update.Value, ts, update.AdditionalInfo)
 			}
 		}

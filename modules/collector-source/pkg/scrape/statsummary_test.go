@@ -299,8 +299,15 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.NodeUIDLabel:   "node-uid-1",
 						source.ContainerLabel: "container1",
 					},
-					Value:     float64(1 * util.GB),
-					Timestamp: start1,
+					Value: float64(1 * util.GB),
+				},
+				{
+					Name: metric.NodeRAMUserWorkingSetBytes,
+					Labels: map[string]string{
+						source.InstanceLabel: "node1",
+						source.UIDLabel:      "node-uid-1",
+					},
+					Value: float64(5 * util.MB),
 				},
 			},
 		},
@@ -467,8 +474,15 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.NodeUIDLabel:   "node-uid-1",
 						source.ContainerLabel: "container1",
 					},
-					Value:     float64(1 * util.GB),
-					Timestamp: start1,
+					Value: float64(1 * util.GB),
+				},
+				{
+					Name: metric.NodeRAMUserWorkingSetBytes,
+					Labels: map[string]string{
+						source.InstanceLabel: "node1",
+						source.UIDLabel:      "node-uid-1",
+					},
+					Value: float64(5 * util.MB),
 				},
 			},
 		},
@@ -602,33 +616,46 @@ func TestStatScraper_DeduplicatesStaleTimestamps(t *testing.T) {
 		Nodes: []*clustercache.Node{{Name: "node1", UID: types.UID("node-uid-1")}},
 	})
 
-	// Scrape 1: initial samples at t1 -> all 5 metrics emitted (2 net interfaces + CPU + Memory + Rootfs).
+	// Scrape 1: initial samples at t1 -> 6 updates emitted:
+	// 2 net interfaces (t1), CPU (t1), Memory (t1), plus batch-stamped Rootfs and NodeRAMUserWorkingSetBytes.
 	client.results = makeSummary(t1, t1, t1, t1, 100e9, 99*1024*1024, 1000)
 	got1 := s.Scrape()
-	if len(got1) != 5 {
-		t.Fatalf("scrape 1 got %d updates, want 5", len(got1))
+	if len(got1) != 6 {
+		t.Fatalf("scrape 1 got %d updates, want 6", len(got1))
 	}
 	for _, u := range got1 {
-		if !u.Timestamp.Equal(t1) {
+		if u.Name == metric.ContainerFSUsageBytes || u.Name == metric.NodeRAMUserWorkingSetBytes {
+			if !u.Timestamp.IsZero() {
+				t.Errorf("scrape 1 node-summed metric %s Timestamp = %v, want zero (batch timestamp)", u.Name, u.Timestamp)
+			}
+		} else if !u.Timestamp.Equal(t1) {
 			t.Errorf("scrape 1 metric %s Timestamp = %v, want %v", u.Name, u.Timestamp, t1)
 		}
 	}
 
-	// Scrape 2: CPU, Memory, Network stay frozen at t1; only Rootfs advances to t2.
-	client.results = makeSummary(t1, t1, t1, t2, 100e9, 99*1024*1024, 1000)
+	// Scrape 2: CPU and Network stay frozen at t1; Memory advances to t2.
+	// Emits fresh Memory (t2) plus synchronized batch-stamped Rootfs and NodeRAMUserWorkingSetBytes.
+	client.results = makeSummary(t1, t2, t1, t1, 100e9, 50*1024*1024, 1000)
 	got2 := s.Scrape()
-	if len(got2) != 1 || got2[0].Name != metric.ContainerFSUsageBytes || !got2[0].Timestamp.Equal(t2) {
-		t.Fatalf("scrape 2 got %+v, want only fresh Rootfs at %v", got2, t2)
+	if len(got2) != 3 {
+		t.Fatalf("scrape 2 got %d updates, want 3 (fresh Memory + batch Rootfs + NodeRAMUserWorkingSetBytes): %+v", len(got2), got2)
+	}
+	if got2[0].Name != metric.ContainerMemoryWorkingSetBytes || !got2[0].Timestamp.Equal(t2) {
+		t.Fatalf("scrape 2 first update = %+v, want fresh Memory at %v", got2[0], t2)
 	}
 
-	// Scrape 3: CPU, Memory, Network advance to t2; Rootfs stays at t2 -> 4 updates emitted at t2.
+	// Scrape 3: CPU and Network advance to t2; Memory stays at t2 -> 2 net + CPU + Rootfs + NodeRAMUserWorkingSetBytes = 5 updates.
 	client.results = makeSummary(t2, t2, t2, t2, 112e9, 3*1024*1024, 2000)
 	got3 := s.Scrape()
-	if len(got3) != 4 {
-		t.Fatalf("scrape 3 got %d updates, want 4", len(got3))
+	if len(got3) != 5 {
+		t.Fatalf("scrape 3 got %d updates, want 5: %+v", len(got3), got3)
 	}
 	for _, u := range got3 {
-		if !u.Timestamp.Equal(t2) {
+		if u.Name == metric.ContainerFSUsageBytes || u.Name == metric.NodeRAMUserWorkingSetBytes {
+			if !u.Timestamp.IsZero() {
+				t.Errorf("scrape 3 node-summed metric %s Timestamp = %v, want zero", u.Name, u.Timestamp)
+			}
+		} else if !u.Timestamp.Equal(t2) {
 			t.Errorf("scrape 3 metric %s Timestamp = %v, want %v", u.Name, u.Timestamp, t2)
 		}
 	}
@@ -637,8 +664,8 @@ func TestStatScraper_DeduplicatesStaleTimestamps(t *testing.T) {
 	client.results = makeSummary(time.Time{}, time.Time{}, time.Time{}, time.Time{}, 113e9, 4*1024*1024, 3000)
 	got4 := s.Scrape()
 	got5 := s.Scrape()
-	if len(got4) != 5 || len(got5) != 5 {
-		t.Fatalf("zero-timestamp scrapes got %d and %d updates, want 5 each", len(got4), len(got5))
+	if len(got4) != 6 || len(got5) != 6 {
+		t.Fatalf("zero-timestamp scrapes got %d and %d updates, want 6 each", len(got4), len(got5))
 	}
 	for _, u := range got4 {
 		if !u.Timestamp.IsZero() {
