@@ -3,12 +3,14 @@ package prom
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"math"
 	"net/http"
 
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,172 @@ import (
 	"github.com/opencost/opencost/core/pkg/util/httputil"
 	prometheus "github.com/prometheus/client_golang/api"
 )
+
+type cancelRetryPromClient struct {
+	calls     atomic.Int32
+	firstCall chan struct{}
+}
+
+func (c *cancelRetryPromClient) URL(string, map[string]string) *url.URL {
+	return nil
+}
+
+func (c *cancelRetryPromClient) Do(ctx context.Context, _ *http.Request) (*http.Response, []byte, error) {
+	if c.calls.Add(1) == 1 {
+		close(c.firstCall)
+		response := newNormalRateLimitedResponse("10")
+		return response.Response, response.Body, nil
+	}
+	return nil, nil, ctx.Err()
+}
+
+type blockingPromClient struct {
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingPromClient) URL(string, map[string]string) *url.URL {
+	return nil
+}
+
+func (c *blockingPromClient) Do(ctx context.Context, _ *http.Request) (*http.Response, []byte, error) {
+	if c.calls.Add(1) == 1 {
+		close(c.started)
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	response := newSuccessfulResponse()
+	return response.Response, response.Body, nil
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !condition() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition was not met before timeout")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestRateLimitedClientCancellationDuringRetry(t *testing.T) {
+	backend := &cancelRetryPromClient{firstCall: make(chan struct{})}
+	client, err := NewRateLimitedClient(
+		"TestClient",
+		backend,
+		1,
+		nil,
+		nil,
+		newTestRetryOpts(),
+		"",
+		"",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	request, err := http.NewRequest(http.MethodPost, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := client.Do(ctx, request)
+		result <- err
+	}()
+
+	<-backend.firstCall
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context cancellation, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("request did not return promptly after cancellation")
+	}
+
+	rateLimitedClient := client.(*RateLimitedPrometheusClient)
+	waitForCondition(t, time.Second, func() bool {
+		return rateLimitedClient.TotalOutboundRequests() == 0
+	})
+	if calls := backend.calls.Load(); calls != 1 {
+		t.Fatalf("expected cancellation to prevent retry, got %d backend calls", calls)
+	}
+}
+
+func TestRateLimitedClientCancellationWhileQueued(t *testing.T) {
+	backend := &blockingPromClient{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	client, err := NewRateLimitedClient(
+		"TestClient",
+		backend,
+		1,
+		nil,
+		nil,
+		nil,
+		"",
+		"",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rateLimitedClient := client.(*RateLimitedPrometheusClient)
+
+	firstRequest, err := http.NewRequest(http.MethodPost, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstResult := make(chan error, 1)
+	go func() {
+		_, _, err := client.Do(context.Background(), firstRequest)
+		firstResult <- err
+	}()
+	<-backend.started
+
+	ctx, cancel := context.WithCancel(context.Background())
+	secondRequest, err := http.NewRequest(http.MethodPost, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondResult := make(chan error, 1)
+	go func() {
+		_, _, err := client.Do(ctx, secondRequest)
+		secondResult <- err
+	}()
+	waitForCondition(t, time.Second, func() bool {
+		return rateLimitedClient.TotalQueuedRequests() == 1
+	})
+
+	cancel()
+	select {
+	case err := <-secondResult:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context cancellation, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued request did not return promptly after cancellation")
+	}
+
+	close(backend.release)
+	if err := <-firstResult; err != nil {
+		t.Fatalf("first request failed: %v", err)
+	}
+	waitForCondition(t, time.Second, func() bool {
+		return rateLimitedClient.TotalQueuedRequests() == 0
+	})
+	if calls := backend.calls.Load(); calls != 1 {
+		t.Fatalf("expected canceled queued request to skip the backend, got %d backend calls", calls)
+	}
+}
 
 // ResponseAndBody is just a test objet used to hold predefined responses
 // and response bodies

@@ -265,6 +265,10 @@ func (rlpc *RateLimitedPrometheusClient) worker() {
 
 		ctx := we.ctx
 		req := we.req
+		if err := ctx.Err(); err != nil {
+			we.respChan <- &workResponse{err: err}
+			continue
+		}
 
 		// decorate the raw query parameters
 		if rlpc.decorator != nil {
@@ -285,12 +289,12 @@ func (rlpc *RateLimitedPrometheusClient) worker() {
 		// * Check for a 429 StatusCode OR 400 StatusCode and message containing "ThrottlingException"
 		// * Attempt to parse a Retry-After from response headers (common on 429)
 		// * If we couldn't determine how long to wait for a retry, use 1 second by default
-		if res != nil && retryRateLimit {
+		if res != nil && err == nil && retryRateLimit {
 			var status []*RateLimitResponseStatus
 			var retries int = retryOpts.MaxRetries
 			var defaultWait time.Duration = retryOpts.DefaultRetryWait
 
-			for httputil.IsRateLimited(res, body) && retries > 0 {
+			for res != nil && err == nil && httputil.IsRateLimited(res, body) && retries > 0 {
 				// calculate amount of time to wait before retry, in the event the default wait is used,
 				// an exponential backoff is applied based on the number of times we've retried.
 				retryAfter := httputil.RateLimitedRetryFor(res, defaultWait, retryOpts.MaxRetries-retries)
@@ -306,14 +310,27 @@ func (rlpc *RateLimitedPrometheusClient) worker() {
 					retryAfter = MaxRetryAfterDuration
 				}
 
-				// execute wait and retry
-				time.Sleep(retryAfter)
+				// Wait for the retry without delaying cancellation.
+				retryTimer := time.NewTimer(retryAfter)
+				select {
+				case <-retryTimer.C:
+				case <-ctx.Done():
+					if !retryTimer.Stop() {
+						select {
+						case <-retryTimer.C:
+						default:
+						}
+					}
+					err = ctx.Err()
+					continue
+				}
+
 				res, body, err = rlpc.client.Do(ctx, req)
 			}
 
 			// if we've broken out of our retry loop and the resp is still rate limited,
 			// then let's generate a meaningful error to pass back
-			if retries == 0 && httputil.IsRateLimited(res, body) {
+			if err == nil && res != nil && retries == 0 && httputil.IsRateLimited(res, body) {
 				err = &RateLimitedResponseError{RateLimitStatus: status}
 			}
 		}
@@ -333,14 +350,20 @@ func (rlpc *RateLimitedPrometheusClient) worker() {
 
 // Rate limit and passthrough to prometheus client API
 func (rlpc *RateLimitedPrometheusClient) Do(ctx context.Context, req *http.Request) (*http.Response, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+
 	if rlpc.headerXScopeOrgId != "" {
 		req.Header.Set(HeaderXScopeOrgId, rlpc.headerXScopeOrgId)
 	}
 
 	rlpc.auth.Apply(req)
 
-	respChan := make(chan *workResponse)
-	defer close(respChan)
+	// A worker may finish after the caller is canceled. Buffering one response
+	// lets that worker complete without blocking, and the worker remains the
+	// only sender so the caller must not close this channel.
+	respChan := make(chan *workResponse, 1)
 
 	// request names are used as a debug utility to identify requests in queue
 	contextName := "<none>"
@@ -359,8 +382,12 @@ func (rlpc *RateLimitedPrometheusClient) Do(ctx context.Context, req *http.Reque
 		query:       query,
 	})
 
-	workRes := <-respChan
-	return workRes.res, workRes.body, workRes.err
+	select {
+	case workRes := <-respChan:
+		return workRes.res, workRes.body, workRes.err
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
 }
 
 //--------------------------------------------------------------------------
