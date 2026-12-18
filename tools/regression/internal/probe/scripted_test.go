@@ -435,3 +435,31 @@ func TestBingenFixtureRewritesLabelExpectations(t *testing.T) {
 		t.Errorf("replay inputs must carry the observed pod labels, got %q", got)
 	}
 }
+
+// A real run lost the default service account's create to the cluster's controller and
+// kubectl reported AlreadyExists; a second apply must succeed, while other errors still fail.
+func TestApplyListToleratingRace(t *testing.T) {
+	applies := 0
+	sh := &scripted{respond: func(command string) Result {
+		if strings.Contains(command, "apply -f /service-accounts.json") {
+			applies++
+			if applies == 1 {
+				return Result{Code: 1, Stderr: []byte(`Error from server (AlreadyExists): error when creating "/service-accounts.json": serviceaccounts "default" already exists`)}
+			}
+		}
+		return Result{}
+	}}
+	if err := newSession(t, sh).applyListToleratingRace("service-accounts", []Object{}); err != nil || applies != 2 {
+		t.Fatalf("err = %v after %d applies, want success on the second", err, applies)
+	}
+
+	sh = &scripted{respond: func(command string) Result {
+		if strings.Contains(command, "apply -f") {
+			return Result{Code: 1, Stderr: []byte("Forbidden")}
+		}
+		return Result{}
+	}}
+	if err := newSession(t, sh).applyListToleratingRace("service-accounts", []Object{}); err == nil || err.Error() != "Forbidden" {
+		t.Fatalf("err = %v, want Forbidden at once", err)
+	}
+}

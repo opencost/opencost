@@ -133,7 +133,7 @@ func (w *worldRun) createObjects() error {
 	for _, name := range sortedKeys(used) {
 		accounts = append(accounts, Object{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": Object{"name": "default", "namespace": name}})
 	}
-	if err := w.applyList("service-accounts", accounts); err != nil {
+	if err := w.applyListToleratingRace("service-accounts", accounts); err != nil {
 		return err
 	}
 	for _, pod := range world.Objects.Pods {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -112,6 +113,20 @@ func (s *Session) applyList(label string, items any) error {
 		return err
 	}
 	_, err = s.kubectl("apply", "-f", "/"+label+".json")
+	return err
+}
+
+// applyListToleratingRace applies a List that the cluster's own controllers may create at the same
+// moment, such as a namespace's default service account: kubectl apply reads, finds nothing,
+// then loses the create to the controller and reports AlreadyExists. Applying again sees it.
+func (s *Session) applyListToleratingRace(label string, items any) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = s.applyList(label, items); err == nil || !strings.Contains(err.Error(), "AlreadyExists") {
+			return err
+		}
+		s.Sleep(time.Second)
+	}
 	return err
 }
 
