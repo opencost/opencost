@@ -4,82 +4,263 @@
 
 ![](./opencost-header.png)
 
-# OpenCost
+# OpenCost — your favorite open source cost monitoring tool for Kubernetes and cloud spend
 
-**See what your Kubernetes workloads and cloud services cost, down to the pod.**
+OpenCost gives teams visibility into current and historical Kubernetes and cloud spend and resource allocation.
+These models provide cost transparency in Kubernetes environments that support multiple applications, teams, departments, etc.
+It also provides visibility into the cloud costs across multiple providers.
 
-OpenCost shows you real-time and historical spend by cluster, namespace, team, or app, so you can find waste and show each team what they spend. It's free, open source ([Apache 2.0](LICENSE)), and a [CNCF](https://www.cncf.io/projects/opencost/) project.
+OpenCost was originally developed and open sourced by [Kubecost](https://kubecost.com). This project combines a [specification](/spec/) as well as a Golang implementation of these detailed requirements. The web UI is available in the [opencost/opencost-ui](http://github.com/opencost/opencost-ui) repository.
 
 [![OpenCost UI Walkthrough](./ui/src/thumbnail.png)](https://youtu.be/lCP4Ci9Kcdg)
-*Tour the OpenCost UI*
+*OpenCost UI Walkthrough*
 
-## Quick start
+To see the full functionality of OpenCost you can view [OpenCost features](https://opencost.io). Here is a summary of features enabled:
 
-You need a Kubernetes cluster and [Helm](https://helm.sh/).
+- Real-time cost allocation by Kubernetes cluster, node, namespace, controller kind, controller, service, or pod
+- Multi-cloud cost monitoring for all cloud services on AWS, Azure, GCP
+- Dynamic on-demand k8s asset pricing enabled by integrations with AWS, Azure, and GCP billing APIs
+- Supports on-prem k8s clusters with custom CSV pricing
+- Allocation for in-cluster K8s resources like CPU, GPU, memory, and persistent volumes
+- Easily export pricing data to Prometheus with /metrics endpoint ([learn more](https://www.opencost.io/docs/installation/prometheus))
+- Carbon costs for cloud resources
+- MCP support
+- **AI inference cost tracking** for [vLLM](https://vllm.ai/)-based deployments ([llm-d](https://llm-d.ai/) and compatible): cost per million tokens (input/output), KV cache-corrected pricing, shared infrastructure attribution, REST APIs and Prometheus metrics
+- Support for external costs like Datadog through [OpenCost Plugins](https://github.com/opencost/opencost-plugins)
+- Free and open source distribution ([Apache2 license](LICENSE))
 
-1. Install Prometheus, which OpenCost uses to collect and store metrics:
+## Getting Started
 
-   ```bash
-   helm install prometheus --repo https://prometheus-community.github.io/helm-charts prometheus \
-     --namespace prometheus-system --create-namespace \
-     --set prometheus-pushgateway.enabled=false \
-     --set alertmanager.enabled=false \
-     -f https://raw.githubusercontent.com/opencost/opencost/develop/kubernetes/prometheus/extraScrapeConfigs.yaml
-   ```
+OpenCost is now installed and managed via the official Helm chart only.
 
-2. Install OpenCost:
+Quick install on any Kubernetes cluster with [Prometheus](https://www.opencost.io/docs/installation/prometheus) (OpenCost uses it to collect and store metrics):
 
-   ```bash
-   helm install opencost --repo https://opencost.github.io/opencost-helm-chart opencost \
-     --namespace opencost --create-namespace
-   ```
+```bash
+helm repo add opencost https://opencost.github.io/opencost-helm-chart
+helm repo update
+helm install opencost opencost/opencost
+```
 
-3. Open the UI:
+Note: The standalone Kubernetes manifest files have been removed. Please use Helm for all installations and upgrades. See the [Helm installation docs](https://www.opencost.io/docs/installation/install) for details and configuration.
 
-   ```bash
-   kubectl port-forward --namespace opencost service/opencost 9003 9090
-   ```
+> **Note for sharded Prometheus users:**
+> If you run Prometheus in a sharded (HA) setup, set `PROMETHEUS_SERVER_ENDPOINT` to a global query endpoint (e.g., Thanos Query, Cortex, or Mimir). Pointing to a single Prometheus pod may result in incomplete or intermittent export results. See the [Prometheus integration docs](https://www.opencost.io/docs/installation/prometheus) for details.
 
-   Then go to [http://localhost:9090](http://localhost:9090). Costs start showing up within a few minutes.
+## Usage
 
-Running in AWS, Azure, or GCP? [Connect your cloud bill](https://www.opencost.io/docs/configuration/) for exact prices and out-of-cluster costs. Already have Prometheus, or running it sharded? See the [Prometheus guide](https://www.opencost.io/docs/installation/prometheus). For every option, see the [install guide](https://www.opencost.io/docs/installation/install).
+- [Cost APIs](https://www.opencost.io/docs/integrations/api)
+- [CLI / kubectl cost](https://www.opencost.io/docs/integrations/kubectl-cost)
+- [Prometheus Metrics](https://www.opencost.io/docs/integrations/prometheus)
+- [User Interface](https://www.opencost.io/docs/installation/ui)
+- [AI Inference Cost Tracking](docs/inference-cost-tracking.md)
 
-## What you get
+## MCP Server
 
-- **Cost by Kubernetes concept**: cluster, node, namespace, controller, service, or pod, in real time
-- **Every resource priced**: CPU, GPU, memory, persistent volumes, and load balancers
-- **Live cloud prices** from AWS, Azure, and GCP billing APIs, or your own prices for on-prem clusters
-- **Cloud costs outside the cluster**, like object storage and databases, across providers
-- **AI inference costs** for [vLLM](https://vllm.ai/)-based deployments ([llm-d](https://llm-d.ai/) and compatible): cost per million tokens, KV cache-aware pricing, and shared infrastructure split ([learn more](docs/inference-cost-tracking.md))
-- **Carbon costs** for cloud resources
-- **External costs** like Datadog, through [OpenCost Plugins](https://github.com/opencost/opencost-plugins)
+The OpenCost MCP (Model Context Protocol) server provides AI agents with access to cost allocation and asset data through a standardized interface. The MCP server is **enabled by default** in the Helm chart, runs on port 8081, and is **built into the Helm chart** for easy production deployment. Users have full control to disable it or configure custom ports and settings.
 
-## Use your cost data
+### Features
 
-- [UI](https://www.opencost.io/docs/installation/ui)
-- [API](https://www.opencost.io/docs/integrations/api)
-- [`kubectl cost`](https://www.opencost.io/docs/integrations/kubectl-cost)
-- [Prometheus metrics](https://www.opencost.io/docs/integrations/prometheus)
-- [MCP server for AI agents](https://www.opencost.io/docs/integrations/mcp): the Helm chart turns it on at port 8081. Point your MCP client at it:
+- **On by Default with Helm**: The Helm chart starts the MCP server; the standalone binary needs `MCP_SERVER_ENABLED=true`
+- **Full User Control**: Easy to disable or configure port and settings
+- **Allocation Queries**: Retrieve cost allocation data with filtering and aggregation
+- **Asset Queries**: Access detailed asset information including nodes, disks, load balancers, and more
+- **Cloud Cost Queries**: Query cloud cost data with provider, service, and region filtering
+- **HTTP Transport**: Uses HTTP for reliable communication with MCP clients
+- **Simple Configuration**: Easy to enable using standard environment variables
+- **Helm Integration**: Built into the official Helm chart for production deployments
 
-  ```json
-  {
-    "mcpServers": {
-      "opencost": { "type": "http", "url": "http://localhost:8081" }
+### Quick Start
+
+#### Using Helm (Production)
+```bash
+# Add the OpenCost Helm repository
+helm repo add opencost https://opencost.github.io/opencost-helm-chart
+helm repo update
+
+# Deploy OpenCost with MCP server enabled
+helm install opencost opencost/opencost --set opencost.mcp.enabled=true
+
+# Access MCP server via port forwarding (example)
+kubectl port-forward svc/opencost 8081:8081
+```
+
+The MCP server is **enabled by default** in the Helm chart. For custom configuration:
+
+```bash
+# Deploy with MCP server enabled
+helm install opencost opencost/opencost \
+  --set opencost.mcp.enabled=true
+
+# Deploy with custom MCP port
+helm install opencost opencost/opencost \
+  --set opencost.mcp.enabled=true \
+  --set opencost.mcp.port=9091
+
+# Deploy with debug logging
+helm install opencost opencost/opencost \
+  --set opencost.mcp.enabled=true \
+  --set loglevel=debug
+```
+
+#### Configuration Summary
+
+| Configuration | Command | Description |
+|---------------|---------|-------------|
+| **Default** | `helm install opencost opencost/opencost` | MCP enabled on port 8081 |
+| **Disable** | `--set opencost.mcp.enabled=false` | Turn off MCP server |
+| **Custom Port** | `--set opencost.mcp.enabled=true --set opencost.mcp.port=9091` | Use different port |
+| **Debug Mode** | `--set opencost.mcp.enabled=true --set loglevel=debug` | Enable debug logging |
+
+### MCP Client Configuration
+
+Configure your MCP client (e.g., Cursor) to connect to the OpenCost MCP server:
+
+**Default configuration (port 8081):**
+```json
+{
+  "mcpServers": {
+    "opencost": {
+      "type": "http",
+      "url": "http://localhost:8081"
     }
   }
-  ```
+}
+```
 
-  To turn it off, install with `--set opencost.mcp.enabled=false`.
+**Custom port configuration:**
+```json
+{
+  "mcpServers": {
+    "opencost": {
+      "type": "http",
+      "url": "http://localhost:9091"
+    }
+  }
+}
+```
+
+**For Kubernetes deployments:**
+```json
+{
+  "mcpServers": {
+    "opencost": {
+      "type": "http",
+      "url": "http://opencost.opencost.svc.cluster.local:8081"
+    }
+  }
+}
+```
+
+**For external access (with LoadBalancer/Ingress):**
+```json
+{
+  "mcpServers": {
+    "opencost": {
+      "type": "http",
+      "url": "http://your-opencost-domain.com:8081"
+    }
+  }
+}
+```
+
+### Available MCP Tools
+
+The MCP server provides these tools for AI agents:
+
+#### `get_allocation_costs`
+Retrieve cost allocation data with filtering and aggregation.
+
+**Parameters:**
+- `window` (required): Time window (e.g., "7d", "1h", "30m")
+- `aggregate` (optional): Aggregation properties (e.g., "namespace", "pod", "node")
+- `step` (optional): Resolution step size
+- `accumulate` (optional): Whether to accumulate over time
+- `share_idle` (optional): Whether to share idle costs
+- `include_idle` (optional): Whether to include idle resources
+
+#### `get_asset_costs`
+Retrieve asset cost data including nodes, disks, load balancers, and more.
+
+**Parameters:**
+- `window` (required): Time window (e.g., "7d", "1h", "30m")
+
+#### `get_cloud_costs`
+Retrieve cloud cost data with provider, service, and region filtering.
+
+**Parameters:**
+- `window` (required): Time window (e.g., "7d", "1h", "30m")
+- `aggregate` (optional): Aggregation properties (e.g., "provider", "service", "region")
+- `accumulate` (optional): Time accumulation ("day", "week", "month")
+- `provider` (optional): Filter by cloud provider (e.g., "aws", "gcp", "azure")
+- `service` (optional): Filter by service (e.g., "ec2", "compute", "s3")
+- `category` (optional): Filter by category (e.g., "compute", "storage", "network")
+- `region` (optional): Filter by region (e.g., "us-west-1", "us-central1")
+- `accountID` (optional): Filter by account ID
+
+#### `get_efficiency`
+Retrieve resource efficiency metrics with rightsizing recommendations and cost savings analysis.
+
+**Parameters:**
+- `window` (required): Time window (e.g., "7d", "1h", "30m")
+- `aggregate` (optional): Aggregation properties (e.g., "pod", "namespace", "controller")
+- `filter` (optional): Filter expression for allocations
+- `buffer_multiplier` (optional): Buffer multiplier for recommendations (default: 1.2 for 20% headroom)
+- `step` (optional): Query step size (e.g., "1h", "6h"); smaller steps reduce peak memory by batching large windows, but may increase query time/requests
+
+### Supported Asset Types
+
+- **Node**: Compute instances with CPU, RAM, GPU details
+- **Disk**: Storage volumes with usage and cost breakdown
+- **LoadBalancer**: Load balancer instances with IP and private status
+- **Network**: Network-related costs and usage
+- **Cloud**: Cloud service costs with credit information
+- **ClusterManagement**: Kubernetes cluster management costs
+
+### Example Usage
+
+Once configured, AI agents can query cost data like:
+
+```javascript
+// Get cost allocation for the last 7 days
+const allocation = await mcpClient.callTool('get_allocation_costs', {
+  window: '7d',
+  aggregate: 'namespace,node'
+});
+
+// Get asset costs for the last 24 hours
+const assets = await mcpClient.callTool('get_asset_costs', {
+  window: '1d'
+});
+
+// Get cloud costs for AWS EC2 in us-west-1
+const cloudCosts = await mcpClient.callTool('get_cloud_costs', {
+  window: '7d',
+  aggregate: 'service',
+  provider: 'aws',
+  service: 'ec2',
+  accumulate: 'day',
+  filter: 'regionID:"us-west-1"'
+});
+
+// Get efficiency metrics with rightsizing recommendations
+const efficiency = await mcpClient.callTool('get_efficiency', {
+  window: '7d',
+  aggregate: 'namespace,controller',
+  step: '6h',
+  buffer_multiplier: 1.2
+});
+```
+
+For detailed setup instructions and advanced configuration, see the [Helm chart documentation](https://github.com/opencost/opencost-helm-chart/blob/main/charts/opencost/README.md#mcp-server).
 
 ## Contributing
 
-We :heart: pull requests! [`CONTRIBUTING.md`](CONTRIBUTING.md) shows how to build OpenCost, run it locally, and send changes. The web UI lives in [opencost/opencost-ui](https://github.com/opencost/opencost-ui), and the cost model behind OpenCost is written up in the [specification](/spec/).
+We :heart: pull requests! See [`CONTRIBUTING.md`](CONTRIBUTING.md) for information on building the project from source and contributing changes.
 
 ## Community
 
-Questions, stuck, or want to help? Say hi in [#opencost](https://cloud-native.slack.com/archives/C03D56FPD4G) on [CNCF Slack](https://slack.cncf.io/), or join the biweekly [OpenCost Working Group meeting](https://docs.google.com/document/d/1hDl-t7hCNN4MlDoloojTsVH0Mso-9H2p1TYPlmMeSUM/edit) (see the [community calendar](https://bit.ly/opencost-calendar)).
+If you need any support or have any questions on contributing to the project, you can reach us on [CNCF Slack](https://slack.cncf.io/) in the [#opencost](https://cloud-native.slack.com/archives/C03D56FPD4G) channel or attend the biweekly [OpenCost Working Group community meeting](https://docs.google.com/document/d/1hDl-t7hCNN4MlDoloojTsVH0Mso-9H2p1TYPlmMeSUM/edit) from the [Community Calendar](https://bit.ly/opencost-calendar) to discuss OpenCost development.
 
 ## FAQ
 
-See the [FAQ](https://www.opencost.io/docs/FAQ), including how OpenCost relates to Kubecost, which originally built and open sourced it.
+You can view [OpenCost documentation](https://www.opencost.io/docs/FAQ) for a list of commonly asked questions.
