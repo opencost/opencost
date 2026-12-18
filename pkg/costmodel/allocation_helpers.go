@@ -2665,6 +2665,21 @@ func calculateStartAndEnd(result []*util.Vector, resolution time.Duration, windo
 	if e.After(*window.End()) {
 		e = *window.End()
 	}
+	// The range query only emits samples at resolution-grid timestamps, so
+	// when the window ends mid-bucket the last sample can precede the window
+	// end by up to one resolution. Clamping alone then silently drops the
+	// window's tail: a window shorter than the resolution, or one that merely
+	// straddles a grid boundary, is prorated to just its head (observed as
+	// low as ~12% of the true cost for a 60s collection cycle). The entity
+	// was present at the last sample, so carry it to the window end when the
+	// window ends inside the bucket that follows that sample. The extension
+	// is bounded by one resolution — the same granularity already accepted on
+	// the start side — and keeps adjacent windows additive: a window ending
+	// exactly on a grid boundary has its last sample at that boundary and is
+	// not extended.
+	if e.Before(*window.End()) && window.End().Sub(e) < resolution {
+		e = *window.End()
+	}
 	// prevent end times in the future
 	now := time.Now().UTC()
 	if e.After(now) {

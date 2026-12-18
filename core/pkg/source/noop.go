@@ -707,12 +707,20 @@ func (m *NoOpMetricsQuerier) QueryInferenceOutputProcessingTime(start, end time.
 	return newEmptyResult(DecodeInferenceProcessingTimeResult)
 }
 
+func (m *NoOpMetricsQuerier) QueryInferenceActiveTime(start, end time.Time) *Future[InferenceProcessingTimeResult] {
+	return newEmptyResult(DecodeInferenceProcessingTimeResult)
+}
+
 func (m *NoOpMetricsQuerier) QueryInferenceCachedTokens(start, end time.Time) *Future[InferenceTokensResult] {
 	return newEmptyResult(DecodeInferenceTokensResult)
 }
 
 func (m *NoOpMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *Future[InferenceCacheConfigResult] {
 	return newEmptyResult(DecodeInferenceCacheConfigResult)
+}
+
+func (m *NoOpMetricsQuerier) QueryInferenceDimensionTokens(start, end time.Time) *Future[InferenceDimensionResult] {
+	return newEmptyResult(DecodeInferenceDimensionResult)
 }
 
 // Data Coverage Query

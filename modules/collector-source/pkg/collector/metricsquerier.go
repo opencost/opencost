@@ -802,6 +802,18 @@ func (c *collectorMetricsQuerier) QueryInferenceOutputProcessingTime(start, end 
 	return source.NewFuture(decoder, ch)
 }
 
+func (c *collectorMetricsQuerier) QueryInferenceActiveTime(start, end time.Time) *source.Future[source.InferenceProcessingTimeResult] {
+	ch := make(source.QueryResultsChan, 1)
+	ch <- &source.QueryResults{
+		Query: "QueryInferenceActiveTime",
+		Error: fmt.Errorf("inference metrics not supported by collector source"),
+	}
+	decoder := func(result *source.QueryResult) *source.InferenceProcessingTimeResult {
+		return &source.InferenceProcessingTimeResult{Values: make(map[string]float64)}
+	}
+	return source.NewFuture(decoder, ch)
+}
+
 func (c *collectorMetricsQuerier) QueryInferenceCachedTokens(start, end time.Time) *source.Future[source.InferenceTokensResult] {
 	ch := make(source.QueryResultsChan, 1)
 	ch <- &source.QueryResults{
@@ -822,6 +834,18 @@ func (c *collectorMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *source
 	}
 	decoder := func(result *source.QueryResult) *source.InferenceCacheConfigResult {
 		return &source.InferenceCacheConfigResult{Configs: make(map[string]*source.InferenceCacheConfig)}
+	}
+	return source.NewFuture(decoder, ch)
+}
+
+func (c *collectorMetricsQuerier) QueryInferenceDimensionTokens(start, end time.Time) *source.Future[source.InferenceDimensionResult] {
+	ch := make(source.QueryResultsChan, 1)
+	ch <- &source.QueryResults{
+		Query: "QueryInferenceDimensionTokens",
+		Error: fmt.Errorf("inference metrics not supported by collector source"),
+	}
+	decoder := func(result *source.QueryResult) *source.InferenceDimensionResult {
+		return &source.InferenceDimensionResult{Values: make(map[source.InferenceDimensionKey]*source.InferenceDimensionTokens)}
 	}
 	return source.NewFuture(decoder, ch)
 }

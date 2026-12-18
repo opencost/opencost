@@ -691,3 +691,85 @@ func TestCalculateStartAndEnd(t *testing.T) {
 		})
 	}
 }
+
+// TestCalculateStartAndEndPartialTailBucket covers windows that end inside a
+// resolution bucket. The range query emits samples only at grid-aligned
+// timestamps, so the last sample can precede the window end; the end must be
+// carried to the window end (bounded by one resolution) instead of dropping
+// the tail. Short windows and collection cycles that straddle a grid boundary
+// were prorated to just their head before this fix.
+func TestCalculateStartAndEndPartialTailBucket(t *testing.T) {
+	// 5m grid on June 16, 2020: 11:00:00, 11:05:00, ...
+	grid := func(min, sec int) float64 {
+		return float64(time.Date(2020, 6, 16, 11, min, sec, 0, time.UTC).Unix())
+	}
+	at := func(min, sec int) time.Time {
+		return time.Date(2020, 6, 16, 11, min, sec, 0, time.UTC)
+	}
+	res := 5 * time.Minute
+
+	testCases := map[string]struct {
+		window        opencost.Window
+		samples       []float64
+		expectedStart time.Time
+		expectedEnd   time.Time
+	}{
+		// The A-07 shape: a 164s window whose end (11:05:21) falls 21s into
+		// the bucket starting at the last sample (11:05:00). The tail must
+		// not be dropped (was: end truncated to 11:05:00, losing 21s).
+		"window ends mid-bucket, last sample at grid point": {
+			window:        opencost.NewClosedWindow(at(2, 37), at(5, 21)),
+			samples:       []float64{grid(0, 0), grid(5, 0)},
+			expectedStart: at(2, 37),
+			expectedEnd:   at(5, 21),
+		},
+		// The runner-cycle shape: a 60s window straddling the 11:05:00
+		// boundary. The 52s tail must be recovered (was: 8s of 60s kept).
+		"60s window straddling a grid boundary": {
+			window:        opencost.NewClosedWindow(at(4, 52), at(5, 52)),
+			samples:       []float64{grid(0, 0), grid(5, 0)},
+			expectedStart: at(4, 52),
+			expectedEnd:   at(5, 52),
+		},
+		// A window ending exactly on a grid boundary keeps its last sample
+		// at that boundary: no extension, adjacent windows stay additive.
+		"window ends on a grid boundary": {
+			window:        opencost.NewClosedWindow(at(0, 0), at(5, 0)),
+			samples:       []float64{grid(0, 0), grid(5, 0)},
+			expectedStart: at(0, 0),
+			expectedEnd:   at(5, 0),
+		},
+		// The entity stopped running mid-window: the last sample trails the
+		// window end by more than a resolution, so the end is not extended.
+		"last sample more than one resolution before window end": {
+			window:        opencost.NewClosedWindow(at(0, 0), at(12, 0)),
+			samples:       []float64{grid(0, 0), grid(5, 0)},
+			expectedStart: at(0, 0),
+			expectedEnd:   at(5, 0),
+		},
+		// A single sample inside a sub-resolution window still covers the
+		// whole window via the single-sample rule plus clamping.
+		"single sample, sub-resolution window": {
+			window:        opencost.NewClosedWindow(at(5, 52), at(6, 52)),
+			samples:       []float64{grid(5, 0)},
+			expectedStart: at(5, 52),
+			expectedEnd:   at(6, 52),
+		},
+	}
+
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			values := make([]*util.Vector, 0, len(testCase.samples))
+			for _, ts := range testCase.samples {
+				values = append(values, &util.Vector{Timestamp: ts})
+			}
+			start, end := calculateStartAndEnd(values, res, testCase.window)
+			if !start.Equal(testCase.expectedStart) {
+				t.Errorf("start does not match: expected %v; got %v", testCase.expectedStart, start)
+			}
+			if !end.Equal(testCase.expectedEnd) {
+				t.Errorf("end does not match: expected %v; got %v", testCase.expectedEnd, end)
+			}
+		})
+	}
+}

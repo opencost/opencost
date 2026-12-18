@@ -26,11 +26,15 @@ func (c *Calculator) calculateModelCosts(m *InferenceCost) {
 	m.InputCost = make(map[CostBasis]float64)
 	m.OutputCost = make(map[CostBasis]float64)
 
-	// Usage cost requires evidence of actual token processing. Without tokens,
-	// the pod was provisioned but idle: there is no active compute to charge for.
-	if m.TotalTokens == 0 {
-		m.UsageTotalCost = 0
-	}
+	// Usage cost is NOT zeroed for token-less windows. Some usage cost is
+	// persistent and carries no activity signal — PV cost is billed by
+	// provisioned capacity, and reserved GPUs without utilisation metrics are
+	// unscaled — and zeroing it in token-less sub-windows made tenant totals
+	// fall below the model-level total (the model query computes the whole
+	// window in one step and never zeroes). Instead, the usage cost of a
+	// token-less sub-window flows to the __unmetered__ remainder in
+	// BuildDimensionCosts: tenants still see $0 for windows where they sent
+	// nothing, and both cost bases reconcile.
 
 	// Blended cost per million tokens (all delivered tokens, including cached).
 	// Uses TotalTokens — answers "average cost per delivered token".

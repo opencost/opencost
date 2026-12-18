@@ -875,6 +875,11 @@ func (m *RecordMetricsQuerier) QueryInferenceOutputProcessingTime(start, end tim
 	return m.Querier.QueryInferenceOutputProcessingTime(start, end)
 }
 
+func (m *RecordMetricsQuerier) QueryInferenceActiveTime(start, end time.Time) *Future[InferenceProcessingTimeResult] {
+	m.recordCall(QueryInferenceActiveTime)
+	return m.Querier.QueryInferenceActiveTime(start, end)
+}
+
 func (m *RecordMetricsQuerier) QueryInferenceCachedTokens(start, end time.Time) *Future[InferenceTokensResult] {
 	m.recordCall(QueryInferenceCachedTokens)
 	return m.Querier.QueryInferenceCachedTokens(start, end)
@@ -883,6 +888,11 @@ func (m *RecordMetricsQuerier) QueryInferenceCachedTokens(start, end time.Time) 
 func (m *RecordMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *Future[InferenceCacheConfigResult] {
 	m.recordCall(QueryInferenceCacheConfig)
 	return m.Querier.QueryInferenceCacheConfig(t)
+}
+
+func (m *RecordMetricsQuerier) QueryInferenceDimensionTokens(start, end time.Time) *Future[InferenceDimensionResult] {
+	m.recordCall(QueryInferenceDimensionTokens)
+	return m.Querier.QueryInferenceDimensionTokens(start, end)
 }
 
 // Data Coverage Query

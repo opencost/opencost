@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -328,4 +329,846 @@ func newQueryServiceWithDirectMetrics(t *testing.T, modelName, namespace string,
 	}
 	calculator := NewCalculator(cfg)
 	return NewQueryService(collector, calculator), srv
+}
+
+func TestQueryService_ReleaseGates_ModelAndTenantAggregationEquality(t *testing.T) {
+	modelName := "llama-3-70b"
+	namespace := "llm-prod"
+	allocCost := 30.0
+
+	samples := []promSample{
+		{modelName: modelName, namespace: namespace, value: 2000000},
+	}
+	srv := newFakePromServer(t, samples)
+	defer srv.Close()
+
+	cfg := baseConfig()
+	cfg.PrometheusURL = srv.URL
+	cfg.AllocationMode = AllocationModeMultiplier
+	cfg.OutputTokenCostMultiplier = 2.0
+	cfg.AttributionEnabled = true
+
+	now := time.Now().UTC()
+	start := now.Add(-time.Hour)
+	end := now
+
+	// The allocation must be window-proportional: the tenant query sub-steps
+	// the window and queries the allocation layer per sub-window, so a querier
+	// returning a fixed cost for any window would break the gate below.
+	querier := &scalingQuerier{hourlyCost: allocCost, model: modelName, namespace: namespace}
+
+	metricsQuerier := source.NewMockMetricsQuerier()
+	metricsQuerier.SetOverride(source.QueryInferencePromptTokens, []*source.InferenceTokensResult{
+		{Values: map[string]float64{modelName + ":" + namespace: 1000000}},
+	})
+	metricsQuerier.SetOverride(source.QueryInferenceGenerationTokens, []*source.InferenceTokensResult{
+		{Values: map[string]float64{modelName + ":" + namespace: 1000000}},
+	})
+	metricsQuerier.SetOverride(source.QueryInferenceDimensionTokens, []*source.InferenceDimensionResult{
+		{
+			Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+				{
+					Producer:     "default",
+					TenantID:     "tenant-a",
+					WorkloadID:   "w1",
+					ServingModel: modelName,
+					Namespace:    namespace,
+				}: {
+					PromptTokens:     400000,
+					CompletionTokens: 200000,
+				},
+				{
+					Producer:     "default",
+					TenantID:     "tenant-b",
+					WorkloadID:   "w2",
+					ServingModel: modelName,
+					Namespace:    namespace,
+				}: {
+					PromptTokens:     300000,
+					CompletionTokens: 300000,
+				},
+			},
+		},
+	})
+
+	collector, err := NewCollector(cfg, querier, metricsQuerier)
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	calculator := NewCalculator(cfg)
+	qs := NewQueryService(collector, calculator)
+
+	for _, basis := range []CostBasis{CostBasisAllocation, CostBasisUsage} {
+		// 1. Query aggregate=model_name (model-level total)
+		reqModel := &QueryRequest{
+			Start:       start,
+			End:         end,
+			CostBasis:   basis,
+			AggregateBy: []string{"model_name"},
+			Step:        time.Hour,
+		}
+		setRangeModel, err := qs.query(context.Background(), reqModel)
+		if err != nil {
+			t.Fatalf("model query error: %v", err)
+		}
+		totalModelSet := accumulate(setRangeModel.InferenceCostSets)
+		var totalModelCost float64
+		for _, resp := range totalModelSet.InferenceCosts {
+			totalModelCost += resp.TotalCost
+			if resp.Properties.TenantID != "" || resp.Properties.WorkloadID != "" || resp.Properties.UserID != "" {
+				t.Errorf("model-level response should have no attribution properties: %+v", resp.Properties)
+			}
+		}
+
+		// 2. Query aggregate=tenant_id (attribution dimension, includes tenant rows + remainder)
+		reqTenant := &QueryRequest{
+			Start:       start,
+			End:         end,
+			CostBasis:   basis,
+			AggregateBy: []string{"tenant_id"},
+			Step:        time.Hour,
+		}
+		setRangeTenant, err := qs.query(context.Background(), reqTenant)
+		if err != nil {
+			t.Fatalf("tenant query error: %v", err)
+		}
+		totalTenantSet := accumulate(setRangeTenant.InferenceCostSets)
+		var totalTenantCost float64
+		for _, resp := range totalTenantSet.InferenceCosts {
+			totalTenantCost += resp.TotalCost
+		}
+
+		// Release Gate: totalModelCost must equal totalTenantCost
+		if math.Abs(totalModelCost-totalTenantCost) > 1e-6 {
+			t.Errorf("Release Gate Failed for %s basis: model total ($%.4f) != sum over tenant_id ($%.4f)",
+				basis, totalModelCost, totalTenantCost)
+		}
+	}
+}
+
+func TestQueryService_UserAuthorization(t *testing.T) {
+	t.Setenv("ADMIN_TOKEN", "secret-admin-token")
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "true")
+
+	qs, srv := newQueryServiceWithDirectMetrics(t, "llama-3", "llm-prod", 10.0, 1_000_000)
+	defer srv.Close()
+
+	handler := qs.GetInferenceCostTotalHandler()
+
+	// 1. Request with aggregate=user_id but no admin token -> 403: an
+	// authorization failure the client can distinguish from a malformed
+	// query and potentially fix by re-authenticating.
+	req, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total?window=2024-01-01T00:00:00Z,2024-01-02T00:00:00Z&aggregate=user_id", nil)
+	rr := httptest.NewRecorder()
+	handler(rr, req, nil)
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for unauthenticated user_id aggregation, got %d", rr.Code)
+	}
+
+	// 1b. Admin token but the aggregation flag disabled -> 400: the
+	// deployment does not provide what the (well-formed) query asks for.
+	reqNoFlag, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total?window=2024-01-01T00:00:00Z,2024-01-02T00:00:00Z&aggregate=user_id", nil)
+	reqNoFlag.Header.Set("Authorization", "Bearer secret-admin-token")
+	rrNoFlag := httptest.NewRecorder()
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "false")
+	handler(rrNoFlag, reqNoFlag, nil)
+	if rrNoFlag.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for user_id aggregation with the flag disabled, got %d", rrNoFlag.Code)
+	}
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "true")
+
+	// 2. Authorized request with aggregate=user_id -> 200
+	reqAuth, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total?window=2024-01-01T00:00:00Z,2024-01-02T00:00:00Z&aggregate=user_id", nil)
+	reqAuth.Header.Set("Authorization", "Bearer secret-admin-token")
+	rrAuth := httptest.NewRecorder()
+	handler(rrAuth, reqAuth, nil)
+	if rrAuth.Code != http.StatusOK {
+		t.Errorf("expected 200 for authorized user_id aggregation, got %d", rrAuth.Code)
+	}
+}
+
+// --- sub-stepping tests ---
+
+// scalingQuerier is an AllocationQuerier whose GPU cost is proportional to
+// the queried window, and which counts ComputeAllocation calls.
+type scalingQuerier struct {
+	hourlyCost float64
+	calls      int
+	model      string
+	namespace  string
+
+	// usageScale, when set, scales the cost returned for the usage query of a
+	// window, simulating utilization: the collector queries each window twice
+	// (idle-shared allocation, then usage), so a repeat of the previous
+	// window is the usage call.
+	usageScale func(start, end time.Time) float64
+
+	lastStart time.Time
+	lastEnd   time.Time
+	// windows records every (start, end) pair ComputeAllocation was called
+	// with, in order, so tests can assert the sub-window boundaries.
+	windows [][2]time.Time
+}
+
+func (s *scalingQuerier) ComputeAllocation(start, end time.Time) (*opencost.AllocationSet, error) {
+	s.calls++
+	s.windows = append(s.windows, [2]time.Time{start, end})
+	cost := s.hourlyCost * end.Sub(start).Hours()
+	if s.usageScale != nil && start.Equal(s.lastStart) && end.Equal(s.lastEnd) {
+		cost *= s.usageScale(start, end)
+	}
+	s.lastStart, s.lastEnd = start, end
+	as := opencost.NewAllocationSet(start, end)
+	as.Set(&opencost.Allocation{
+		Name:    s.model,
+		GPUCost: cost,
+		Properties: &opencost.AllocationProperties{
+			Namespace: s.namespace,
+			Labels:    opencost.AllocationLabels{"llm_d_ai_model": s.model},
+		},
+	})
+	return as, nil
+}
+
+// windowedQuerier wraps MockMetricsQuerier with window-dependent token and
+// dimension results: all traffic falls inside busyStart..busyEnd, and token
+// counts are proportional to the window's overlap with that period. Windows
+// that do not overlap the busy period see zero tokens (an idle engine).
+type windowedQuerier struct {
+	*source.MockMetricsQuerier
+	busyStart   time.Time
+	busyEnd     time.Time
+	totalTokens float64
+	model       string
+	namespace   string
+	tenantID    string
+	promptCalls int
+	dimCalls    int
+	// cancelOnPrompt, when set, is invoked on the first prompt-token query,
+	// cancelling the request context mid-loop.
+	cancelOnPrompt context.CancelFunc
+}
+
+func (w *windowedQuerier) busyFractionOf(start, end time.Time) float64 {
+	overlapStart := maxTime(start, w.busyStart)
+	overlapEnd := minTime(end, w.busyEnd)
+	if !overlapEnd.After(overlapStart) {
+		return 0
+	}
+	return overlapEnd.Sub(overlapStart).Seconds() / w.busyEnd.Sub(w.busyStart).Seconds()
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func (w *windowedQuerier) QueryInferencePromptTokens(start, end time.Time) *source.Future[source.InferenceTokensResult] {
+	w.promptCalls++
+	if w.cancelOnPrompt != nil {
+		w.cancelOnPrompt()
+		w.cancelOnPrompt = nil
+	}
+	frac := w.busyFractionOf(start, end)
+	return source.NewFutureFrom([]*source.InferenceTokensResult{
+		{Values: map[string]float64{w.model + ":" + w.namespace: w.totalTokens * frac}},
+	})
+}
+
+func (w *windowedQuerier) QueryInferenceGenerationTokens(start, end time.Time) *source.Future[source.InferenceTokensResult] {
+	frac := w.busyFractionOf(start, end)
+	return source.NewFutureFrom([]*source.InferenceTokensResult{
+		{Values: map[string]float64{w.model + ":" + w.namespace: w.totalTokens * frac}},
+	})
+}
+
+func (w *windowedQuerier) QueryInferenceDimensionTokens(start, end time.Time) *source.Future[source.InferenceDimensionResult] {
+	w.dimCalls++
+	frac := w.busyFractionOf(start, end)
+	result := &source.InferenceDimensionResult{
+		Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{},
+	}
+	if frac > 0 {
+		result.Values[source.InferenceDimensionKey{
+			Producer:     "default",
+			TenantID:     w.tenantID,
+			WorkloadID:   "w1",
+			ServingModel: w.model,
+			Namespace:    w.namespace,
+		}] = &source.InferenceDimensionTokens{
+			PromptTokens:     w.totalTokens * frac,
+			CompletionTokens: w.totalTokens * frac,
+		}
+	}
+	return source.NewFutureFrom([]*source.InferenceDimensionResult{result})
+}
+
+// newSubStepTestService builds an attribution-enabled QueryService over a
+// windowed metrics querier and a scaling allocation querier. Traffic runs
+// inside busyStart..busyEnd at $60/hour of engine cost; outside it the engine
+// is idle but still billing (keep-alive).
+func newSubStepTestService(t *testing.T, maxStep time.Duration) (*QueryService, *scalingQuerier, *windowedQuerier) {
+	t.Helper()
+
+	modelName := "llama-3-70b"
+	namespace := "llm-prod"
+
+	cfg := baseConfig()
+	cfg.AttributionEnabled = true
+	cfg.MaxAttributionStep = maxStep
+	cfg.AllocationMode = AllocationModeMultiplier
+	cfg.OutputTokenCostMultiplier = 2.0
+
+	allocQ := &scalingQuerier{hourlyCost: 60.0, model: modelName, namespace: namespace}
+	metricsQ := &windowedQuerier{
+		MockMetricsQuerier: source.NewMockMetricsQuerier(),
+		busyStart:          time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC),
+		busyEnd:            time.Date(2026, 12, 1, 17, 30, 0, 0, time.UTC),
+		totalTokens:        1000000,
+		model:              modelName,
+		namespace:          namespace,
+		tenantID:           "tenant-a",
+	}
+
+	collector, err := NewCollector(cfg, allocQ, metricsQ)
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	return NewQueryService(collector, NewCalculator(cfg)), allocQ, metricsQ
+}
+
+// subStepWindow is the demo scenario timeline: traffic 17:00-17:30, engine
+// kept alive through 18:00 at $60/hour ($30 per half hour).
+func subStepWindow() (time.Time, time.Time) {
+	start := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+	return start, start.Add(time.Hour)
+}
+
+// tenantTotal queries aggregate=tenant_id over the given window on the
+// allocation basis and returns the accumulated set.
+func tenantTotal(t *testing.T, qs *QueryService, start, end time.Time) *InferenceCostSet {
+	return tenantTotalBasis(t, qs, start, end, CostBasisAllocation)
+}
+
+// tenantTotalBasis is tenantTotal with an explicit cost basis.
+func tenantTotalBasis(t *testing.T, qs *QueryService, start, end time.Time, basis CostBasis) *InferenceCostSet {
+	t.Helper()
+	req := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   basis,
+		AggregateBy: []string{"tenant_id"},
+		Step:        end.Sub(start),
+	}
+	setRange, err := qs.query(context.Background(), req)
+	if err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	return accumulate(setRange.InferenceCostSets)
+}
+
+// TestQuery_AttributionSubSteps_NoRetroactiveGrowth is the end-to-end
+// regression test for the smearing bug: tenant-a sends traffic for the first
+// half hour, then the engine idles on keep-alive. The tenant's cost for the
+// busy half hour must be identical whether the query covers only the busy
+// period or the full hour including idle — extending the window must not
+// retroactively grow earlier results — and the idle half hour must land in
+// the idle row, not on the tenant.
+func TestQuery_AttributionSubSteps_NoRetroactiveGrowth(t *testing.T) {
+	qs, _, _ := newSubStepTestService(t, 30*time.Minute)
+	start, end := subStepWindow()
+	busyEnd := start.Add(30 * time.Minute)
+
+	// Query only the busy half hour.
+	busySet := tenantTotal(t, qs, start, busyEnd)
+	busyTenant := busySet.InferenceCosts["tenant-a"]
+	if busyTenant == nil {
+		t.Fatalf("expected tenant-a row in busy-window query, got keys: %v", keysOf(busySet))
+	}
+	if math.Abs(busyTenant.TotalCost-30.0) > 1e-6 {
+		t.Errorf("busy-window tenant-a cost want $30, got $%f", busyTenant.TotalCost)
+	}
+
+	// Query the full hour (traffic + keep-alive).
+	fullSet := tenantTotal(t, qs, start, end)
+	fullTenant := fullSet.InferenceCosts["tenant-a"]
+	if fullTenant == nil {
+		t.Fatalf("expected tenant-a row in full-window query, got keys: %v", keysOf(fullSet))
+	}
+	if math.Abs(fullTenant.TotalCost-30.0) > 1e-6 {
+		t.Errorf("full-window tenant-a cost want $30 (no retroactive growth), got $%f", fullTenant.TotalCost)
+	}
+
+	// The idle half hour lands in the idle row.
+	idle := fullSet.InferenceCosts[idleTenantSentinel]
+	if idle == nil {
+		t.Fatalf("expected __idle__ row in full-window query, got keys: %v", keysOf(fullSet))
+	}
+	if math.Abs(idle.TotalCost-30.0) > 1e-6 {
+		t.Errorf("idle row cost want $30, got $%f", idle.TotalCost)
+	}
+	if idle.PromptTokens != 0 || idle.GenerationTokens != 0 {
+		t.Errorf("idle row must carry no tokens, got prompt=%f gen=%f", idle.PromptTokens, idle.GenerationTokens)
+	}
+
+	// Reconciliation: tenant rows + idle = model-level total over the hour.
+	modelReq := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisAllocation,
+		AggregateBy: []string{"model_name"},
+		Step:        time.Hour,
+	}
+	modelRange, err := qs.query(context.Background(), modelReq)
+	if err != nil {
+		t.Fatalf("model query error: %v", err)
+	}
+	modelTotal := accumulate(modelRange.InferenceCostSets)
+	var modelCost float64
+	for _, resp := range modelTotal.InferenceCosts {
+		modelCost += resp.TotalCost
+	}
+	if math.Abs(modelCost-60.0) > 1e-6 {
+		t.Errorf("model-level total want $60, got $%f", modelCost)
+	}
+	var tenantSum float64
+	for _, resp := range fullSet.InferenceCosts {
+		tenantSum += resp.TotalCost
+	}
+	if math.Abs(tenantSum-modelCost) > 1e-6 {
+		t.Errorf("sum over tenant_id ($%f) != model total ($%f)", tenantSum, modelCost)
+	}
+}
+
+// TestQuery_AttributionSubSteps_AllocationQueriedPerSubWindow verifies the
+// sub-stepping cost contract: each sub-window runs its own allocation-layer
+// query (cost is not uniform in time, so whole-step costs cannot be scaled by
+// duration), which means two ComputeAllocation calls per sub-step — the idle
+// query and the usage query. The sub-step cap bounds the total.
+func TestQuery_AttributionSubSteps_AllocationQueriedPerSubWindow(t *testing.T) {
+	qs, allocQ, metricsQ := newSubStepTestService(t, 10*time.Minute)
+	start, end := subStepWindow()
+
+	set := tenantTotal(t, qs, start, end)
+	if set == nil || len(set.InferenceCosts) == 0 {
+		t.Fatal("expected non-empty result set")
+	}
+
+	// 1 hour at a 10-minute max sub-step = 6 sub-steps...
+	if metricsQ.promptCalls != 6 {
+		t.Errorf("prompt-token queries want 6 (one per sub-step), got %d", metricsQ.promptCalls)
+	}
+	if metricsQ.dimCalls != 6 {
+		t.Errorf("dimension-token queries want 6 (one per sub-step), got %d", metricsQ.dimCalls)
+	}
+	// ...each with its own idle and usage allocation query: 6 x 2 = 12.
+	if allocQ.calls != 12 {
+		t.Errorf("ComputeAllocation calls want 12 (2 per sub-step), got %d", allocQ.calls)
+	}
+}
+
+// TestQuery_NoAttributionDimensions_DoesNotSubStep verifies that model-level
+// queries keep the single-pass path: no attribution dimensions means no
+// sub-stepping and no extra metric queries.
+// TestQuery_NoAttributionDimensions_SubStepsLikeAttribution verifies that
+// model-only requests use the same sub-window decomposition as attribution
+// requests. The allocation layer's window costs are not additive across
+// arbitrary splits, so a model-level total only reconciles with the
+// dimension rows of an attribution query over the same window when both are
+// computed over the same sub-steps. What model-only requests keep skipping
+// is the attribution-dimension token query, whose results they discard.
+func TestQuery_NoAttributionDimensions_SubStepsLikeAttribution(t *testing.T) {
+	qs, allocQ, metricsQ := newSubStepTestService(t, 5*time.Minute)
+	start, end := subStepWindow()
+
+	req := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisAllocation,
+		AggregateBy: []string{"model_name"},
+		Step:        time.Hour,
+	}
+	setRange, err := qs.query(context.Background(), req)
+	if err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+	if len(setRange.InferenceCostSets) != 1 {
+		t.Errorf("expected 1 set, got %d", len(setRange.InferenceCostSets))
+	}
+	// 12 grid-aligned 5-minute sub-windows, each issuing its own metric query.
+	if metricsQ.promptCalls != 12 {
+		t.Errorf("prompt-token queries want 12 (one per sub-window), got %d", metricsQ.promptCalls)
+	}
+	// Model-only requests must not issue the attribution-dimension query at
+	// all: its results are discarded and it is unbounded by the sub-step cap.
+	if metricsQ.dimCalls != 0 {
+		t.Errorf("dimension-token queries want 0 for a model-only request, got %d", metricsQ.dimCalls)
+	}
+	// Two allocation queries per sub-window (allocation and usage bases).
+	if allocQ.calls != 24 {
+		t.Errorf("ComputeAllocation calls want 24 (2 per sub-window), got %d", allocQ.calls)
+	}
+}
+
+// TestComputeStepWindow_SubStepsOnResolutionGrid verifies that sub-step
+// boundaries land on the clock grid of the sub-step duration rather than on
+// offsets relative to the window start. The allocation layer's resolution
+// buckets are clock-aligned, and its proration for windows straddling bucket
+// boundaries drops the trailing partial bucket: sub-steps cut relative to
+// the window start straddle buckets on both sides and undercount
+// dramatically (a lab measurement returned ~16% of the aligned cost),
+// which the integration tests caught as dimension rows failing to reconcile
+// with model-level totals.
+func TestComputeStepWindow_SubStepsOnResolutionGrid(t *testing.T) {
+	qs, allocQ, _ := newSubStepTestService(t, 5*time.Minute)
+	// Start mid-bucket: a window-relative grid would cut at 17:07:06,
+	// 17:12:06, ...; the resolution grid cuts at 17:05:00, 17:10:00, ...
+	start := time.Date(2026, 12, 1, 17, 2, 6, 0, time.UTC)
+	end := start.Add(9*time.Minute + 30*time.Second) // 17:11:36
+
+	req := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisAllocation,
+		AggregateBy: []string{"model_name", "tenant_id"},
+		Step:        end.Sub(start),
+	}
+	if _, err := qs.query(context.Background(), req); err != nil {
+		t.Fatalf("query error: %v", err)
+	}
+
+	b1 := time.Date(2026, 12, 1, 17, 5, 0, 0, time.UTC)
+	b2 := time.Date(2026, 12, 1, 17, 10, 0, 0, time.UTC)
+	want := [][2]time.Time{{start, b1}, {b1, b2}, {b2, end}}
+
+	// Each sub-window issues two allocation queries (idle-shared allocation,
+	// then usage) with identical windows; compare the deduplicated sequence.
+	var got [][2]time.Time
+	for _, w := range allocQ.windows {
+		if len(got) == 0 || got[len(got)-1] != w {
+			got = append(got, w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("sub-windows: want %v, got %v", want, got)
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("sub-window %d: want [%s, %s], got [%s, %s]",
+				i, w[0].Format(time.RFC3339), w[1].Format(time.RFC3339),
+				got[i][0].Format(time.RFC3339), got[i][1].Format(time.RFC3339))
+		}
+	}
+}
+
+// keysOf returns the set's keys for failure messages.
+func keysOf(set *InferenceCostSet) []string {
+	keys := make([]string, 0, len(set.InferenceCosts))
+	for k := range set.InferenceCosts {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// TestAttributionSubStep_BoundedForLongWindows verifies that very long steps
+// enlarge the sub-step instead of producing an unbounded number of
+// sub-windows.
+func TestAttributionSubStep_BoundedForLongWindows(t *testing.T) {
+	cfg := baseConfig()
+	cfg.MaxAttributionStep = 5 * time.Minute
+	qs := &QueryService{collector: &Collector{config: cfg}}
+
+	// A short step keeps the configured sub-step.
+	if got := qs.attributionSubStep(time.Hour); got != 5*time.Minute {
+		t.Errorf("sub-step for 1h want 5m, got %s", got)
+	}
+	// A 30-day step at 5m would need 8640 sub-steps; the bound (2016) forces
+	// the sub-step to enlarge to the smallest whole multiple of 5m that keeps
+	// the count within the bound: ceil(8640/2016) = 5, so 25m (1728 sub-steps).
+	// The multiple of the base keeps sub-step boundaries on the resolution
+	// grid; a fractional enlargement (30d/2016 = 20m34.3s) would not.
+	want := 25 * time.Minute
+	if got := qs.attributionSubStep(30 * 24 * time.Hour); got != want {
+		t.Errorf("sub-step for 30d want %s, got %s", want, got)
+	}
+	if n := (30 * 24 * time.Hour) / want; n > maxAttributionSubSteps {
+		t.Errorf("30d at %s needs %d sub-steps, over the bound %d", want, n, maxAttributionSubSteps)
+	}
+	// A step shorter than the max is computed in one pass (sub-step == step).
+	if got := qs.attributionSubStep(2 * time.Minute); got != 2*time.Minute {
+		t.Errorf("sub-step for 2m want 2m, got %s", got)
+	}
+}
+
+// TestAttributionSubStep_DefaultWhenUnset verifies the 5-minute default when
+// the config leaves MaxAttributionStep unset (as baseConfig does).
+func TestAttributionSubStep_DefaultWhenUnset(t *testing.T) {
+	qs := &QueryService{collector: &Collector{config: baseConfig()}}
+	if got := qs.attributionSubStep(time.Hour); got != defaultMaxAttributionStep {
+		t.Errorf("sub-step want default %s, got %s", defaultMaxAttributionStep, got)
+	}
+}
+
+// TestQuery_AttributionSubSteps_UsageBasisReconciles is the regression test
+// for the whole-window cost scaling bug: with traffic in only half of the
+// window, the usage cost is not uniform in time (it concentrates where the
+// engine was busy), so scaling the step's whole-window usage by duration and
+// then letting the calculator clear the idle sub-window's share made tenant
+// usage totals stop reconciling with the model-level total. With per
+// sub-window allocation queries, the busy sub-window carries the whole usage
+// cost and the idle sub-window carries none, matching the model-level figure.
+func TestQuery_AttributionSubSteps_UsageBasisReconciles(t *testing.T) {
+	qs, allocQ, _ := newSubStepTestService(t, 30*time.Minute)
+	start, end := subStepWindow()
+	busyEnd := start.Add(30 * time.Minute)
+
+	// Simulate utilization: the usage query for a window returns the cost
+	// scaled by the window's overlap with the traffic period; the engine is
+	// idle otherwise.
+	allocQ.usageScale = func(s, e time.Time) float64 {
+		overlapStart, overlapEnd := maxTime(s, start), minTime(e, busyEnd)
+		if !overlapEnd.After(overlapStart) {
+			return 0
+		}
+		return overlapEnd.Sub(overlapStart).Seconds() / e.Sub(s).Seconds()
+	}
+
+	// Model-level usage: $60/hour with 50% utilization (traffic half) = $30.
+	modelReq := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisUsage,
+		AggregateBy: []string{"model_name"},
+		Step:        time.Hour,
+	}
+	modelRange, err := qs.query(context.Background(), modelReq)
+	if err != nil {
+		t.Fatalf("model query error: %v", err)
+	}
+	var modelUsage float64
+	for _, resp := range accumulate(modelRange.InferenceCostSets).InferenceCosts {
+		modelUsage += resp.TotalCost
+	}
+	if math.Abs(modelUsage-30.0) > 1e-6 {
+		t.Fatalf("model-level usage want $30, got $%f", modelUsage)
+	}
+
+	// Tenant-level usage must reconcile: the busy sub-window carries the
+	// whole $30 of usage, the idle sub-window none.
+	set := tenantTotalBasis(t, qs, start, end, CostBasisUsage)
+	var tenantUsage float64
+	for _, resp := range set.InferenceCosts {
+		tenantUsage += resp.TotalCost
+	}
+	if math.Abs(tenantUsage-modelUsage) > 1e-6 {
+		t.Errorf("usage basis: sum over tenant_id ($%f) != model total ($%f)", tenantUsage, modelUsage)
+	}
+}
+
+// TestQuery_AttributionSubSteps_StopOnCancellation verifies the sub-step loop
+// stops issuing allocation and metric queries once the request context is
+// cancelled: a disconnected or timed-out client must not leave thousands of
+// queries running.
+func TestQuery_AttributionSubSteps_StopOnCancellation(t *testing.T) {
+	qs, allocQ, metricsQ := newSubStepTestService(t, 10*time.Minute)
+	start, end := subStepWindow()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Cancel during the first sub-step's metric collection.
+	metricsQ.cancelOnPrompt = cancel
+
+	req := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisAllocation,
+		AggregateBy: []string{"tenant_id"},
+		Step:        time.Hour,
+	}
+	_, err := qs.query(ctx, req)
+	if err == nil {
+		t.Fatal("expected an error after the request was cancelled")
+	}
+
+	// The first sub-step ran (its metrics were being collected when the
+	// cancellation fired); the remaining five must not start.
+	if metricsQ.promptCalls != 1 {
+		t.Errorf("prompt-token queries want 1 (loop must stop after cancellation), got %d", metricsQ.promptCalls)
+	}
+	if allocQ.calls > 4 { // at most the two allocation queries of the first two sub-steps
+		t.Errorf("allocation queries continued after cancellation: %d calls", allocQ.calls)
+	}
+}
+
+// TestQuery_AttributionSubSteps_PersistentUsageCostReconciles is the
+// regression test for persistent usage costs: cost with no activity signal
+// (PV billed by provisioned capacity, reserved GPUs without utilisation
+// metrics) flows into the usage basis in token-less sub-windows too. The
+// calculator used to zero usage in token-less sub-windows, so tenant totals
+// fell below the model-level total. With the zeroing removed, the idle
+// sub-window's usage lands in the __unmetered__ row and both views agree,
+// while the tenant still pays only for the sub-window with traffic.
+func TestQuery_AttributionSubSteps_PersistentUsageCostReconciles(t *testing.T) {
+	qs, allocQ, _ := newSubStepTestService(t, 30*time.Minute)
+	start, end := subStepWindow()
+
+	// Persistent cost: the usage query returns the full cost for every
+	// window regardless of traffic — no utilisation signal to scale it.
+	allocQ.usageScale = func(_, _ time.Time) float64 { return 1.0 }
+
+	// Model-level usage: $60/hour with no utilisation scaling = $60.
+	modelReq := &QueryRequest{
+		Start:       start,
+		End:         end,
+		CostBasis:   CostBasisUsage,
+		AggregateBy: []string{"model_name"},
+		Step:        time.Hour,
+	}
+	modelRange, err := qs.query(context.Background(), modelReq)
+	if err != nil {
+		t.Fatalf("model query error: %v", err)
+	}
+	var modelUsage float64
+	for _, resp := range accumulate(modelRange.InferenceCostSets).InferenceCosts {
+		modelUsage += resp.TotalCost
+	}
+	if math.Abs(modelUsage-60.0) > 1e-6 {
+		t.Fatalf("model-level usage want $60, got $%f", modelUsage)
+	}
+
+	// Tenant-level usage: the busy sub-window's $30 is attributed to
+	// tenant-a; the idle sub-window's $30 has no attributed tokens and must
+	// land in __unmetered__ rather than vanish. Totals reconcile.
+	set := tenantTotalBasis(t, qs, start, end, CostBasisUsage)
+	tenant := set.InferenceCosts["tenant-a"]
+	if tenant == nil {
+		t.Fatalf("expected tenant-a row, got keys: %v", keysOf(set))
+	}
+	if math.Abs(tenant.TotalCost-30.0) > 1e-6 {
+		t.Errorf("tenant-a usage want $30 (only the busy sub-window), got $%f", tenant.TotalCost)
+	}
+	unmetered := set.InferenceCosts["__unmetered__"]
+	if unmetered == nil {
+		t.Fatalf("expected __unmetered__ row carrying the idle sub-window's persistent usage, got keys: %v", keysOf(set))
+	}
+	if math.Abs(unmetered.TotalCost-30.0) > 1e-6 {
+		t.Errorf("__unmetered__ usage want $30 (idle sub-window's persistent cost), got $%f", unmetered.TotalCost)
+	}
+
+	var total float64
+	for _, resp := range set.InferenceCosts {
+		total += resp.TotalCost
+	}
+	if math.Abs(total-modelUsage) > 1e-6 {
+		t.Errorf("usage basis: sum over tenant_id ($%f) != model total ($%f)", total, modelUsage)
+	}
+}
+
+// TestQueryService_AdminWithoutUserFlagCollapsesUsers verifies that admin
+// authentication alone does not expose per-user rows: the response rows are
+// merged across users unless the caller is admin AND the deployment opted in
+// via INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED. An admin filtering by
+// tenant with the flag disabled used to receive one row per user through the
+// natural-key response, bypassing the user_id gate.
+func TestQueryService_AdminWithoutUserFlagCollapsesUsers(t *testing.T) {
+	t.Setenv("ADMIN_TOKEN", "secret-admin-token")
+
+	modelName := "llama-3-70b"
+	namespace := "llm-prod"
+
+	cfg := baseConfig()
+	cfg.AttributionEnabled = true
+	cfg.MaxAttributionStep = time.Hour // single pass over the window
+
+	as := opencost.NewAllocationSet(time.Now().Add(-time.Hour), time.Now())
+	as.Set(&opencost.Allocation{
+		Name:    modelName,
+		GPUCost: 30.0,
+		Properties: &opencost.AllocationProperties{
+			Namespace: namespace,
+			Labels:    opencost.AllocationLabels{"llm_d_ai_model": modelName},
+		},
+	})
+	querier := &mockQuerier{set: as}
+
+	metricsQuerier := source.NewMockMetricsQuerier()
+	metricsQuerier.SetOverride(source.QueryInferencePromptTokens, []*source.InferenceTokensResult{
+		{Values: map[string]float64{modelName + ":" + namespace: 1000000}},
+	})
+	metricsQuerier.SetOverride(source.QueryInferenceGenerationTokens, []*source.InferenceTokensResult{
+		{Values: map[string]float64{modelName + ":" + namespace: 1000000}},
+	})
+	metricsQuerier.SetOverride(source.QueryInferenceDimensionTokens, []*source.InferenceDimensionResult{
+		{
+			Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+				{Producer: "default", TenantID: "acme", WorkloadID: "w1", UserID: "alice", ServingModel: modelName, Namespace: namespace}: {
+					PromptTokens:     500000,
+					CompletionTokens: 500000,
+				},
+				{Producer: "default", TenantID: "acme", WorkloadID: "w1", UserID: "bob", ServingModel: modelName, Namespace: namespace}: {
+					PromptTokens:     500000,
+					CompletionTokens: 500000,
+				},
+			},
+		},
+	})
+
+	collector, err := NewCollector(cfg, querier, metricsQuerier)
+	if err != nil {
+		t.Fatalf("NewCollector: %v", err)
+	}
+	handler := NewQueryService(collector, NewCalculator(cfg)).GetInferenceCostTotalHandler()
+
+	// Admin request filtered by tenant only — no user_id reference, so the
+	// userDimensionGate does not reject it; the collapse must.
+	requestUsers := func() map[string]bool {
+		req, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total?window=2024-01-01T00:00:00Z,2024-01-01T01:00:00Z&filter=tenant_id:acme", nil)
+		req.Header.Set("Authorization", "Bearer secret-admin-token")
+		rr := httptest.NewRecorder()
+		handler(rr, req, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Data struct {
+				InferenceCosts map[string]struct {
+					Properties struct {
+						UserID string `json:"user_id"`
+					} `json:"properties"`
+				} `json:"inferenceCosts"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshalling response: %v", err)
+		}
+		users := map[string]bool{}
+		for _, ic := range resp.Data.InferenceCosts {
+			if ic.Properties.UserID != "" {
+				users[ic.Properties.UserID] = true
+			}
+		}
+		return users
+	}
+
+	// Flag disabled: even an admin must get user-collapsed rows.
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "false")
+	if users := requestUsers(); len(users) != 0 {
+		t.Errorf("admin with user aggregation disabled must not receive per-user rows, got users: %v", users)
+	}
+
+	// Flag enabled and admin: per-user rows are exposed.
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "true")
+	users := requestUsers()
+	if !users["alice"] || !users["bob"] {
+		t.Errorf("admin with user aggregation enabled must see per-user rows, got users: %v", users)
+	}
 }

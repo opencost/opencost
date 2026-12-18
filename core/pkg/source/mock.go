@@ -1058,6 +1058,12 @@ func (m *MockMetricsQuerier) QueryInferenceOutputProcessingTime(start, end time.
 	})
 }
 
+func (m *MockMetricsQuerier) QueryInferenceActiveTime(start, end time.Time) *Future[InferenceProcessingTimeResult] {
+	return getFutureFromOverride(m.overrides, QueryInferenceActiveTime, func() *Future[InferenceProcessingTimeResult] {
+		return m.noop.QueryInferenceActiveTime(start, end)
+	})
+}
+
 func (m *MockMetricsQuerier) QueryInferenceCachedTokens(start, end time.Time) *Future[InferenceTokensResult] {
 	return getFutureFromOverride(m.overrides, QueryInferenceCachedTokens, func() *Future[InferenceTokensResult] {
 		return m.noop.QueryInferenceCachedTokens(start, end)
@@ -1067,6 +1073,12 @@ func (m *MockMetricsQuerier) QueryInferenceCachedTokens(start, end time.Time) *F
 func (m *MockMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *Future[InferenceCacheConfigResult] {
 	return getFutureFromOverride(m.overrides, QueryInferenceCacheConfig, func() *Future[InferenceCacheConfigResult] {
 		return m.noop.QueryInferenceCacheConfig(t)
+	})
+}
+
+func (m *MockMetricsQuerier) QueryInferenceDimensionTokens(start, end time.Time) *Future[InferenceDimensionResult] {
+	return getFutureFromOverride(m.overrides, QueryInferenceDimensionTokens, func() *Future[InferenceDimensionResult] {
+		return m.noop.QueryInferenceDimensionTokens(start, end)
 	})
 }
 
