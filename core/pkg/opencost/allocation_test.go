@@ -562,6 +562,31 @@ func TestAllocationSet_generateKey(t *testing.T) {
 	if key != "dept1/envt1/ownr1/prod1/team1/team2/__unallocated__" {
 		t.Fatalf("generateKey: expected \"dept1/envt1/ownr1/prod1/team1/team2/__unallocated__\"; actual \"%s\"", key)
 	}
+
+	// Aggregating by controller keys on the controller kind as well as the
+	// name, so a Deployment and a StatefulSet with the same name stay apart.
+	props = []string{AllocationControllerProp}
+
+	controllerKeys := []struct {
+		kind, name, expected string
+	}{
+		{"deployment", "web", "deployment:web"},
+		{"statefulset", "web", "statefulset:web"},
+		{"", "web", "web"},
+		{"deployment", "", UnallocatedSuffix},
+	}
+	for _, ck := range controllerKeys {
+		alloc.Properties = &AllocationProperties{
+			Cluster:        "cluster1",
+			Namespace:      "namespace1",
+			ControllerKind: ck.kind,
+			Controller:     ck.name,
+		}
+		key = alloc.generateKey(props, nil)
+		if key != ck.expected {
+			t.Fatalf("generateKey: expected \"%s\"; actual \"%s\"", ck.expected, key)
+		}
+	}
 }
 
 func TestNewAllocationSet(t *testing.T) {
@@ -2067,6 +2092,75 @@ func TestAllocationSet_AggregateBy_SharedCostBreakdown(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A filter must not change how shared costs are split: an allocation that is
+// filtered out keeps its part of the shared cost (the "__filtered__" bin in
+// computeShareCoeffs), so a filtered result gets the same shared cost as it
+// does without the filter.
+func TestAllocationSet_AggregateBy_ShareWithFilter(t *testing.T) {
+	start := time.Now().UTC().Truncate(day).Add(-day)
+
+	// namespace1 (28.00) is shared by weight over namespace2 (36.00) and
+	// namespace3 (18.00): namespace2 gets 28.00 * 36.00/54.00 = 18.6667.
+	for _, filter := range []string{"", `namespace:"namespace2"`} {
+		opts := &AllocationAggregationOptions{
+			Share:      mustParseFilter(`namespace:"namespace1"`),
+			ShareSplit: ShareWeighted,
+		}
+		if filter != "" {
+			opts.Filter = mustParseFilter(filter)
+		}
+
+		as := GenerateMockAllocationSetClusterIdle(start)
+		if err := as.AggregateBy([]string{AllocationNamespaceProp}, opts); err != nil {
+			t.Fatalf("AggregateBy(filter %q): %s", filter, err)
+		}
+
+		ns2 := as.Get("namespace2")
+		if ns2 == nil {
+			t.Fatalf("AggregateBy(filter %q): missing namespace2", filter)
+		}
+		wantShared := 28.00 * 36.00 / 54.00
+		if !util.IsApproximately(ns2.SharedCost, wantShared) {
+			t.Errorf("AggregateBy(filter %q): namespace2 shared cost = %f, want %f", filter, ns2.SharedCost, wantShared)
+		}
+		if !util.IsApproximately(ns2.TotalCost(), 36.00+wantShared) {
+			t.Errorf("AggregateBy(filter %q): namespace2 total cost = %f, want %f", filter, ns2.TotalCost(), 36.00+wantShared)
+		}
+	}
+}
+
+// With a filter and unshared idle, each idle resource cost is scaled by the
+// filtered results' share of that resource, CPU by CPU and RAM by RAM.
+func TestAllocationSet_AggregateBy_FilteredIdleByResource(t *testing.T) {
+	start := time.Now().UTC().Truncate(day).Add(-day)
+
+	as := GenerateMockAllocationSetClusterIdle(start)
+	err := as.AggregateBy([]string{AllocationNamespaceProp}, &AllocationAggregationOptions{
+		Filter:    mustParseFilter(`namespace:"namespace2"`),
+		ShareIdle: ShareNone,
+	})
+	if err != nil {
+		t.Fatalf("AggregateBy: %s", err)
+	}
+
+	idle := as.Get(IdleSuffix)
+	if idle == nil {
+		t.Fatalf("AggregateBy: missing %s", IdleSuffix)
+	}
+
+	// namespace2 has 3.00 of 6.00 CPU cost in each cluster, and 3.00 of
+	// 16.00 RAM cost in cluster1 and 3.00 of 6.00 in cluster2. Idle CPU is
+	// 5.00 in each cluster; idle RAM is 15.00 in cluster1 and 5.00 in cluster2.
+	wantCPU := 5.00*3.00/6.00 + 5.00*3.00/6.00
+	wantRAM := 15.00*3.00/16.00 + 5.00*3.00/6.00
+	if !util.IsApproximately(idle.CPUCost, wantCPU) {
+		t.Errorf("idle CPU cost = %f, want %f", idle.CPUCost, wantCPU)
+	}
+	if !util.IsApproximately(idle.RAMCost, wantRAM) {
+		t.Errorf("idle RAM cost = %f, want %f", idle.RAMCost, wantRAM)
 	}
 }
 
