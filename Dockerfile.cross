@@ -32,5 +32,5 @@ COPY --chown=1001:1001 --chmod=500 ./configs/stackit.json /models/stackit.json
 
 COPY --chown=1001:1001 ${binarypath} /go/bin/app
 
-USER 1001:1001
+USER 1001
 ENTRYPOINT ["/go/bin/app"]
