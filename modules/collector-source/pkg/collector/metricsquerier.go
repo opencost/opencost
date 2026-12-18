@@ -6,6 +6,7 @@ import (
 
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
+	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
 )
 
@@ -152,25 +153,41 @@ func queryNodeRAMPercentFuture[T any](
 			nodeCapacities[node] = result.Values[0].Value
 		}
 
-		// Prefer pre-summed node totals when available so per-container timestamp deduplication
-		// does not skew node-level AverageOverTime sums; fall back to legacy container aggregation
-		// for historical WAL data and direct store tests.
-		results, err := collector.Query(primaryID)
-		if err != nil || len(results) == 0 {
-			results, err = collector.Query(fallbackID)
-		}
-		if err != nil {
-			queryResults.Error = err
-		}
-		for _, result := range results {
-			instance := result.MetricLabels[source.InstanceLabel]
+		// Prefer pre-summed node totals per instance while merging any legacy-only nodes so
+		// direct store tests and mixed pre/post-upgrade data keep full cluster coverage.
+		primaryResults, primaryErr := collector.Query(primaryID)
+		fallbackResults, fallbackErr := collector.Query(fallbackID)
 
-			capacity, ok := nodeCapacities[instance]
-			if !ok || len(result.Values) == 0 {
-				continue
+		seenInstances := make(map[string]struct{}, len(primaryResults))
+		appendResults := func(results []*aggregator.MetricResult, dedup bool) {
+			for _, result := range results {
+				instance := result.MetricLabels[source.InstanceLabel]
+				if dedup {
+					if _, ok := seenInstances[instance]; ok {
+						continue
+					}
+				} else {
+					seenInstances[instance] = struct{}{}
+				}
+
+				capacity, ok := nodeCapacities[instance]
+				if !ok || len(result.Values) == 0 {
+					continue
+				}
+				result.Values[0].Value /= capacity
+				queryResults.Results = append(queryResults.Results, result.ToQueryResult())
 			}
-			result.Values[0].Value /= capacity
-			queryResults.Results = append(queryResults.Results, result.ToQueryResult())
+		}
+
+		appendResults(primaryResults, false)
+		appendResults(fallbackResults, true)
+
+		if len(queryResults.Results) == 0 {
+			if primaryErr != nil {
+				queryResults.Error = primaryErr
+			} else if fallbackErr != nil {
+				queryResults.Error = fallbackErr
+			}
 		}
 	}
 	ch := make(source.QueryResultsChan, 1)

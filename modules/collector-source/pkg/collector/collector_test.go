@@ -448,3 +448,109 @@ func TestCollectorReplay_MultiContainerAsyncTimestamps(t *testing.T) {
 		t.Errorf("QueryNodeRAMSystemPercent = %+v, want 0.05", sysPct)
 	}
 }
+
+func TestCollectorReplay_MixedLegacyAndNewNodeRAMCoverage(t *testing.T) {
+	const miB = 1024.0 * 1024.0
+
+	res1h, err := optutil.NewResolution(optutil.ResolutionConfiguration{
+		Interval:  "1h",
+		Retention: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewResolution: %v", err)
+	}
+	resConfigs := []optutil.ResolutionConfiguration{
+		{Interval: "1h", Retention: 2},
+	}
+
+	windowStart := res1h.Current()
+	windowEnd := res1h.Next()
+	tOld := windowStart.Add(5 * time.Second)
+	tNew := windowStart.Add(15 * time.Second)
+
+	repo := metric.NewMetricRepository([]*optutil.Resolution{res1h}, NewOpenCostMetricStore)
+
+	// 1. Pre-upgrade legacy WAL batch: only ContainerMemoryWorkingSetBytes (no NodeRAM*WorkingSetBytes).
+	repo.Update(&metric.UpdateSet{
+		Timestamp: tOld,
+		Updates: []metric.Update{
+			{Name: metric.KubeNodeStatusCapacityMemoryBytes, Labels: map[string]string{source.NodeLabel: "node1", source.UIDLabel: "node-uid-1"}, Value: 1000 * miB},
+			{Name: metric.KubeNodeStatusCapacityMemoryBytes, Labels: map[string]string{source.NodeLabel: "node-legacy", source.UIDLabel: "node-uid-2"}, Value: 1000 * miB},
+			{
+				Name: metric.ContainerMemoryWorkingSetBytes,
+				Labels: map[string]string{
+					source.ContainerLabel: "app1",
+					source.PodLabel:       "pod1",
+					source.NamespaceLabel: "default",
+					source.NodeLabel:      "node1",
+					source.InstanceLabel:  "node1",
+					source.UIDLabel:       "pod-uid-1",
+					source.NodeUIDLabel:   "node-uid-1",
+				},
+				Value: 100 * miB,
+			},
+			{
+				Name: metric.ContainerMemoryWorkingSetBytes,
+				Labels: map[string]string{
+					source.ContainerLabel: "app2",
+					source.PodLabel:       "pod2",
+					source.NamespaceLabel: "default",
+					source.NodeLabel:      "node-legacy",
+					source.InstanceLabel:  "node-legacy",
+					source.UIDLabel:       "pod-uid-2",
+					source.NodeUIDLabel:   "node-uid-2",
+				},
+				Value: 250 * miB,
+			},
+		},
+	})
+
+	// 2. Post-upgrade batch: node1 emits new NodeRAMUserWorkingSetBytes (300 MiB), node-legacy has scaled down.
+	repo.Update(&metric.UpdateSet{
+		Timestamp: tNew,
+		Updates: []metric.Update{
+			{Name: metric.KubeNodeStatusCapacityMemoryBytes, Labels: map[string]string{source.NodeLabel: "node1", source.UIDLabel: "node-uid-1"}, Value: 1000 * miB},
+			{Name: metric.NodeRAMUserWorkingSetBytes, Labels: map[string]string{source.InstanceLabel: "node1", source.UIDLabel: "node-uid-1"}, Value: 300 * miB},
+		},
+	})
+
+	querier := &collectorMetricsQuerier{
+		collectorProvider: newRepoStoreProvider(repo, resConfigs),
+	}
+	userPct, err := querier.QueryNodeRAMUserPercent(windowStart, windowEnd).Await()
+	if err != nil {
+		t.Fatalf("QueryNodeRAMUserPercent: %v", err)
+	}
+	gotByNode := make(map[string]float64, len(userPct))
+	for _, r := range userPct {
+		gotByNode[r.Instance] = r.Data[0].Value
+	}
+	// node1 averages pre-upgrade (100 MiB) + post-upgrade (300 MiB) = 200 MiB / 1000 MiB = 0.20.
+	if !util.IsApproximately(gotByNode["node1"], 0.20) {
+		t.Errorf("node1 user RAM percent = %v, want 0.20 (merged legacy WAL + new data)", gotByNode["node1"])
+	}
+	// node-legacy present only in pre-upgrade WAL must not be dropped.
+	if !util.IsApproximately(gotByNode["node-legacy"], 0.25) {
+		t.Errorf("node-legacy user RAM percent = %v, want 0.25", gotByNode["node-legacy"])
+	}
+
+	// Direct mixed store (without MetricRepository reconstruction) must also retain legacy-only nodes.
+	directStore := NewOpenCostMetricStore()
+	directStore.Update(metric.KubeNodeStatusCapacityMemoryBytes, map[string]string{source.NodeLabel: "node1"}, 1000*miB, tNew, nil)
+	directStore.Update(metric.KubeNodeStatusCapacityMemoryBytes, map[string]string{source.NodeLabel: "node-only-legacy"}, 1000*miB, tOld, nil)
+	directStore.Update(metric.NodeRAMUserWorkingSetBytes, map[string]string{source.InstanceLabel: "node1", source.UIDLabel: "node-uid-1"}, 300*miB, tNew, nil)
+	directStore.Update(metric.ContainerMemoryWorkingSetBytes, map[string]string{source.InstanceLabel: "node-only-legacy", source.UIDLabel: "pod-l", source.NamespaceLabel: "default", source.ContainerLabel: "c"}, 400*miB, tOld, nil)
+
+	directQuerier := &collectorMetricsQuerier{collectorProvider: &MockStoreProvider{metricsCollector: directStore}}
+	directRes, err := directQuerier.QueryNodeRAMUserPercent(windowStart, windowEnd).Await()
+	if err != nil {
+		t.Fatalf("direct QueryNodeRAMUserPercent: %v", err)
+	}
+	directByNode := make(map[string]float64, len(directRes))
+	for _, r := range directRes {
+		directByNode[r.Instance] = r.Data[0].Value
+	}
+	if !util.IsApproximately(directByNode["node1"], 0.30) || !util.IsApproximately(directByNode["node-only-legacy"], 0.40) {
+		t.Errorf("direct mixed store results = %v, want node1=0.30 and node-only-legacy=0.40", directByNode)
+	}
+}
