@@ -1,5 +1,15 @@
 version: 2
 updates:
+  # Docker base images in Dockerfiles
+  - package-ecosystem: "docker"
+    directories:
+      - "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+
   # Dependencies listed in go.mod
   - package-ecosystem: "gomod"
     directories:

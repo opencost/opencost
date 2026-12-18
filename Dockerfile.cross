@@ -1,4 +1,4 @@
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 ARG version=dev
 ARG	commit=HEAD
@@ -19,20 +19,17 @@ LABEL org.opencontainers.image.revision=$revision
 # outside of Docker.
 ARG binarypath
 
-RUN apk add --update --no-cache ca-certificates
+COPY --chmod=400 ./THIRD_PARTY_LICENSES.txt /THIRD_PARTY_LICENSES.txt
+COPY --chown=65532:65532 --chmod=500 ./configs/default.json /models/default.json
+COPY --chown=65532:65532 --chmod=500 ./configs/azure.json /models/azure.json
+COPY --chown=65532:65532 --chmod=500 ./configs/aws.json /models/aws.json
+COPY --chown=65532:65532 --chmod=500 ./configs/gcp.json /models/gcp.json
+COPY --chown=65532:65532 --chmod=500 ./configs/alibaba.json /models/alibaba.json
+COPY --chown=65532:65532 --chmod=500 ./configs/oracle.json /models/oracle.json
+COPY --chown=65532:65532 --chmod=500 ./configs/otc.json /models/otc.json
+COPY --chown=65532:65532 --chmod=500 ./configs/stackit.json /models/stackit.json
 
-ADD --chmod=400 ./THIRD_PARTY_LICENSES.txt /THIRD_PARTY_LICENSES.txt
-ADD --chmod=500 ./configs/default.json /models/default.json
-ADD --chmod=500 ./configs/azure.json /models/azure.json
-ADD --chmod=500 ./configs/aws.json /models/aws.json
-ADD --chmod=500 ./configs/gcp.json /models/gcp.json
-ADD --chmod=500 ./configs/alibaba.json /models/alibaba.json
-ADD --chmod=500 ./configs/oracle.json /models/oracle.json
-ADD --chmod=500 ./configs/otc.json /models/otc.json
-ADD --chmod=500 ./configs/stackit.json /models/stackit.json
-RUN chown -R 1001:1001 /models
+COPY --chown=65532:65532 ${binarypath} /go/bin/app
 
-COPY ${binarypath} /go/bin/app
-
-USER 1001
+USER 65532:65532
 ENTRYPOINT ["/go/bin/app"]
