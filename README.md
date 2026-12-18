@@ -6,7 +6,7 @@
 
 # OpenCost — your favorite open source cost monitoring tool for Kubernetes and cloud spend
 
-OpenCost give teams visibility into current and historical Kubernetes and cloud spend and resource allocation.
+OpenCost gives teams visibility into current and historical Kubernetes and cloud spend and resource allocation.
 These models provide cost transparency in Kubernetes environments that support multiple applications, teams, departments, etc.
 It also provides visibility into the cloud costs across multiple providers.
 
@@ -33,7 +33,7 @@ To see the full functionality of OpenCost you can view [OpenCost features](https
 
 OpenCost is now installed and managed via the official Helm chart only.
 
-Quick install on any Kubernetes 1.20+ cluster:
+Quick install on any Kubernetes cluster:
 
 ```bash
 helm repo add opencost https://opencost.github.io/opencost-helm-chart
@@ -56,12 +56,12 @@ Note: The standalone Kubernetes manifest files have been removed. Please use Hel
 
 ## MCP Server
 
-The OpenCost MCP (Model Context Protocol) server provides AI agents with access to cost allocation and asset data through a standardized interface. The MCP server is **disabled by default** (opt-in) in all OpenCost deployments, runs on port 8081, and is **built into the Helm chart** for easy production deployment. Users have full control to enable it or configure custom ports and settings.
+The OpenCost MCP (Model Context Protocol) server provides AI agents with access to cost allocation and asset data through a standardized interface. The MCP server is **enabled by default** in the Helm chart, runs on port 8081, and is **built into the Helm chart** for easy production deployment. Users have full control to disable it or configure custom ports and settings.
 
 ### Features
 
-- **Opt-in by Default**: MCP server is disabled by default to minimize the attack surface and must be explicitly enabled
-- **Full User Control**: Easy to enable or configure port and settings
+- **On by Default with Helm**: The Helm chart starts the MCP server; the standalone binary needs `MCP_SERVER_ENABLED=true`
+- **Full User Control**: Easy to disable or configure port and settings
 - **Allocation Queries**: Retrieve cost allocation data with filtering and aggregation
 - **Asset Queries**: Access detailed asset information including nodes, disks, load balancers, and more
 - **Cloud Cost Queries**: Query cloud cost data with provider, service, and region filtering
@@ -71,51 +71,20 @@ The OpenCost MCP (Model Context Protocol) server provides AI agents with access 
 
 ### Quick Start
 
-#### Using Tilt (Development)
-```bash
-# Clone OpenCost and its sibling repositories into the same parent directory
-git clone https://github.com/opencost/opencost.git
-git clone https://github.com/opencost/opencost-ui.git
-git clone https://github.com/opencost/opencost-helm-chart.git
-
-# Start OpenCost with MCP server
-cd opencost
-tilt up
-```
-##### Default Configurations
-The UI and Prometheus both run on port 9090. You may need to port-forward to a non-default port to access both them at the same time.
-
-Tilt configuration notes (cloud costs):
-
-OpenCost's Tilt values (`tilt-values.yaml`) include extra environment variables to enable Cloud Cost ingestion in dev:
-
-```yaml
-# tilt-values.yaml (excerpt)
-opencost:
-  exporter:
-    extraEnv:
-      CLOUD_COST_ENABLED: "true"
-      CLOUD_COST_CONFIG_PATH: "/var/cloud-integration/cloud-integration.json"
-```
-
-- Set `CLOUD_COST_ENABLED` to "true" to turn on cloud cost ingestion.
-- Point `CLOUD_COST_CONFIG_PATH` to the mounted cloud integration file used by Tilt (e.g., `/var/cloud-integration/cloud-integration.json`).
-- Adjust other values in `tilt-values.yaml` as needed during development.
-
 #### Using Helm (Production)
 ```bash
 # Add the OpenCost Helm repository
 helm repo add opencost https://opencost.github.io/opencost-helm-chart
 helm repo update
 
-# Deploy OpenCost with MCP server enabled (opt-in)
+# Deploy OpenCost with MCP server enabled
 helm install opencost opencost/opencost --set opencost.mcp.enabled=true
 
 # Access MCP server via port forwarding (example)
 kubectl port-forward svc/opencost 8081:8081
 ```
 
-The MCP server is **disabled by default** in the Helm chart. For custom configuration:
+The MCP server is **enabled by default** in the Helm chart. For custom configuration:
 
 ```bash
 # Deploy with MCP server enabled
@@ -137,8 +106,8 @@ helm install opencost opencost/opencost \
 
 | Configuration | Command | Description |
 |---------------|---------|-------------|
-| **Default** | `helm install opencost opencost/opencost` | MCP disabled by default |
-| **Enable** | `--set opencost.mcp.enabled=true` | Enable MCP server on port 8081 |
+| **Default** | `helm install opencost opencost/opencost` | MCP enabled on port 8081 |
+| **Disable** | `--set opencost.mcp.enabled=false` | Turn off MCP server |
 | **Custom Port** | `--set opencost.mcp.enabled=true --set opencost.mcp.port=9091` | Use different port |
 | **Debug Mode** | `--set opencost.mcp.enabled=true --set loglevel=debug` | Enable debug logging |
 
