@@ -82,28 +82,6 @@ You can test the server API with `curl http://localhost:9003/allocation/compute 
 
 ## Running locally
 
-### With Tilt
-
-[Tilt](https://tilt.dev/) builds OpenCost, the UI, and the Helm chart, and deploys them to your current cluster. Clone the three repos side by side, then start Tilt:
-
-```bash
-git clone https://github.com/opencost/opencost.git
-git clone https://github.com/opencost/opencost-ui.git
-git clone https://github.com/opencost/opencost-helm-chart.git
-cd opencost
-tilt up
-```
-
-Tilt forwards the UI to [localhost:9090](http://localhost:9090), the API to 9003, and Prometheus to 9080. To change one, pass its flag, for example `tilt up -- --port-ui=8090`.
-
-To try cloud costs, pass your [cloud integration file](https://www.opencost.io/docs/configuration/#cloud-costs). Tilt stores it in a secret and turns cloud costs on:
-
-```bash
-tilt up -- --cloud-integration=./cloud-integration.json
-```
-
-### With `go run`
-
 To run locally cd into `cmd/costmodel` and `go run main.go`
 
 With the default Prometheus data source, OpenCost requires a connection to Prometheus in order to operate so setting the environment variable `PROMETHEUS_SERVER_ENDPOINT` is required.
