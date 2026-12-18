@@ -66,6 +66,50 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "shareNamespaces",
+            "in": "query",
+            "description": "Comma-separated namespaces whose costs are distributed over the other results instead of being reported on their own. Overrides `SHARED_NAMESPACES`; an empty value disables it.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "kube-system,monitoring,ingress-nginx"
+          },
+          {
+            "name": "shareLabels",
+            "in": "query",
+            "description": "Comma-separated `key:value` labels whose allocations are shared like `shareNamespaces`. Overrides `SHARED_LABELS`.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "team:platform"
+          },
+          {
+            "name": "shareCost",
+            "in": "query",
+            "description": "Fixed cost per month that is distributed over the results, e.g. platform team effort or licences. Overrides `SHARED_OVERHEAD`.",
+            "schema": {
+              "type": "number"
+            },
+            "example": 1500
+          },
+          {
+            "name": "shareSplit",
+            "in": "query",
+            "description": "How shared costs are distributed: `weighted` (proportional to each result's own cost, default) or `even`. Overrides `SHARE_SPLIT`.",
+            "schema": {
+              "type": "string",
+              "enum": ["weighted", "even"]
+            }
+          },
+          {
+            "name": "includeSharedCostBreakdown",
+            "in": "query",
+            "description": "If true, each result includes `sharedCostBreakdown` showing which shared namespace, label or overhead its shared cost came from.",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
