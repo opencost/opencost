@@ -1655,6 +1655,16 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 // request whose response can no longer be delivered (the HTTP write deadline passed, or the client went away) does
 // not keep the server busy. The step in flight when ctx ends is allowed to finish.
 func (cm *CostModel) QueryAllocationContext(ctx context.Context, window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string) (*opencost.AllocationSetRange, error) {
+	return cm.queryAllocationContext(ctx, window, step, aggregate, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, filterString, false)
+}
+
+// QueryAllocationContextWithSplitIdle is QueryAllocationContext with idle allocations
+// retained separately by cluster (or node when idleByNode is true).
+func (cm *CostModel) QueryAllocationContextWithSplitIdle(ctx context.Context, window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string) (*opencost.AllocationSetRange, error) {
+	return cm.queryAllocationContext(ctx, window, step, aggregate, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, filterString, true)
+}
+
+func (cm *CostModel) queryAllocationContext(ctx context.Context, window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string, splitIdle bool) (*opencost.AllocationSetRange, error) {
 	// Validate window is legal
 	if window.IsOpen() || window.IsNegative() {
 		return nil, fmt.Errorf("illegal window: %s", window)
@@ -1779,6 +1789,7 @@ func (cm *CostModel) QueryAllocationContext(ctx context.Context, window opencost
 		IdleByNode:                            idleByNode,
 		IncludeAggregatedMetadata:             includeAggregatedMetadata,
 		ShareIdle:                             shareIdleOpt,
+		SplitIdle:                             splitIdle,
 	}
 
 	// Aggregate

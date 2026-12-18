@@ -197,11 +197,15 @@ func StartInferenceCostCollector(ctx context.Context, a *costmodel.Accesses, qs 
 	return nil
 }
 
-func StartExportWorker(ctx context.Context, model costmodel.AllocationModel) error {
+func StartExportWorker(ctx context.Context, model *costmodel.CostModel) error {
 	exportPath := env.GetExportCSVFile()
 	if exportPath == "" {
 		log.Infof("%s is not set, CSV export is disabled", env.ExportCSVFile)
 		return nil
+	}
+	allocationModel, err := model.CSVAllocationModel(ctx, env.GetExportCSVIdleMode())
+	if err != nil {
+		return fmt.Errorf("%s: %w", env.ExportCSVIdleMode, err)
 	}
 	fm, err := filemanager.NewFileManager(exportPath)
 	if err != nil {
@@ -217,7 +221,7 @@ func StartExportWorker(ctx context.Context, model costmodel.AllocationModel) err
 			case <-ctx.Done():
 				return
 			case <-time.After(time.Until(nextRunAt)):
-				err := costmodel.UpdateCSV(ctx, fm, model, env.GetExportCSVLabelsAll(), env.GetExportCSVLabelsList())
+				err := costmodel.UpdateCSV(ctx, fm, allocationModel, env.GetExportCSVLabelsAll(), env.GetExportCSVLabelsList())
 				if err != nil {
 					// it's background worker, log error and carry on, maybe next time it will work
 					log.Errorf("Error updating CSV: %s", err)
