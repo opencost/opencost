@@ -32,6 +32,10 @@ func (a *averageOverTimeAggregator) LabelValues() []string {
 func (a *averageOverTimeAggregator) Update(value float64, timestamp time.Time, additionalInfo map[string]string) {
 	a.lock.Lock()
 	defer a.lock.Unlock()
+	// Ignore out-of-order samples older than the latest timestamp already aggregated.
+	if a.currentTime != nil && timestamp.Before(*a.currentTime) {
+		return
+	}
 	a.total += value
 	if a.currentTime == nil || !timestamp.Equal(*a.currentTime) {
 		a.currentTime = &timestamp
