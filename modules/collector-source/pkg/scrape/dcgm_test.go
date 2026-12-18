@@ -212,3 +212,62 @@ func assertLabels(t *testing.T, got, want map[string]string) {
 		}
 	}
 }
+
+func Test_renameDCGMMetrics(t *testing.T) {
+	gpu1 := map[string]string{"UUID": "GPU-1", "gpu": "0"}
+	gpu2 := map[string]string{"UUID": "GPU-2", "gpu": "1"}
+
+	tests := map[string]struct {
+		updates []metric.Update
+		want    []string
+	}{
+		"new names are stored under the old names": {
+			updates: []metric.Update{
+				{Name: metric.DCGMFIPROFGRENGINEUTILRATIO, Labels: gpu1},
+				{Name: metric.DCGMFIDEVDECUTILRATIO, Labels: gpu1},
+			},
+			want: []string{metric.DCGMFIPROFGRENGINEACTIVE, metric.DCGMFIDEVDECUTIL},
+		},
+		"old names are left as they are": {
+			updates: []metric.Update{
+				{Name: metric.DCGMFIPROFGRENGINEACTIVE, Labels: gpu1},
+			},
+			want: []string{metric.DCGMFIPROFGRENGINEACTIVE},
+		},
+		"same series under both names: only the old name reaches the collectors": {
+			updates: []metric.Update{
+				{Name: metric.DCGMFIPROFGRENGINEUTILRATIO, Labels: gpu1},
+				{Name: metric.DCGMFIPROFGRENGINEACTIVE, Labels: gpu1},
+			},
+			want: []string{metric.DCGMFIPROFGRENGINEUTILRATIO, metric.DCGMFIPROFGRENGINEACTIVE},
+		},
+		"label values with separators do not look like another series": {
+			updates: []metric.Update{
+				{Name: metric.DCGMFIPROFGRENGINEUTILRATIO, Labels: map[string]string{"UUID": "GPU-1", "a": "x|b=y"}},
+				{Name: metric.DCGMFIPROFGRENGINEACTIVE, Labels: map[string]string{"UUID": "GPU-1", "a": "x", "b": "y"}},
+			},
+			want: []string{metric.DCGMFIPROFGRENGINEACTIVE, metric.DCGMFIPROFGRENGINEACTIVE},
+		},
+		"different GPUs under different names are both kept": {
+			updates: []metric.Update{
+				{Name: metric.DCGMFIPROFGRENGINEUTILRATIO, Labels: gpu1},
+				{Name: metric.DCGMFIPROFGRENGINEACTIVE, Labels: gpu2},
+			},
+			want: []string{metric.DCGMFIPROFGRENGINEACTIVE, metric.DCGMFIPROFGRENGINEACTIVE},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			renameDCGMMetrics(tt.updates)
+			if len(tt.updates) != len(tt.want) {
+				t.Fatalf("got %d updates, want %d", len(tt.updates), len(tt.want))
+			}
+			for i, update := range tt.updates {
+				if update.Name != tt.want[i] {
+					t.Errorf("update %d: got name %s, want %s", i, update.Name, tt.want[i])
+				}
+			}
+		})
+	}
+}

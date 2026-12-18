@@ -64,6 +64,11 @@ const (
 	DCGMFIPROFGRENGINEACTIVE = "DCGM_FI_PROF_GR_ENGINE_ACTIVE"
 	DCGMFIDEVDECUTIL         = "DCGM_FI_DEV_DEC_UTIL"
 
+	// Names that dcgm-exporter 4.9.0 and later export by default for the two
+	// fields above. The DCGM scraper stores them under the names above.
+	DCGMFIPROFGRENGINEUTILRATIO = "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"
+	DCGMFIDEVDECUTILRATIO       = "DCGM_FI_DEV_DEC_UTIL_RATIO"
+
 	// Network Metrics
 	KubecostPodNetworkEgressBytesTotal  = "kubecost_pod_network_egress_bytes_total"
 	KubecostPodNetworkIngressBytesTotal = "kubecost_pod_network_ingress_bytes_total"

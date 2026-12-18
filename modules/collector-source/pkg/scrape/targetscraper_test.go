@@ -111,6 +111,20 @@ DCGM_FI_PROF_GR_ENGINE_ACTIVE{gpu="0",UUID="GPU-1",pci_bus_id="00000000:00:0A.0"
 DCGM_FI_DEV_DEC_UTIL{gpu="0",UUID="GPU-1",pci_bus_id="00000000:00:0A.0",device="nvidia0",modelName="Tesla T4",Hostname="localhost"} 0 
 `
 
+// dcgmExporter49Scrape uses the default metric names of dcgm-exporter 4.9.0 and
+// later, and the lowercase hostname label it has used since 4.6.0.
+const dcgmExporter49Scrape = `
+# HELP DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO Ratio of time the graphics engine is active.
+# TYPE DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO gauge
+DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{gpu="0",UUID="GPU-1",pci_bus_id="00000000:00:0A.0",device="nvidia0",modelName="NVIDIA B200",hostname="localhost"} 0.5
+# HELP DCGM_FI_DEV_DEC_UTIL_RATIO Decoder utilization as a ratio.
+# TYPE DCGM_FI_DEV_DEC_UTIL_RATIO gauge
+DCGM_FI_DEV_DEC_UTIL_RATIO{gpu="0",UUID="GPU-1",pci_bus_id="00000000:00:0A.0",device="nvidia0",modelName="NVIDIA B200",hostname="localhost"} 0
+# HELP DCGM_FI_DEV_GPU_UTIL_RATIO GPU utilization as a ratio.
+# TYPE DCGM_FI_DEV_GPU_UTIL_RATIO gauge
+DCGM_FI_DEV_GPU_UTIL_RATIO{gpu="0",UUID="GPU-1",pci_bus_id="00000000:00:0A.0",device="nvidia0",modelName="NVIDIA B200",hostname="localhost"} 0.7
+`
+
 type CloseableStringReader struct {
 	*strings.Reader
 
@@ -445,6 +459,39 @@ func TestTargetScraper_Scrape(t *testing.T) {
 						"device":     "nvidia0",
 						"modelName":  "Tesla T4",
 						"Hostname":   "localhost",
+					},
+					Value: 0,
+				},
+			},
+		},
+		{
+			name:       "GPU Metric, dcgm-exporter 4.9.0 names",
+			scrapeText: dcgmExporter49Scrape,
+			targetScraperFactory: func(provider target.TargetProvider) *TargetScraper {
+				return newDCGMTargetScraper(provider, nil)
+			},
+			expected: []metric.Update{
+				{
+					Name: metric.DCGMFIPROFGRENGINEACTIVE,
+					Labels: map[string]string{
+						"gpu":        "0",
+						"UUID":       "GPU-1",
+						"pci_bus_id": "00000000:00:0A.0",
+						"device":     "nvidia0",
+						"modelName":  "NVIDIA B200",
+						"hostname":   "localhost",
+					},
+					Value: 0.5,
+				},
+				{
+					Name: metric.DCGMFIDEVDECUTIL,
+					Labels: map[string]string{
+						"gpu":        "0",
+						"UUID":       "GPU-1",
+						"pci_bus_id": "00000000:00:0A.0",
+						"device":     "nvidia0",
+						"modelName":  "NVIDIA B200",
+						"hostname":   "localhost",
 					},
 					Value: 0,
 				},

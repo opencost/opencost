@@ -1181,7 +1181,7 @@ func (pds *PrometheusMetricsQuerier) QueryGPUsRequested(start, end time.Time) *s
 
 func (pds *PrometheusMetricsQuerier) QueryGPUsUsageAvg(start, end time.Time) *source.Future[source.GPUsUsageAvgResult] {
 	const queryName = "QueryGPUsUsageAvg"
-	const queryFmtGPUsUsageAvg = `avg(avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[%s])) by (container, pod, namespace, pod_uid, %s)`
+	const queryFmtGPUsUsageAvg = `avg(%s) by (container, pod, namespace, pod_uid, %s)`
 
 	cfg := pds.promConfig
 
@@ -1190,7 +1190,8 @@ func (pds *PrometheusMetricsQuerier) QueryGPUsUsageAvg(start, end time.Time) *so
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryGPUsUsageAvg := fmt.Sprintf(queryFmtGPUsUsageAvg, durStr, cfg.ClusterLabel)
+	usage := dcgmAvgOverTime(`{container!=""}`, durStr)
+	queryGPUsUsageAvg := fmt.Sprintf(queryFmtGPUsUsageAvg, usage, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryGPUsUsageAvg)
 
 	ctx := pds.promContexts.NewNamedContext(AllocationContextName)
@@ -1199,7 +1200,7 @@ func (pds *PrometheusMetricsQuerier) QueryGPUsUsageAvg(start, end time.Time) *so
 
 func (pds *PrometheusMetricsQuerier) QueryGPUsUsageMax(start, end time.Time) *source.Future[source.GPUsUsageMaxResult] {
 	const queryName = "QueryGPUsUsageMax"
-	const queryFmtGPUsUsageMax = `max(max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!=""}[%s])) by (container, pod, namespace, pod_uid, %s)`
+	const queryFmtGPUsUsageMax = `max(%s) by (container, pod, namespace, pod_uid, %s)`
 
 	cfg := pds.promConfig
 
@@ -1208,7 +1209,8 @@ func (pds *PrometheusMetricsQuerier) QueryGPUsUsageMax(start, end time.Time) *so
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryGPUsUsageMax := fmt.Sprintf(queryFmtGPUsUsageMax, durStr, cfg.ClusterLabel)
+	usage := dcgmMaxOverTime(`{container!=""}`, durStr)
+	queryGPUsUsageMax := fmt.Sprintf(queryFmtGPUsUsageMax, usage, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryGPUsUsageMax)
 
 	ctx := pds.promContexts.NewNamedContext(AllocationContextName)
@@ -1253,7 +1255,7 @@ func (pds *PrometheusMetricsQuerier) QueryIsGPUShared(start, end time.Time) *sou
 
 func (pds *PrometheusMetricsQuerier) QueryDCGMDeviceInfo(start, end time.Time) *source.Future[source.DCGMDeviceInfoResult] {
 	const queryName = "QueryDCGMDeviceInfo"
-	const queryFmtDCGMDeviceInfo = `avg(avg_over_time(DCGM_FI_DEV_DEC_UTIL{%s}[%s])) by (UUID, device, modelName, Hostname, %s)`
+	const queryFmtDCGMDeviceInfo = `avg(%s) by (UUID, device, modelName, Hostname, %s)`
 
 	cfg := pds.promConfig
 
@@ -1262,7 +1264,8 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMDeviceInfo(start, end time.Time) *
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryDCGMDeviceInfo := fmt.Sprintf(queryFmtDCGMDeviceInfo, cfg.ClusterFilter, durStr, cfg.ClusterLabel)
+	devices := dcgmEither(fmt.Sprintf(`avg_over_time(<metric>{%s}[%s])`, cfg.ClusterFilter, durStr), dcgmDecoderUtilMetrics)
+	queryDCGMDeviceInfo := fmt.Sprintf(queryFmtDCGMDeviceInfo, devices, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryDCGMDeviceInfo)
 
 	ctx := pds.promContexts.NewNamedContext(ComputeCostDataContextName)
@@ -1271,7 +1274,7 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMDeviceInfo(start, end time.Time) *
 
 func (pds *PrometheusMetricsQuerier) QueryDCGMDeviceUptime(start, end time.Time) *source.Future[source.DCGMDeviceUptimeResult] {
 	const queryName = "QueryDCGMDeviceUptime"
-	const queryFmtDCGMDeviceUptime = `avg(DCGM_FI_DEV_DEC_UTIL{%s}) by (UUID, %s)[%s:%dm]`
+	const queryFmtDCGMDeviceUptime = `avg(%s) by (UUID, %s)[%s:%dm]`
 
 	cfg := pds.promConfig
 	minsPerResolution := cfg.DataResolutionMinutes
@@ -1281,7 +1284,8 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMDeviceUptime(start, end time.Time)
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryDCGMDeviceUptime := fmt.Sprintf(queryFmtDCGMDeviceUptime, cfg.ClusterFilter, cfg.ClusterLabel, durStr, minsPerResolution)
+	devices := dcgmEither(fmt.Sprintf(`<metric>{%s}`, cfg.ClusterFilter), dcgmDecoderUtilMetrics)
+	queryDCGMDeviceUptime := fmt.Sprintf(queryFmtDCGMDeviceUptime, devices, cfg.ClusterLabel, durStr, minsPerResolution)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryDCGMDeviceUptime)
 
 	ctx := pds.promContexts.NewNamedContext(ComputeCostDataContextName)
@@ -1290,7 +1294,7 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMDeviceUptime(start, end time.Time)
 
 func (pds *PrometheusMetricsQuerier) QueryDCGMContainerUsageAvg(start, end time.Time) *source.Future[source.DCGMDeviceContainerUsageResult] {
 	const queryName = "QueryDCGMContainerUsageAvg"
-	const queryFmtDCGMContainerUsageAvg = `avg(avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", %s}[%s])) by (UUID, pod_uid, container, %s)`
+	const queryFmtDCGMContainerUsageAvg = `avg(%s) by (UUID, pod_uid, container, %s)`
 
 	cfg := pds.promConfig
 
@@ -1299,7 +1303,8 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMContainerUsageAvg(start, end time.
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryDCGMContainerUsageAvg := fmt.Sprintf(queryFmtDCGMContainerUsageAvg, cfg.ClusterFilter, durStr, cfg.ClusterLabel)
+	usage := dcgmAvgOverTime(fmt.Sprintf(`{container!="", %s}`, cfg.ClusterFilter), durStr)
+	queryDCGMContainerUsageAvg := fmt.Sprintf(queryFmtDCGMContainerUsageAvg, usage, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryDCGMContainerUsageAvg)
 
 	ctx := pds.promContexts.NewNamedContext(ComputeCostDataContextName)
@@ -1308,7 +1313,7 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMContainerUsageAvg(start, end time.
 
 func (pds *PrometheusMetricsQuerier) QueryDCGMContainerUsageMax(start, end time.Time) *source.Future[source.DCGMDeviceContainerUsageResult] {
 	const queryName = "QueryDCGMContainerUsageMax"
-	const queryFmtDCGMContainerUsageMax = `max(max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{container!="", %s}[%s])) by (UUID, pod_uid, container, %s)`
+	const queryFmtDCGMContainerUsageMax = `max(%s) by (UUID, pod_uid, container, %s)`
 
 	cfg := pds.promConfig
 
@@ -1317,7 +1322,8 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMContainerUsageMax(start, end time.
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryDCGMContainerUsageMax := fmt.Sprintf(queryFmtDCGMContainerUsageMax, cfg.ClusterFilter, durStr, cfg.ClusterLabel)
+	usage := dcgmMaxOverTime(fmt.Sprintf(`{container!="", %s}`, cfg.ClusterFilter), durStr)
+	queryDCGMContainerUsageMax := fmt.Sprintf(queryFmtDCGMContainerUsageMax, usage, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryDCGMContainerUsageMax)
 
 	ctx := pds.promContexts.NewNamedContext(ComputeCostDataContextName)
@@ -1326,7 +1332,7 @@ func (pds *PrometheusMetricsQuerier) QueryDCGMContainerUsageMax(start, end time.
 
 func (pds *PrometheusMetricsQuerier) QueryGPUInfo(start, end time.Time) *source.Future[source.GPUInfoResult] {
 	const queryName = "QueryGPUInfo"
-	const queryFmtGetGPUInfo = `avg(avg_over_time(DCGM_FI_DEV_DEC_UTIL{container!="",%s}[%s])) by (container, pod, namespace, device, modelName, UUID, pod_uid, %s)`
+	const queryFmtGetGPUInfo = `avg(%s) by (container, pod, namespace, device, modelName, UUID, pod_uid, %s)`
 
 	cfg := pds.promConfig
 
@@ -1335,7 +1341,8 @@ func (pds *PrometheusMetricsQuerier) QueryGPUInfo(start, end time.Time) *source.
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryGetGPUInfo := fmt.Sprintf(queryFmtGetGPUInfo, cfg.ClusterFilter, durStr, cfg.ClusterLabel)
+	info := dcgmEither(fmt.Sprintf(`avg_over_time(<metric>{container!="",%s}[%s])`, cfg.ClusterFilter, durStr), dcgmDecoderUtilMetrics)
+	queryGetGPUInfo := fmt.Sprintf(queryFmtGetGPUInfo, info, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryGetGPUInfo)
 
 	ctx := pds.promContexts.NewNamedContext(AllocationContextName)
