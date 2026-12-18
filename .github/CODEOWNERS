@@ -1,0 +1,6 @@
+# Syntax: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# The maintainers own the whole repository. The last matching line wins, so a
+# line added below this one gives its paths a different owner.
+
+*       @opencost/opencost-maintainers
