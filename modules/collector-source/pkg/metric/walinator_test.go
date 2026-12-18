@@ -1,6 +1,7 @@
 package metric
 
 import (
+	"bytes"
 	"fmt"
 	"reflect"
 	"runtime"
@@ -497,5 +498,128 @@ func Test_deserializeUpdateSet(t *testing.T) {
 				t.Errorf("deserializeUpdateSet() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestUpdateBinarySerializationIgnoresTimestamp(t *testing.T) {
+	batchTime := time.Date(2026, time.January, 1, 10, 0, 5, 0, time.UTC)
+	sampleTime := time.Date(2026, time.January, 1, 10, 0, 0, 0, time.UTC)
+
+	withTimestamp := &UpdateSet{
+		Timestamp: batchTime,
+		Updates: []Update{
+			{
+				Name:           TestMetric,
+				Labels:         map[string]string{"container": "app"},
+				Value:          42,
+				AdditionalInfo: map[string]string{"node": "node-1"},
+				Timestamp:      sampleTime,
+			},
+		},
+	}
+
+	withoutTimestamp := &UpdateSet{
+		Timestamp: batchTime,
+		Updates: []Update{
+			{
+				Name:           TestMetric,
+				Labels:         map[string]string{"container": "app"},
+				Value:          42,
+				AdditionalInfo: map[string]string{"node": "node-1"},
+			},
+		},
+	}
+
+	gotBytes, err := withTimestamp.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary failed: %v", err)
+	}
+	wantBytes, err := withoutTimestamp.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary baseline failed: %v", err)
+	}
+	if !bytes.Equal(gotBytes, wantBytes) {
+		t.Fatalf("binary encoding changed when Update.Timestamp was set")
+	}
+	// Decodes gotBytes back via UnmarshalBinary and verifies it matches withoutTimestamp cleanly.
+	var decoded UpdateSet
+	if err := decoded.UnmarshalBinary(gotBytes); err != nil {
+		t.Fatalf("UnmarshalBinary failed: %v", err)
+	}
+	if !reflect.DeepEqual(&decoded, withoutTimestamp) {
+		t.Fatalf("decoded UpdateSet = %+v, want %+v", &decoded, withoutTimestamp)
+	}
+	// Checks EffectiveTimestamp(batchTime) returns sampleTime when live in memory, and falls back to batchTime after WAL disk restore.
+	if got := withTimestamp.Updates[0].EffectiveTimestamp(batchTime); !got.Equal(sampleTime) {
+		t.Errorf("EffectiveTimestamp with sample time = %v, want %v", got, sampleTime)
+	}
+	if got := decoded.Updates[0].EffectiveTimestamp(batchTime); !got.Equal(batchTime) {
+		t.Errorf("EffectiveTimestamp after WAL restore = %v, want %v", got, batchTime)
+	}
+}
+
+type recordingMetricStore struct {
+	MetricStore
+	timestamps []time.Time
+}
+
+func (r *recordingMetricStore) Update(
+	metricName string,
+	labels map[string]string,
+	value float64,
+	timestamp time.Time,
+	additionalInfo map[string]string,
+) {
+	r.timestamps = append(r.timestamps, timestamp)
+	r.MetricStore.Update(metricName, labels, value, timestamp, additionalInfo)
+}
+
+func TestMetricRepository_UpdateUsesEffectiveTimestamp(t *testing.T) {
+	res10m, err := util.NewResolution(util.ResolutionConfiguration{
+		Interval:  "10m",
+		Retention: 3,
+	})
+	if err != nil {
+		t.Fatalf("NewResolution: %v", err)
+	}
+
+	var stores []*recordingMetricStore
+	repo := NewMetricRepository([]*util.Resolution{res10m}, func() MetricStore {
+		s := &recordingMetricStore{MetricStore: NewInMemoryMetricStore()}
+		stores = append(stores, s)
+		return s
+	})
+
+	boundary := res10m.Current()
+	prevSeedTime := boundary.Add(-9 * time.Minute)
+	sampleTime := boundary.Add(-2 * time.Second)
+
+	repo.Update(&UpdateSet{
+		Timestamp: prevSeedTime,
+		Updates: []Update{
+			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 1},
+		},
+	})
+
+	repo.Update(&UpdateSet{
+		Timestamp: boundary,
+		Updates: []Update{
+			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 2, Timestamp: sampleTime},
+			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 3},
+		},
+	})
+
+	if len(stores) != 2 {
+		t.Fatalf("expected 2 resolution stores (prev and current), got %d", len(stores))
+	}
+
+	wantPrev := []time.Time{prevSeedTime, sampleTime, boundary}
+	if !reflect.DeepEqual(stores[0].timestamps, wantPrev) {
+		t.Errorf("prevCollector timestamps = %v, want %v", stores[0].timestamps, wantPrev)
+	}
+
+	wantCurr := []time.Time{sampleTime, boundary}
+	if !reflect.DeepEqual(stores[1].timestamps, wantCurr) {
+		t.Errorf("collector timestamps = %v, want %v", stores[1].timestamps, wantCurr)
 	}
 }

@@ -6,6 +6,66 @@ import (
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
 )
 
+// usageRetentionWindow keeps the last valid usage sample across skipped upstream polls
+// (for example, cached kubelet stats/summary timestamps) without retaining deleted containers.// If a pod disappears (gets deleted or evicted) and stops sending metrics for more than 10 minutes, we remove it from memory so OpenCost doesn't leak RAM over time.
+const usageRetentionWindow = 10 * time.Minute
+
+type retainedAllocationMetric interface {
+	IsActive() bool
+	IsValid() bool
+	Synthesize() metric.Update
+	Cycle()
+	IsEmpty() bool
+	LastSeen() time.Time
+}
+
+func advanceMaxTime(current *time.Time, candidate time.Time) {
+	if !candidate.IsZero() && candidate.After(*current) {
+		*current = candidate
+	}
+}
+
+func getOrCreateContainer[T any](byPod map[string]map[string]*T, podUID, container string) *T {
+	pod, ok := byPod[podUID]
+	if !ok {
+		pod = make(map[string]*T)
+		byPod[podUID] = pod
+	}
+	entry, ok := pod[container]
+	if !ok {
+		entry = new(T)
+		pod[container] = entry
+	}
+	return entry
+}
+
+func synthesizeRetained[T retainedAllocationMetric](byPod map[string]map[string]T) []metric.Update {
+	var updates []metric.Update
+	for _, pod := range byPod {
+		for _, allocMetric := range pod {
+			if allocMetric.IsActive() && allocMetric.IsValid() {
+				updates = append(updates, allocMetric.Synthesize())
+			}
+		}
+	}
+	return updates
+}
+
+func clearRetained[T retainedAllocationMetric](byPod map[string]map[string]T, latestTime time.Time) { // Runs at the end of every scrape round.
+	for podKey, pod := range byPod {
+		for synthKey, allocMetric := range pod {
+			allocMetric.Cycle()
+			expired := !latestTime.IsZero() && !allocMetric.LastSeen().IsZero() && latestTime.Sub(allocMetric.LastSeen()) > usageRetentionWindow
+			if allocMetric.IsEmpty() || expired {
+				delete(pod, synthKey)
+			}
+		}
+		if len(pod) == 0 {
+			delete(byPod, podKey)
+		}
+	}
+}
+
 // InstantMetric is a metric update that happened at a specific timestamp.
 type InstantMetric struct {
 	timestamp time.Time
@@ -52,7 +112,7 @@ func (ms *MetricSynthesizers) Update(set *metric.UpdateSet) {
 	for _, synthesizer := range ms.synthesizers {
 		for i := range len(set.Updates) {
 			update := set.Updates[i]
-			synthesizer.Process(ts, &update)
+			synthesizer.Process(update.EffectiveTimestamp(ts), &update)
 		}
 	}
 

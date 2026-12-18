@@ -596,3 +596,111 @@ func TestMetricSynthesizerCPUAllocation_UsageCounterReset(t *testing.T) {
 	metricSynth.Update(updateSet2)
 	metricSynth.Update(updateSet3)
 }
+
+func TestMetricSynthesizer_RetainsUsageAcrossSkippedStaleTicks(t *testing.T) {
+	c1Info := map[string]string{
+		source.NamespaceLabel: "ns1",
+		source.NodeLabel:      "node1",
+		source.InstanceLabel:  "node1",
+		source.PodLabel:       "pod1",
+		source.UIDLabel:       "pod-uuid1",
+		source.ContainerLabel: "requested",
+	}
+	c2Info := map[string]string{
+		source.NamespaceLabel: "ns1",
+		source.NodeLabel:      "node1",
+		source.InstanceLabel:  "node1",
+		source.PodLabel:       "pod2",
+		source.UIDLabel:       "pod-uuid2",
+		source.ContainerLabel: "besteffort",
+	}
+	const miB = 1024.0 * 1024.0
+	t0 := time.Date(2026, time.January, 1, 0, 0, 1, 0, time.UTC)
+
+	var lastOut *metric.UpdateSet
+	updater := NewFuncUpdater(func(us *metric.UpdateSet) {
+		lastOut = us
+	})
+	cpuSynth := NewContainerCpuAllocationSynthesizer()
+	ramSynth := NewContainerMemoryAllocationSynthesizer()
+	synth := NewMetricSynthesizers(updater, ramSynth, cpuSynth)
+
+	// Scrape 0 (t=1s): initial requests and fresh kubelet usage samples.
+	synth.Update(&metric.UpdateSet{
+		Timestamp: t0,
+		Updates: []metric.Update{
+			{Name: metric.KubePodContainerResourceRequests, Labels: toCpuResource(c1Info), Value: 0.2},
+			{Name: metric.KubePodContainerResourceRequests, Labels: toMemoryResource(c1Info), Value: 100 * miB},
+			{Name: metric.ContainerCPUUsageSecondsTotal, Labels: maps.Clone(c1Info), Value: 100.0, Timestamp: t0},
+			{Name: metric.ContainerMemoryWorkingSetBytes, Labels: maps.Clone(c1Info), Value: 500 * miB, Timestamp: t0},
+			{Name: metric.ContainerCPUUsageSecondsTotal, Labels: maps.Clone(c2Info), Value: 10.0, Timestamp: t0},
+			{Name: metric.ContainerMemoryWorkingSetBytes, Labels: maps.Clone(c2Info), Value: 200 * miB, Timestamp: t0},
+		},
+	})
+	assertMetricValue(t, lastOut, metric.ContainerCPUAllocation, "requested", 0.2)
+	assertMetricValue(t, lastOut, metric.ContainerMemoryAllocationBytes, "requested", 500*miB)
+	assertNoMetricExists(t, lastOut, metric.ContainerCPUAllocation, "besteffort")
+	assertMetricValue(t, lastOut, metric.ContainerMemoryAllocationBytes, "besteffort", 200*miB)
+
+	// Scrapes 1..11 (t=2s..12s): kubelet .Time is frozen so usage is skipped; only requests arrive.
+	// RAM must retain 500 MiB (not drop to 100 MiB) and CPU must preserve its t=1s baseline.
+	for i := 1; i <= 11; i++ {
+		synth.Update(&metric.UpdateSet{
+			Timestamp: t0.Add(time.Duration(i) * time.Second),
+			Updates: []metric.Update{
+				{Name: metric.KubePodContainerResourceRequests, Labels: toCpuResource(c1Info), Value: 0.2},
+				{Name: metric.KubePodContainerResourceRequests, Labels: toMemoryResource(c1Info), Value: 100 * miB},
+			},
+		})
+		assertMetricValue(t, lastOut, metric.ContainerCPUAllocation, "requested", 0.2)
+		assertMetricValue(t, lastOut, metric.ContainerMemoryAllocationBytes, "requested", 500*miB)
+		assertNoMetricExists(t, lastOut, metric.ContainerCPUAllocation, "besteffort")
+		assertNoMetricExists(t, lastOut, metric.ContainerMemoryAllocationBytes, "besteffort")
+	}
+
+	// Scrape 12 (t=13s): kubelet refreshes after 12s with +12s CPU (= 1.0 core, not a 12x phantom spike).
+	t12 := t0.Add(12 * time.Second)
+	synth.Update(&metric.UpdateSet{
+		Timestamp: t12,
+		Updates: []metric.Update{
+			{Name: metric.KubePodContainerResourceRequests, Labels: toCpuResource(c1Info), Value: 0.2},
+			{Name: metric.KubePodContainerResourceRequests, Labels: toMemoryResource(c1Info), Value: 100 * miB},
+			{Name: metric.ContainerCPUUsageSecondsTotal, Labels: maps.Clone(c1Info), Value: 112.0, Timestamp: t12},
+			{Name: metric.ContainerMemoryWorkingSetBytes, Labels: maps.Clone(c1Info), Value: 500 * miB, Timestamp: t12},
+			{Name: metric.ContainerCPUUsageSecondsTotal, Labels: maps.Clone(c2Info), Value: 22.0, Timestamp: t12},
+			{Name: metric.ContainerMemoryWorkingSetBytes, Labels: maps.Clone(c2Info), Value: 250 * miB, Timestamp: t12},
+		},
+	})
+	assertMetricValue(t, lastOut, metric.ContainerCPUAllocation, "requested", 1.0)
+	assertMetricValue(t, lastOut, metric.ContainerMemoryAllocationBytes, "requested", 500*miB)
+	assertMetricValue(t, lastOut, metric.ContainerCPUAllocation, "besteffort", 1.0)
+	assertMetricValue(t, lastOut, metric.ContainerMemoryAllocationBytes, "besteffort", 250*miB)
+
+	// Scrape 13 (t=14s): next skipped usage poll retains the 1.0 core CPU rate for requested container.
+	synth.Update(&metric.UpdateSet{
+		Timestamp: t0.Add(13 * time.Second),
+		Updates: []metric.Update{
+			{Name: metric.KubePodContainerResourceRequests, Labels: toCpuResource(c1Info), Value: 0.2},
+			{Name: metric.KubePodContainerResourceRequests, Labels: toMemoryResource(c1Info), Value: 100 * miB},
+		},
+	})
+	assertMetricValue(t, lastOut, metric.ContainerCPUAllocation, "requested", 1.0)
+	assertMetricValue(t, lastOut, metric.ContainerMemoryAllocationBytes, "requested", 500*miB)
+
+	// Once besteffort stops reporting, it emits nothing immediately and is evicted after retention expires.
+	synth.Update(&metric.UpdateSet{
+		Timestamp: t0.Add(12 * time.Minute),
+		Updates: []metric.Update{
+			{Name: metric.KubePodContainerResourceRequests, Labels: toCpuResource(c1Info), Value: 0.2},
+			{Name: metric.KubePodContainerResourceRequests, Labels: toMemoryResource(c1Info), Value: 100 * miB},
+		},
+	})
+	assertNoMetricExists(t, lastOut, metric.ContainerCPUAllocation, "besteffort")
+	assertNoMetricExists(t, lastOut, metric.ContainerMemoryAllocationBytes, "besteffort")
+	if _, ok := cpuSynth.byPod["pod-uuid2"]; ok {
+		t.Fatalf("expected inactive pod-uuid2 to be evicted from CPU synthesizer after retention window")
+	}
+	if _, ok := ramSynth.byPod["pod-uuid2"]; ok {
+		t.Fatalf("expected inactive pod-uuid2 to be evicted from RAM synthesizer after retention window")
+	}
+}

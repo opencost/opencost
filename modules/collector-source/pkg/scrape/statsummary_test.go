@@ -215,7 +215,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.UIDLabel:            "node-uid-1",
 						source.ModeLabel:           "",
 					},
-					Value: 2,
+					Value:     2,
+					Timestamp: start1,
 				},
 				{
 					Name: metric.NodeFSCapacityBytes,
@@ -224,7 +225,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.UIDLabel:      "node-uid-1",
 						source.DeviceLabel:   "local",
 					},
-					Value: float64(2 * util.GB),
+					Value:     float64(2 * util.GB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerNetworkReceiveBytesTotal,
@@ -234,7 +236,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.PodLabel:       "pod1",
 						source.NamespaceLabel: "namespace1",
 					},
-					Value: float64(1 * util.MB),
+					Value:     float64(1 * util.MB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerNetworkTransmitBytesTotal,
@@ -244,7 +247,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.PodLabel:       "pod1",
 						source.NamespaceLabel: "namespace1",
 					},
-					Value: float64(2 * util.MB),
+					Value:     float64(2 * util.MB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.KubeletVolumeStatsUsedBytes,
@@ -255,7 +259,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.NodeUIDLabel:   "node-uid-1",
 						source.PVCUIDLabel:    "pvc-uid-1",
 					},
-					Value: float64(1 * util.GB),
+					Value:     float64(1 * util.GB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerCPUUsageSecondsTotal,
@@ -268,7 +273,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.UIDLabel:       "uid1",
 						source.NodeUIDLabel:   "node-uid-1",
 					},
-					Value: 1,
+					Value:     1,
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerMemoryWorkingSetBytes,
@@ -281,7 +287,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.UIDLabel:       "uid1",
 						source.NodeUIDLabel:   "node-uid-1",
 					},
-					Value: float64(5 * util.MB),
+					Value:     float64(5 * util.MB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerFSUsageBytes,
@@ -292,7 +299,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.NodeUIDLabel:   "node-uid-1",
 						source.ContainerLabel: "container1",
 					},
-					Value: float64(1 * util.GB),
+					Value:     float64(1 * util.GB),
+					Timestamp: start1,
 				},
 			},
 		},
@@ -375,7 +383,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.UIDLabel:            "node-uid-1",
 						source.ModeLabel:           "",
 					},
-					Value: 2,
+					Value:     2,
+					Timestamp: start1,
 				},
 				{
 					Name: metric.NodeFSCapacityBytes,
@@ -384,7 +393,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.UIDLabel:      "node-uid-1",
 						source.DeviceLabel:   "local",
 					},
-					Value: float64(2 * util.GB),
+					Value:     float64(2 * util.GB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerNetworkReceiveBytesTotal,
@@ -394,7 +404,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.PodLabel:       "pod1",
 						source.NamespaceLabel: "namespace1",
 					},
-					Value: float64(1 * util.MB),
+					Value:     float64(1 * util.MB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerNetworkTransmitBytesTotal,
@@ -404,7 +415,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.PodLabel:       "pod1",
 						source.NamespaceLabel: "namespace1",
 					},
-					Value: float64(2 * util.MB),
+					Value:     float64(2 * util.MB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.KubeletVolumeStatsUsedBytes,
@@ -415,7 +427,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.NodeUIDLabel:   "node-uid-1",
 						source.PVCUIDLabel:    "pvc-uid-1",
 					},
-					Value: float64(1 * util.GB),
+					Value:     float64(1 * util.GB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerCPUUsageSecondsTotal,
@@ -428,7 +441,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.UIDLabel:       "uid1",
 						source.NodeUIDLabel:   "node-uid-1",
 					},
-					Value: 1,
+					Value:     1,
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerMemoryWorkingSetBytes,
@@ -441,7 +455,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.UIDLabel:       "uid1",
 						source.NodeUIDLabel:   "node-uid-1",
 					},
-					Value: float64(5 * util.MB),
+					Value:     float64(5 * util.MB),
+					Timestamp: start1,
 				},
 				{
 					Name: metric.ContainerFSUsageBytes,
@@ -452,7 +467,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.NodeUIDLabel:   "node-uid-1",
 						source.ContainerLabel: "container1",
 					},
-					Value: float64(1 * util.GB),
+					Value:     float64(1 * util.GB),
+					Timestamp: start1,
 				},
 			},
 		},
@@ -517,7 +533,8 @@ func TestStatScraper_Scrape(t *testing.T) {
 						source.NodeUIDLabel:   "node-uid-1",
 						source.PVCUIDLabel:    "pvc-uid-1",
 					},
-					Value: float64(1 * util.GB),
+					Value:     float64(1 * util.GB),
+					Timestamp: start1,
 				},
 			},
 		},
@@ -545,5 +562,87 @@ func TestStatScraper_Scrape(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStatScraper_DeduplicatesStaleTimestamps(t *testing.T) {
+	t1 := time.Date(2026, time.January, 1, 0, 0, 1, 0, time.UTC)
+	t2 := time.Date(2026, time.January, 1, 0, 0, 13, 0, time.UTC)
+
+	makeSummary := func(cpuT, memT, netT, rootfsT time.Time, cpuNS, memBytes, rxBytes uint64) []*stats.Summary {
+		return []*stats.Summary{
+			{
+				Node: stats.NodeStats{NodeName: "node1"},
+				Pods: []stats.PodStats{
+					{
+						PodRef: stats.PodReference{Name: "pod1", Namespace: "ns1", UID: "pod-uid-1"},
+						Network: &stats.NetworkStats{
+							Time: metav1.Time{Time: netT},
+							Interfaces: []stats.InterfaceStats{
+								{Name: "eth0", RxBytes: util.Ptr(rxBytes)},
+								{Name: "eth1", RxBytes: util.Ptr(rxBytes * 2)},
+							},
+						},
+						Containers: []stats.ContainerStats{
+							{
+								Name:   "c1",
+								CPU:    &stats.CPUStats{Time: metav1.Time{Time: cpuT}, UsageCoreNanoSeconds: util.Ptr(cpuNS)},
+								Memory: &stats.MemoryStats{Time: metav1.Time{Time: memT}, WorkingSetBytes: util.Ptr(memBytes)},
+								Rootfs: &stats.FsStats{Time: metav1.Time{Time: rootfsT}, UsedBytes: util.Ptr(uint64(1024))},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	client := &mockStatSummaryClient{}
+	s := NewStatSummaryScraper(client, &clustercache.MockClusterCache{
+		Nodes: []*clustercache.Node{{Name: "node1", UID: types.UID("node-uid-1")}},
+	})
+
+	// Scrape 1: initial samples at t1 -> all 5 metrics emitted (2 net interfaces + CPU + Memory + Rootfs).
+	client.results = makeSummary(t1, t1, t1, t1, 100e9, 99*1024*1024, 1000)
+	got1 := s.Scrape()
+	if len(got1) != 5 {
+		t.Fatalf("scrape 1 got %d updates, want 5", len(got1))
+	}
+	for _, u := range got1 {
+		if !u.Timestamp.Equal(t1) {
+			t.Errorf("scrape 1 metric %s Timestamp = %v, want %v", u.Name, u.Timestamp, t1)
+		}
+	}
+
+	// Scrape 2: CPU, Memory, Network stay frozen at t1; only Rootfs advances to t2.
+	client.results = makeSummary(t1, t1, t1, t2, 100e9, 99*1024*1024, 1000)
+	got2 := s.Scrape()
+	if len(got2) != 1 || got2[0].Name != metric.ContainerFSUsageBytes || !got2[0].Timestamp.Equal(t2) {
+		t.Fatalf("scrape 2 got %+v, want only fresh Rootfs at %v", got2, t2)
+	}
+
+	// Scrape 3: CPU, Memory, Network advance to t2; Rootfs stays at t2 -> 4 updates emitted at t2.
+	client.results = makeSummary(t2, t2, t2, t2, 112e9, 3*1024*1024, 2000)
+	got3 := s.Scrape()
+	if len(got3) != 4 {
+		t.Fatalf("scrape 3 got %d updates, want 4", len(got3))
+	}
+	for _, u := range got3 {
+		if !u.Timestamp.Equal(t2) {
+			t.Errorf("scrape 3 metric %s Timestamp = %v, want %v", u.Name, u.Timestamp, t2)
+		}
+	}
+
+	// Scrape 4: zero timestamps (missing Time) always emit without deduplication and leave Timestamp zero.
+	client.results = makeSummary(time.Time{}, time.Time{}, time.Time{}, time.Time{}, 113e9, 4*1024*1024, 3000)
+	got4 := s.Scrape()
+	got5 := s.Scrape()
+	if len(got4) != 5 || len(got5) != 5 {
+		t.Fatalf("zero-timestamp scrapes got %d and %d updates, want 5 each", len(got4), len(got5))
+	}
+	for _, u := range got4 {
+		if !u.Timestamp.IsZero() {
+			t.Errorf("zero-timestamp metric %s Timestamp = %v, want zero", u.Name, u.Timestamp)
+		}
 	}
 }

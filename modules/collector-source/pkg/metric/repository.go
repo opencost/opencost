@@ -139,7 +139,8 @@ func (r *resolutionStores) update(
 	}
 
 	for _, update := range updateSet.Updates {
-		collector.Update(update.Name, update.Labels, update.Value, updateSet.Timestamp, update.AdditionalInfo)
+		ts := update.EffectiveTimestamp(updateSet.Timestamp)
+		collector.Update(update.Name, update.Labels, update.Value, ts, update.AdditionalInfo)
 	}
 
 	// check if update needs to be applied to previous collector, because some aggregators are inclusive
@@ -147,7 +148,8 @@ func (r *resolutionStores) update(
 		prevKey := r.resolution.Get(updateSet.Timestamp.Add(-1)).UnixMilli()
 		if prevCollector, ok := r.collectors[prevKey]; ok {
 			for _, update := range updateSet.Updates {
-				prevCollector.Update(update.Name, update.Labels, update.Value, updateSet.Timestamp, update.AdditionalInfo)
+				ts := update.EffectiveTimestamp(updateSet.Timestamp)
+				prevCollector.Update(update.Name, update.Labels, update.Value, ts, update.AdditionalInfo)
 			}
 		}
 	}

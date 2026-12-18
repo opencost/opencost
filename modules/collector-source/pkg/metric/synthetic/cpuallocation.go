@@ -30,6 +30,12 @@ func (usage *CpuUsageMetric) Push(t time.Time, m *metric.Update) *CpuUsageMetric
 		return usage
 	}
 
+	// Preserve the previous baseline if the same non-zero measurement timestamp is pushed again.
+	if !t.IsZero() && t.Equal(usage.current.timestamp) {
+		usage.current = &InstantMetric{t, m}
+		return usage
+	}
+
 	usage.prev = usage.current
 	usage.current = &InstantMetric{t, m}
 	return usage
@@ -98,6 +104,18 @@ func (usage *CpuUsageMetric) Shift() {
 type ContainerCpuAllocationMetric struct {
 	requestMetric *metric.Update
 	usageMetric   *CpuUsageMetric
+	hasFreshUsage bool // set to true when addUsageMetric adds a new usage
+	lastSeen      time.Time
+}
+
+// IsActive returns true when the container received a request or fresh usage sample in this round.
+func (cmam *ContainerCpuAllocationMetric) IsActive() bool {
+	return cmam.requestMetric != nil || cmam.hasFreshUsage
+}
+
+// LastSeen returns the latest sample timestamp recorded for this container.
+func (cmam *ContainerCpuAllocationMetric) LastSeen() time.Time {
+	return cmam.lastSeen
 }
 
 // IsValid returns true if we can synthesize an update from the samples available
@@ -169,16 +187,18 @@ func (cmam *ContainerCpuAllocationMetric) IsEmpty() bool {
 	return cmam.requestMetric == nil && cmam.usageMetric.IsEmpty()
 }
 
-// Cycle will advance the usage sample buffer and clear the request sample.
+// Cycle clears per-round request and freshness state while retaining prior usage samples
+// so rate calculations survive skipped stale usage scrapes.
 func (cmam *ContainerCpuAllocationMetric) Cycle() {
 	cmam.requestMetric = nil
-	cmam.usageMetric.Shift()
+	cmam.hasFreshUsage = false
 }
 
 // ContainerCpuAllocationSynthesizer is a MetricSynthesizer that leverages pod uid and container name grouping
 // to match relevant request and usage metrics to build the cpu allocation data.
 type ContainerCpuAllocationSynthesizer struct {
-	byPod map[string]map[string]*ContainerCpuAllocationMetric
+	byPod      map[string]map[string]*ContainerCpuAllocationMetric
+	latestTime time.Time
 }
 
 // NewContainerCpuAllocationSynthesizer creates a new ContainerCpuAllocationSynthesizer which synthesizes
@@ -191,9 +211,11 @@ func NewContainerCpuAllocationSynthesizer() *ContainerCpuAllocationSynthesizer {
 
 // Process only processes cpu requests and cpu usage metrics
 func (cmas *ContainerCpuAllocationSynthesizer) Process(t time.Time, update *metric.Update) {
+	advanceMaxTime(&cmas.latestTime, t)
+
 	switch update.Name {
 	case metric.KubePodContainerResourceRequests:
-		cmas.addRequestsMetric(update)
+		cmas.addRequestsMetric(t, update)
 	case metric.ContainerCPUUsageSecondsTotal:
 		cmas.addUsageMetric(t, update)
 	}
@@ -201,54 +223,24 @@ func (cmas *ContainerCpuAllocationSynthesizer) Process(t time.Time, update *metr
 
 // Synthesize will synthesize all valid synthesizers within the pod/container mapping.
 func (cmas *ContainerCpuAllocationSynthesizer) Synthesize() []metric.Update {
-	var updates []metric.Update
-
-	for _, pod := range cmas.byPod {
-		for _, synthesizer := range pod {
-			isValid := synthesizer.IsValid()
-			if isValid {
-				updates = append(updates, synthesizer.Synthesize())
-			}
-		}
-	}
-
-	return updates
+	return synthesizeRetained(cmas.byPod)
 }
 
-// Clear for the CpuAllocationSynthesis must cycle the samples, and only remove them if there is no
-// more valid sample data remaining.
+// Clear resets per-round request state and prunes containers without valid samples or recent activity.
 func (cmas *ContainerCpuAllocationSynthesizer) Clear() {
-	for podKey, pod := range cmas.byPod {
-		for synthKey, synthesizer := range pod {
-			synthesizer.Cycle()
-			if synthesizer.IsEmpty() {
-				delete(pod, synthKey)
-			}
-		}
-		if len(pod) == 0 {
-			delete(cmas.byPod, podKey)
-		}
-	}
+	clearRetained(cmas.byPod, cmas.latestTime)
 }
 
-func (cmas *ContainerCpuAllocationSynthesizer) addRequestsMetric(update *metric.Update) {
+func (cmas *ContainerCpuAllocationSynthesizer) addRequestsMetric(t time.Time, update *metric.Update) {
 	if !cmas.isValidRequests(update.Labels) {
 		return
 	}
 
 	podUID := update.Labels[source.UIDLabel]
 	container := update.Labels[source.ContainerLabel]
-	if _, ok := cmas.byPod[podUID]; !ok {
-		cmas.byPod[podUID] = make(map[string]*ContainerCpuAllocationMetric)
-	}
-
-	if _, ok := cmas.byPod[podUID][container]; !ok {
-		cmas.byPod[podUID][container] = &ContainerCpuAllocationMetric{
-			requestMetric: update,
-		}
-	} else {
-		cmas.byPod[podUID][container].requestMetric = update
-	}
+	allocMetric := getOrCreateContainer(cmas.byPod, podUID, container)
+	allocMetric.requestMetric = update
+	advanceMaxTime(&allocMetric.lastSeen, t)
 }
 
 func (cmas *ContainerCpuAllocationSynthesizer) addUsageMetric(t time.Time, update *metric.Update) {
@@ -258,22 +250,14 @@ func (cmas *ContainerCpuAllocationSynthesizer) addUsageMetric(t time.Time, updat
 
 	podUID := update.Labels[source.UIDLabel]
 	container := update.Labels[source.ContainerLabel]
-	if _, ok := cmas.byPod[podUID]; !ok {
-		cmas.byPod[podUID] = make(map[string]*ContainerCpuAllocationMetric)
-	}
-
-	if _, ok := cmas.byPod[podUID][container]; !ok {
-		cmas.byPod[podUID][container] = &ContainerCpuAllocationMetric{
-			usageMetric: NewCpuUsageMetric(t, update),
-		}
+	allocMetric := getOrCreateContainer(cmas.byPod, podUID, container)
+	if allocMetric.usageMetric == nil {
+		allocMetric.usageMetric = NewCpuUsageMetric(t, update)
 	} else {
-		cpuAllocMetric := cmas.byPod[podUID][container]
-		if cpuAllocMetric.usageMetric == nil {
-			cpuAllocMetric.usageMetric = NewCpuUsageMetric(t, update)
-		} else {
-			cpuAllocMetric.usageMetric.Push(t, update)
-		}
+		allocMetric.usageMetric.Push(t, update)
 	}
+	allocMetric.hasFreshUsage = true
+	advanceMaxTime(&allocMetric.lastSeen, t)
 }
 
 func (cmas *ContainerCpuAllocationSynthesizer) isValidRequests(labels map[string]string) bool {
