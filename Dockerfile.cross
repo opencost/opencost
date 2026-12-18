@@ -1,4 +1,5 @@
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+WORKDIR /
 
 ARG version=dev
 ARG	commit=HEAD
@@ -20,16 +21,16 @@ LABEL org.opencontainers.image.revision=$revision
 ARG binarypath
 
 COPY --chmod=400 ./THIRD_PARTY_LICENSES.txt /THIRD_PARTY_LICENSES.txt
-COPY --chown=65532:65532 --chmod=500 ./configs/default.json /models/default.json
-COPY --chown=65532:65532 --chmod=500 ./configs/azure.json /models/azure.json
-COPY --chown=65532:65532 --chmod=500 ./configs/aws.json /models/aws.json
-COPY --chown=65532:65532 --chmod=500 ./configs/gcp.json /models/gcp.json
-COPY --chown=65532:65532 --chmod=500 ./configs/alibaba.json /models/alibaba.json
-COPY --chown=65532:65532 --chmod=500 ./configs/oracle.json /models/oracle.json
-COPY --chown=65532:65532 --chmod=500 ./configs/otc.json /models/otc.json
-COPY --chown=65532:65532 --chmod=500 ./configs/stackit.json /models/stackit.json
+COPY --chown=1001:1001 --chmod=500 ./configs/default.json /models/default.json
+COPY --chown=1001:1001 --chmod=500 ./configs/azure.json /models/azure.json
+COPY --chown=1001:1001 --chmod=500 ./configs/aws.json /models/aws.json
+COPY --chown=1001:1001 --chmod=500 ./configs/gcp.json /models/gcp.json
+COPY --chown=1001:1001 --chmod=500 ./configs/alibaba.json /models/alibaba.json
+COPY --chown=1001:1001 --chmod=500 ./configs/oracle.json /models/oracle.json
+COPY --chown=1001:1001 --chmod=500 ./configs/otc.json /models/otc.json
+COPY --chown=1001:1001 --chmod=500 ./configs/stackit.json /models/stackit.json
 
-COPY --chown=65532:65532 ${binarypath} /go/bin/app
+COPY --chown=1001:1001 ${binarypath} /go/bin/app
 
-USER 65532:65532
+USER 1001:1001
 ENTRYPOINT ["/go/bin/app"]
