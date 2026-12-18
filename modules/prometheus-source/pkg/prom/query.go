@@ -26,26 +26,38 @@ const (
 
 // ContextFactory is a factory for creating new Contexts for prometheus queries.
 type ContextFactory struct {
-	client prometheus.Client
-	config *OpenCostPrometheusConfig
+	client         prometheus.Client
+	config         *OpenCostPrometheusConfig
+	requestContext context.Context
 }
 
 // NewContextFactory creates a new ContextFactory with the provided prometheus client.
 func NewContextFactory(client prometheus.Client, promConfig *OpenCostPrometheusConfig) *ContextFactory {
 	return &ContextFactory{
-		client: client,
-		config: promConfig,
+		client:         client,
+		config:         promConfig,
+		requestContext: context.Background(),
 	}
+}
+
+// WithContext returns a request-scoped copy of the factory. The original
+// factory remains safe for concurrent callers and continues using its own
+// context.
+func (cf *ContextFactory) WithContext(ctx context.Context) *ContextFactory {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &ContextFactory{client: cf.client, config: cf.config, requestContext: ctx}
 }
 
 // NewContext creates a new prometheus query context.
 func (cf *ContextFactory) NewContext() *Context {
-	return NewContext(cf.client, cf.config)
+	return newContext(cf.client, cf.config, "", cf.requestContext)
 }
 
 // NewContext creates a new named prometheus query context.
 func (cf *ContextFactory) NewNamedContext(name string) *Context {
-	return NewNamedContext(cf.client, cf.config, name)
+	return newContext(cf.client, cf.config, name, cf.requestContext)
 }
 
 // Context wraps a Prometheus client and provides methods for querying and
@@ -55,25 +67,31 @@ type Context struct {
 	config         *OpenCostPrometheusConfig
 	name           string
 	errorCollector *source.QueryErrorCollector
+	requestContext context.Context
 }
 
 // NewContext creates a new Prometheus querying context from the given client
 func NewContext(client prometheus.Client, config *OpenCostPrometheusConfig) *Context {
-	var ec source.QueryErrorCollector
-
-	return &Context{
-		Client:         client,
-		config:         config,
-		name:           "",
-		errorCollector: &ec,
-	}
+	return newContext(client, config, "", context.Background())
 }
 
 // NewNamedContext creates a new named Prometheus querying context from the given client
 func NewNamedContext(client prometheus.Client, config *OpenCostPrometheusConfig, name string) *Context {
-	ctx := NewContext(client, config)
-	ctx.name = name
-	return ctx
+	return newContext(client, config, name, context.Background())
+}
+
+func newContext(client prometheus.Client, config *OpenCostPrometheusConfig, name string, requestContext context.Context) *Context {
+	if requestContext == nil {
+		requestContext = context.Background()
+	}
+	var ec source.QueryErrorCollector
+	return &Context{
+		Client:         client,
+		config:         config,
+		name:           name,
+		errorCollector: &ec,
+		requestContext: requestContext,
+	}
 }
 
 // Warnings returns the warnings collected from the Context's ErrorCollector
@@ -250,13 +268,13 @@ func (ctx *Context) RawQuery(query string, t time.Time) ([]byte, error) {
 	// Note that the warnings return value from client.Do() is always nil using this
 	// version of the prometheus client library. We parse the warnings out of the response
 	// body after json decodidng completes.
-	resp, body, err := ctx.Client.Do(context.Background(), req)
+	resp, body, err := ctx.Client.Do(ctx.requestContext, req)
 	if err != nil {
 		if resp == nil {
-			return nil, fmt.Errorf("query error: '%s' fetching query '%s'", err.Error(), query)
+			return nil, fmt.Errorf("query error fetching query %q: %w", query, err)
 		}
 
-		return nil, fmt.Errorf("query error %d: '%s' fetching query '%s'", resp.StatusCode, err.Error(), query)
+		return nil, fmt.Errorf("query error %d fetching query %q: %w", resp.StatusCode, query, err)
 	}
 
 	// Unsuccessful Status Code, log body and status
@@ -400,13 +418,13 @@ func (ctx *Context) RawQueryRange(query string, start, end time.Time, step time.
 	// Note that the warnings return value from client.Do() is always nil using this
 	// version of the prometheus client library. We parse the warnings out of the response
 	// body after json decodidng completes.
-	resp, body, err := ctx.Client.Do(context.Background(), req)
+	resp, body, err := ctx.Client.Do(ctx.requestContext, req)
 	if err != nil {
 		if resp == nil {
-			return nil, fmt.Errorf("Error: %s, Body: %s Query: %s", err.Error(), body, query)
+			return nil, fmt.Errorf("query error fetching range query %q (body: %s): %w", query, body, err)
 		}
 
-		return nil, fmt.Errorf("%d (%s) Error: %s Body: %s Query: %s", resp.StatusCode, http.StatusText(resp.StatusCode), body, err.Error(), query)
+		return nil, fmt.Errorf("query error %d (%s) fetching range query %q (body: %s): %w", resp.StatusCode, http.StatusText(resp.StatusCode), query, body, err)
 	}
 
 	// Unsuccessful Status Code, log body and status

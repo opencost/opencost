@@ -1,11 +1,13 @@
 package collector
 
 import (
+	"context"
 	"fmt"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
+	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
 )
 
@@ -14,19 +16,53 @@ const LocalStorageCostPerGiBHr = 0.04 / 730.0
 
 type collectorMetricsQuerier struct {
 	collectorProvider StoreProvider
+	ctx               context.Context
 }
 
 func newCollectorMetricsQuerier(repo *metric.MetricRepository, resoluationConfigs []util.ResolutionConfiguration) *collectorMetricsQuerier {
 	return &collectorMetricsQuerier{
 		collectorProvider: newRepoStoreProvider(repo, resoluationConfigs),
+		ctx:               context.Background(),
 	}
+}
+
+func (c *collectorMetricsQuerier) WithContext(ctx context.Context) source.MetricsQuerier {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &collectorMetricsQuerier{collectorProvider: c.collectorProvider, ctx: ctx}
+}
+
+type contextualMetricStore interface {
+	QueryContext(context.Context, metric.MetricCollectorID) ([]*aggregator.MetricResult, error)
+}
+
+func (c *collectorMetricsQuerier) query(store metric.MetricStore, id metric.MetricCollectorID) ([]*aggregator.MetricResult, error) {
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if contextual, ok := store.(contextualMetricStore); ok {
+		return contextual.QueryContext(ctx, id)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	results, err := store.Query(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
 }
 
 func queryCollector[T any](c *collectorMetricsQuerier, start, end time.Time, id metric.MetricCollectorID, decoder source.ResultDecoder[T]) *source.Future[T] {
 	queryResults := source.NewQueryResults(string(id))
 	collector := c.collectorProvider.GetStore(start, end)
 	if collector != nil {
-		results, err := collector.Query(id)
+		results, err := c.query(collector, id)
 		queryResults.Error = err
 		for _, result := range results {
 			queryResults.Results = append(queryResults.Results, result.ToQueryResult())
@@ -43,7 +79,7 @@ func queryCollectorGiB[T any](c *collectorMetricsQuerier, start, end time.Time, 
 	queryResults := source.NewQueryResults(string(id))
 	collector := c.collectorProvider.GetStore(start, end)
 	if collector != nil {
-		results, err := collector.Query(id)
+		results, err := c.query(collector, id)
 		queryResults.Error = err
 		for _, result := range results {
 			for i := range result.Values {
@@ -132,7 +168,7 @@ func (c *collectorMetricsQuerier) QueryNodeRAMSystemPercent(start, end time.Time
 	queryResults := source.NewQueryResults("NodeRAMSystemPercent")
 	collector := c.collectorProvider.GetStore(start, end)
 	if collector != nil {
-		capacityResult, err := collector.Query(metric.NodeRAMBytesCapacityID)
+		capacityResult, err := c.query(collector, metric.NodeRAMBytesCapacityID)
 		if err != nil {
 			queryResults.Error = err
 		}
@@ -145,7 +181,7 @@ func (c *collectorMetricsQuerier) QueryNodeRAMSystemPercent(start, end time.Time
 			nodeCapacities[node] = result.Values[0].Value
 		}
 
-		results, err := collector.Query(metric.NodeRAMSystemUsageAverageID)
+		results, err := c.query(collector, metric.NodeRAMSystemUsageAverageID)
 		if err != nil {
 			queryResults.Error = err
 		}
@@ -170,7 +206,7 @@ func (c *collectorMetricsQuerier) QueryNodeRAMUserPercent(start, end time.Time) 
 	queryResults := source.NewQueryResults("NodeRAMUserPercent")
 	collector := c.collectorProvider.GetStore(start, end)
 	if collector != nil {
-		capacityResult, err := collector.Query(metric.NodeRAMBytesCapacityID)
+		capacityResult, err := c.query(collector, metric.NodeRAMBytesCapacityID)
 		if err != nil {
 			queryResults.Error = err
 		}
@@ -183,7 +219,7 @@ func (c *collectorMetricsQuerier) QueryNodeRAMUserPercent(start, end time.Time) 
 			nodeCapacities[node] = result.Values[0].Value
 		}
 
-		results, err := collector.Query(metric.NodeRAMUserUsageAverageID)
+		results, err := c.query(collector, metric.NodeRAMUserUsageAverageID)
 		if err != nil {
 			queryResults.Error = err
 		}

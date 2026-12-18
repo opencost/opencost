@@ -1,6 +1,7 @@
 package prom
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -35,6 +36,12 @@ func newPrometheusMetricsQuerier(
 		promClient:   promClient,
 		promContexts: promContexts,
 	}
+}
+
+func (pds *PrometheusMetricsQuerier) WithContext(ctx context.Context) source.MetricsQuerier {
+	clone := *pds
+	clone.promContexts = pds.promContexts.WithContext(ctx)
+	return &clone
 }
 
 func (pds *PrometheusMetricsQuerier) QueryPVPricePerGiBHour(start, end time.Time) *source.Future[source.PVPricePerGiBHourResult] {

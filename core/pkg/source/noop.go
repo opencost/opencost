@@ -1,6 +1,7 @@
 package source
 
 import (
+	"context"
 	"time"
 )
 
@@ -15,6 +16,10 @@ type NoOpMetricsQuerier struct{}
 // NewNoOpMetricsQuerier creates a new mock metrics querier
 func NewNoOpMetricsQuerier() *NoOpMetricsQuerier {
 	return &NoOpMetricsQuerier{}
+}
+
+func (m *NoOpMetricsQuerier) WithContext(context.Context) MetricsQuerier {
+	return m
 }
 
 // Local Cluster Disks

@@ -1,6 +1,7 @@
 package metric
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync"
@@ -77,14 +78,22 @@ func (m *InMemoryMetricStore) Unregister(collectorID MetricCollectorID) bool {
 }
 
 func (m *InMemoryMetricStore) Query(collectorID MetricCollectorID) ([]*aggregator.MetricResult, error) {
+	return m.QueryContext(context.Background(), collectorID)
+}
+
+// QueryContext is the cancellation-aware form of Query.
+func (m *InMemoryMetricStore) QueryContext(ctx context.Context, collectorID MetricCollectorID) ([]*aggregator.MetricResult, error) {
 	m.lock.Lock()
 	defer m.lock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	if _, ok := m.byCollectorID[collectorID]; !ok {
 		return nil, fmt.Errorf("metric with ID: %s does not exist", collectorID)
 	}
 
-	return m.byCollectorID[collectorID].Get(), nil
+	return m.byCollectorID[collectorID].GetContext(ctx)
 }
 
 func (m *InMemoryMetricStore) Update(

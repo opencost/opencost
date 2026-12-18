@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -30,7 +31,7 @@ func (a *Accesses) ComputeAssetsHandler(w http.ResponseWriter, r *http.Request, 
 
 	filterString := qp.Get("filter", "")
 
-	assetSet, err := a.ComputeAssetsFromCostmodel(window, filterString)
+	assetSet, err := a.ComputeAssetsFromCostmodelContext(r.Context(), window, filterString)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Error getting assets: %s", err), http.StatusInternalServerError)
 		return
@@ -55,7 +56,7 @@ func (a *Accesses) ComputeAssetsCarbonHandler(w http.ResponseWriter, r *http.Req
 
 	filterString := qp.Get("filter", "")
 
-	assetSet, err := a.ComputeAssetsFromCostmodel(window, filterString)
+	assetSet, err := a.ComputeAssetsFromCostmodelContext(r.Context(), window, filterString)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Error getting assets: %s", err), http.StatusInternalServerError)
 		return
@@ -71,10 +72,17 @@ func (a *Accesses) ComputeAssetsCarbonHandler(w http.ResponseWriter, r *http.Req
 }
 
 func (a *Accesses) ComputeAssetsFromCostmodel(window opencost.Window, filterString string) (*opencost.AssetSet, error) {
+	return a.ComputeAssetsFromCostmodelContext(context.Background(), window, filterString)
+}
 
-	assetSet, err := a.Model.ComputeAssets(*window.Start(), *window.End())
+func (a *Accesses) ComputeAssetsFromCostmodelContext(ctx context.Context, window opencost.Window, filterString string) (*opencost.AssetSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	assetSet, err := a.Model.ComputeAssetsContext(ctx, *window.Start(), *window.End())
 	if err != nil {
-		return nil, fmt.Errorf("error computing asset set: %s", err)
+		return nil, fmt.Errorf("error computing asset set: %w", err)
 	}
 
 	var filter opencost.AssetMatcher
@@ -98,6 +106,9 @@ func (a *Accesses) ComputeAssetsFromCostmodel(window opencost.Window, filterStri
 	}
 
 	for key, asset := range assetSet.Assets {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !filter.Matches(asset) {
 			delete(assetSet.Assets, key)
 		}

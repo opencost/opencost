@@ -1,6 +1,10 @@
 package prom
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
 	"reflect"
 	"testing"
 	"time"
@@ -8,6 +12,35 @@ import (
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/prometheus/client_golang/api"
 )
+
+type contextCheckingClient struct {
+	seen context.Context
+}
+
+func (c *contextCheckingClient) URL(string, map[string]string) *url.URL {
+	return &url.URL{Scheme: "http", Host: "example.test"}
+}
+
+func (c *contextCheckingClient) Do(ctx context.Context, _ *http.Request) (*http.Response, []byte, error) {
+	c.seen = ctx
+	return nil, nil, ctx.Err()
+}
+
+func TestContextFactoryPropagatesCancellation(t *testing.T) {
+	requestContext, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	client := &contextCheckingClient{}
+	queryContext := NewContextFactory(client, nil).WithContext(requestContext).NewContext()
+	_, err := queryContext.RawQuery("up", time.Now())
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation, got %v", err)
+	}
+	if client.seen != requestContext {
+		t.Fatal("expected Prometheus client to receive the request context")
+	}
+}
 
 func TestWarningsFrom(t *testing.T) {
 	var results any = map[string]interface{}{

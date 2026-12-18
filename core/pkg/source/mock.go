@@ -1,6 +1,7 @@
 package source
 
 import (
+	"context"
 	"time"
 
 	"github.com/julienschmidt/httprouter"
@@ -27,6 +28,10 @@ func NewMockMetricsQuerier() *MockMetricsQuerier {
 		noop:      NewNoOpMetricsQuerier(),
 		overrides: make(map[string]any),
 	}
+}
+
+func (m *MockMetricsQuerier) WithContext(context.Context) MetricsQuerier {
+	return m
 }
 
 // SetOverride registers a []*T result slice to be returned when method is called.

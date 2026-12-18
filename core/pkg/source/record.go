@@ -1,6 +1,7 @@
 package source
 
 import (
+	"context"
 	"time"
 )
 
@@ -18,6 +19,13 @@ func NewRecordMetricsQuerier(querier MetricsQuerier) *RecordMetricsQuerier {
 	return &RecordMetricsQuerier{
 		Calls:   make(map[string]int),
 		Querier: querier,
+	}
+}
+
+func (m *RecordMetricsQuerier) WithContext(ctx context.Context) MetricsQuerier {
+	return &RecordMetricsQuerier{
+		Calls:   m.Calls,
+		Querier: WithMetricsContext(ctx, m.Querier),
 	}
 }
 

@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
@@ -39,11 +40,15 @@ const (
 /* Pod Helpers */
 
 func (cm *CostModel) buildPodMap(window opencost.Window, podMap map[podKey]*pod, ingestPodUID bool, podUIDKeyMap map[podKey][]podKey) error {
+	return cm.buildPodMapContext(context.Background(), window, podMap, ingestPodUID, podUIDKeyMap)
+}
+
+func (cm *CostModel) buildPodMapContext(ctx context.Context, window opencost.Window, podMap map[podKey]*pod, ingestPodUID bool, podUIDKeyMap map[podKey][]podKey) error {
 	// Assumes that window is positive and closed
 	start, end := *window.Start(), *window.End()
 
 	grp := source.NewQueryGroup()
-	ds := cm.DataSource.Metrics()
+	ds := source.WithMetricsContext(ctx, cm.DataSource.Metrics())
 	resolution := cm.DataSource.Resolution()
 
 	var resPods []*source.PodsResult
@@ -51,6 +56,9 @@ func (cm *CostModel) buildPodMap(window opencost.Window, podMap map[podKey]*pod,
 	maxTries := 3
 	numTries := 0
 	for resPods == nil && numTries < maxTries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		numTries++
 
 		// Submit and profile query

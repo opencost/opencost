@@ -1,6 +1,7 @@
 package metric
 
 import (
+	"context"
 	"maps"
 	"time"
 
@@ -216,8 +217,18 @@ func (mi *MetricCollector) Update(labels map[string]string, value float64, times
 }
 
 func (mi *MetricCollector) Get() []*aggregator.MetricResult {
+	results, _ := mi.GetContext(context.Background())
+	return results
+}
+
+// GetContext returns the current metric results and stops materializing them
+// promptly when the caller is cancelled.
+func (mi *MetricCollector) GetContext(ctx context.Context) ([]*aggregator.MetricResult, error) {
 	results := make([]*aggregator.MetricResult, 0, len(mi.metrics))
 	for _, metric := range mi.metrics {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		labels := util.ToMap(mi.labels, metric.LabelValues())
 		maps.Copy(labels, metric.AdditionInfo())
 		mr := &aggregator.MetricResult{
@@ -228,7 +239,7 @@ func (mi *MetricCollector) Get() []*aggregator.MetricResult {
 		results = append(results, mr)
 	}
 
-	return results
+	return results, nil
 }
 
 func (mi *MetricCollector) Labels() []string {

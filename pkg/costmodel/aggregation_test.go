@@ -524,6 +524,24 @@ func TestAllocationRequestLimit(t *testing.T) {
 	a.releaseAllocationRequest()
 }
 
+func TestComputeAllocationHandlerSummaryRespectsRequestLimit(t *testing.T) {
+	t.Setenv(env.MaxConcurrentAllocationRequestsEnvVar, "1")
+	a := &Accesses{}
+
+	if !a.tryAcquireAllocationRequest() {
+		t.Fatal("expected to acquire the allocation request slot")
+	}
+	defer a.releaseAllocationRequest()
+
+	r := httptest.NewRequest(http.MethodGet, "/allocation/summary?window=1h&aggregate=namespace", nil)
+	w := httptest.NewRecorder()
+	a.ComputeAllocationHandlerSummary(w, r, httprouter.Params{})
+
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected status %d, got %d", http.StatusTooManyRequests, w.Code)
+	}
+}
+
 func TestQueryAllocationContextAlreadyCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

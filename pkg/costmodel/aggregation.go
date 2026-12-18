@@ -254,16 +254,25 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 
 	// Get allocation filter if provided
 	allocationFilter := qp.Get("filter", "")
+	if !a.tryAcquireAllocationRequest() {
+		http.Error(w, "too many concurrent allocation requests", http.StatusTooManyRequests)
+		return
+	}
+	defer a.releaseAllocationRequest()
 
 	// Query for AllocationSets in increments of the given step duration,
 	// appending each to the AllocationSetRange.
 	asr := opencost.NewAllocationSetRange()
 	stepStart := *queryWindow.Start()
 	for queryWindow.End().After(stepStart) {
+		if err := r.Context().Err(); err != nil {
+			proto.WriteError(w, proto.InternalServerError(err.Error()))
+			return
+		}
 		stepEnd := stepStart.Add(step)
 		stepWindow := opencost.NewWindow(&stepStart, &stepEnd)
 
-		as, err := a.Model.ComputeAllocation(*stepWindow.Start(), *stepWindow.End())
+		as, err := a.Model.ComputeAllocationContext(r.Context(), *stepWindow.Start(), *stepWindow.End())
 		if err != nil {
 			proto.WriteError(w, proto.InternalServerError(err.Error()))
 			return
@@ -289,6 +298,10 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 		}
 		filteredASR := opencost.NewAllocationSetRange()
 		for _, as := range asr.Allocations {
+			if err := r.Context().Err(); err != nil {
+				proto.WriteError(w, proto.InternalServerError(err.Error()))
+				return
+			}
 			filteredAS := opencost.NewAllocationSet(as.Start(), as.End())
 			for _, alloc := range as.Allocations {
 				if matcher.Matches(alloc) {
@@ -324,6 +337,10 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 
 	sasl := []*opencost.SummaryAllocationSet{}
 	for _, as := range asr.Allocations {
+		if err := r.Context().Err(); err != nil {
+			proto.WriteError(w, proto.InternalServerError(err.Error()))
+			return
+		}
 		sas := opencost.NewSummaryAllocationSet(as, nil, nil, false, false)
 		sasl = append(sasl, sas)
 	}

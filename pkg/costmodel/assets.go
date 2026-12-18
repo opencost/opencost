@@ -7,6 +7,7 @@ import (
 
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
+	"github.com/opencost/opencost/core/pkg/source"
 )
 
 // clampTimeToRange does not permit timestamps to exceed a given start, end
@@ -50,7 +51,7 @@ func (cm *CostModel) ComputeAssetsContext(ctx context.Context, start, end time.T
 	}
 	assetSet := opencost.NewAssetSet(start, end)
 
-	nodeMap, err := cm.ClusterNodes(start, end)
+	nodeMap, err := cm.ClusterNodesContext(ctx, start, end)
 	if err != nil {
 		return nil, fmt.Errorf("error computing node assets for %s: %w", opencost.NewClosedWindow(start, end), err)
 	}
@@ -58,7 +59,7 @@ func (cm *CostModel) ComputeAssetsContext(ctx context.Context, start, end time.T
 		return nil, err
 	}
 
-	lbMap, err := cm.ClusterLoadBalancers(start, end)
+	lbMap, err := cm.ClusterLoadBalancersContext(ctx, start, end)
 	if err != nil {
 		return nil, fmt.Errorf("error computing load balancer assets for %s: %w", opencost.NewClosedWindow(start, end), err)
 	}
@@ -66,7 +67,7 @@ func (cm *CostModel) ComputeAssetsContext(ctx context.Context, start, end time.T
 		return nil, err
 	}
 
-	diskMap, err := cm.ClusterDisks(start, end)
+	diskMap, err := cm.ClusterDisksContext(ctx, start, end)
 	if err != nil {
 		return nil, fmt.Errorf("error computing disk assets for %s: %w", opencost.NewClosedWindow(start, end), err)
 	}
@@ -74,7 +75,7 @@ func (cm *CostModel) ComputeAssetsContext(ctx context.Context, start, end time.T
 		return nil, err
 	}
 
-	clusterManagement, err := cm.ClusterManagement(start, end)
+	clusterManagement, err := cm.ClusterManagementContext(ctx, start, end)
 	if err != nil {
 		return nil, fmt.Errorf("error computing cluster management assets for %s: %w", opencost.NewClosedWindow(start, end), err)
 	}
@@ -218,19 +219,44 @@ func (cm *CostModel) ComputeAssetsContext(ctx context.Context, start, end time.T
 }
 
 func (cm *CostModel) ClusterDisks(start, end time.Time) (map[DiskIdentifier]*Disk, error) {
-	return ClusterDisks(cm.DataSource, cm.Provider, start, end)
+	return cm.ClusterDisksContext(context.Background(), start, end)
+}
+
+func (cm *CostModel) ClusterDisksContext(ctx context.Context, start, end time.Time) (map[DiskIdentifier]*Disk, error) {
+	return ClusterDisks(dataSourceWithContext{OpenCostDataSource: cm.DataSource, ctx: ctx}, cm.Provider, start, end)
 }
 
 func (cm *CostModel) ClusterLoadBalancers(start, end time.Time) (map[LoadBalancerIdentifier]*LoadBalancer, error) {
-	return ClusterLoadBalancers(cm.DataSource, start, end)
+	return cm.ClusterLoadBalancersContext(context.Background(), start, end)
+}
+
+func (cm *CostModel) ClusterLoadBalancersContext(ctx context.Context, start, end time.Time) (map[LoadBalancerIdentifier]*LoadBalancer, error) {
+	return ClusterLoadBalancers(dataSourceWithContext{OpenCostDataSource: cm.DataSource, ctx: ctx}, start, end)
 }
 
 func (cm *CostModel) ClusterNodes(start, end time.Time) (map[NodeIdentifier]*Node, error) {
-	return ClusterNodes(cm.DataSource, cm.Provider, start, end)
+	return cm.ClusterNodesContext(context.Background(), start, end)
+}
+
+func (cm *CostModel) ClusterNodesContext(ctx context.Context, start, end time.Time) (map[NodeIdentifier]*Node, error) {
+	return ClusterNodes(dataSourceWithContext{OpenCostDataSource: cm.DataSource, ctx: ctx}, cm.Provider, start, end)
 }
 
 func (cm *CostModel) ClusterManagement(start, end time.Time) (map[ClusterManagementIdentifier]*ClusterManagementCost, error) {
-	return ClusterManagement(cm.DataSource, start, end)
+	return cm.ClusterManagementContext(context.Background(), start, end)
+}
+
+func (cm *CostModel) ClusterManagementContext(ctx context.Context, start, end time.Time) (map[ClusterManagementIdentifier]*ClusterManagementCost, error) {
+	return ClusterManagement(dataSourceWithContext{OpenCostDataSource: cm.DataSource, ctx: ctx}, start, end)
+}
+
+type dataSourceWithContext struct {
+	source.OpenCostDataSource
+	ctx context.Context
+}
+
+func (ds dataSourceWithContext) Metrics() source.MetricsQuerier {
+	return source.WithMetricsContext(ds.ctx, ds.OpenCostDataSource.Metrics())
 }
 
 // propertiesFromCluster populates static cluster properties to individual asset properties

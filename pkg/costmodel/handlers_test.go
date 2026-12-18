@@ -1,7 +1,9 @@
 package costmodel
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,18 @@ import (
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/stretchr/testify/require"
 )
+
+func TestComputeAssetsFromCostmodelContextAlreadyCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	start := time.Now().Add(-time.Hour)
+	window := opencost.NewClosedWindow(start, time.Now())
+	_, err := (&Accesses{}).ComputeAssetsFromCostmodelContext(ctx, window, "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation, got %v", err)
+	}
+}
 
 // mockKubeModelQuerier implements kubeModelQuerier for handler tests.
 type mockKubeModelQuerier struct {

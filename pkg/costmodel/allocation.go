@@ -76,7 +76,7 @@ func (cm *CostModel) ComputeAllocationContext(ctx context.Context, start, end ti
 		// Compute the individual AllocationSet for just (s, e)
 		as, _, err := cm.computeAllocationContext(ctx, s, e)
 		if err != nil {
-			return opencost.NewAllocationSet(start, end), fmt.Errorf("error computing allocation for %s: %s", opencost.NewClosedWindow(s, e), err)
+			return opencost.NewAllocationSet(start, end), fmt.Errorf("error computing allocation for %s: %w", opencost.NewClosedWindow(s, e), err)
 		}
 
 		// Append to the range
@@ -277,7 +277,7 @@ func (cm *CostModel) computeAllocationContext(ctx context.Context, start, end ti
 		log.Debugf("CostModel.ComputeAllocation: ingesting UID data from KSM metrics...")
 	}
 
-	err := cm.buildPodMap(window, podMap, ingestPodUID, podUIDKeyMap)
+	err := cm.buildPodMapContext(ctx, window, podMap, ingestPodUID, podUIDKeyMap)
 	if err != nil {
 		log.Errorf("CostModel.ComputeAllocation: failed to build pod map: %s", err.Error())
 	}
@@ -293,7 +293,7 @@ func (cm *CostModel) computeAllocationContext(ctx context.Context, start, end ti
 	}
 
 	grp := source.NewQueryGroup()
-	ds := cm.DataSource.Metrics()
+	ds := source.WithMetricsContext(ctx, cm.DataSource.Metrics())
 
 	resChRAMBytesAllocated := source.WithGroup(grp, ds.QueryRAMBytesAllocated(start, end))
 	resChRAMRequests := source.WithGroup(grp, ds.QueryRAMRequests(start, end))
