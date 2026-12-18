@@ -2,6 +2,7 @@ package costmodel
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -47,6 +48,15 @@ func execute(ctx context.Context, conf *Config) error {
 		conf = DefaultConfig()
 	}
 	conf.log()
+
+	// Resolve TLS before anything starts, so that a partial or unreadable configuration stops startup.
+	tlsConfig, err := httpserver.NewTLSConfig(conf.TLSCertFile, conf.TLSKeyFile)
+	if err != nil {
+		return fmt.Errorf("%s and %s: %w", env.TLSCertFileEnvVar, env.TLSKeyFileEnvVar, err)
+	}
+	if err := checkCollectorTLS(tlsConfig != nil, conf.KubernetesEnabled && env.IsCollectorDataSourceEnabled()); err != nil {
+		return err
+	}
 
 	router := httprouter.New()
 	var a *costmodel.Accesses
@@ -104,7 +114,7 @@ func execute(ctx context.Context, conf *Config) error {
 			cloudCostQuerier = cloudCostPipelineService.GetCloudCostQuerier()
 		}
 
-		err := StartMCPServer(ctx, a, cloudCostQuerier)
+		err := StartMCPServer(ctx, a, cloudCostQuerier, tlsConfig)
 		if err != nil {
 			log.Errorf("Failed to start MCP server: %v", err)
 		}
@@ -128,8 +138,12 @@ func execute(ctx context.Context, conf *Config) error {
 
 	serverErrors := make(chan error, 1)
 	go func() {
-		log.Infof("HTTP server starting on port %d", conf.Port)
-		serverErrors <- server.ListenAndServe()
+		if tlsConfig != nil {
+			log.Infof("HTTPS server starting on port %d", conf.Port)
+		} else {
+			log.Infof("HTTP server starting on port %d", conf.Port)
+		}
+		serverErrors <- httpserver.ListenAndServe(server, tlsConfig)
 	}()
 
 	select {
@@ -232,18 +246,30 @@ func StartExportWorker(ctx context.Context, model costmodel.AllocationModel) err
 	return nil
 }
 
-// StartMCPServer starts the MCP server as a background service
-func StartMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier) error {
+// checkCollectorTLS refuses TLS together with the collector data source. The collector reads OpenCost's own
+// metrics (node, volume and network prices) over plain HTTP from this listener at localhost:9003, which serves
+// HTTPS only once TLS is set, so the collector would run without them.
+func checkCollectorTLS(tlsEnabled, collectorEnabled bool) error {
+	if tlsEnabled && collectorEnabled {
+		return fmt.Errorf("%s and %s cannot be used with %s=true: the collector data source reads OpenCost's metrics from this listener over plain HTTP",
+			env.TLSCertFileEnvVar, env.TLSKeyFileEnvVar, env.CollectorDataSourceEnabledEnvVar)
+	}
+	return nil
+}
+
+// StartMCPServer starts the MCP server as a background service. With a non-nil tlsConfig it serves
+// HTTPS only.
+func StartMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier, tlsConfig *tls.Config) error {
 	addr := fmt.Sprintf(":%d", env.GetMCPHTTPPort())
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen for MCP HTTP on %s: %w", addr, err)
 	}
-	startMCPServer(ctx, accesses, cloudCostQuerier, listener)
+	startMCPServer(ctx, accesses, cloudCostQuerier, listener, tlsConfig)
 	return nil
 }
 
-func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier, listener net.Listener) <-chan struct{} {
+func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier, listener net.Listener, tlsConfig *tls.Config) <-chan struct{} {
 	log.Info("Initializing MCP server...")
 
 	// Create MCP server using existing OpenCost dependencies
@@ -422,7 +448,7 @@ func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 
 	// Start server in a goroutine
 	go func() {
-		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+		if err := httpserver.Serve(server, listener, tlsConfig); err != nil && err != http.ErrServerClosed {
 			log.Errorf("MCP server failed: %v", err)
 		}
 	}()
@@ -442,7 +468,11 @@ func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 		}
 	}()
 
-	log.Infof("MCP server listening on %s", listener.Addr())
+	if tlsConfig != nil {
+		log.Infof("MCP server listening on %s (HTTPS)", listener.Addr())
+	} else {
+		log.Infof("MCP server listening on %s", listener.Addr())
+	}
 	return done
 }
 
