@@ -143,14 +143,16 @@ func (as *AllocationSet) TotalCost() float64 {
 type Allocation struct {
 	Name string `json:"name"` // Allocation key (namespace, cluster, etc.)
 
-	CPUCost      float64 `json:"cpuCost"`      // Cost of CPU usage
-	GPUCost      float64 `json:"gpuCost"`      // Cost of GPU usage
-	RAMCost      float64 `json:"ramCost"`      // Cost of memory usage
-	PVCost       float64 `json:"pvCost"`       // Cost of persistent volumes
-	NetworkCost  float64 `json:"networkCost"`  // Cost of network usage
-	SharedCost   float64 `json:"sharedCost"`   // Shared/unallocated costs assigned here
-	ExternalCost float64 `json:"externalCost"` // External costs (cloud services, etc.)
-	TotalCost    float64 `json:"totalCost"`    // Sum of all costs above
+	// Each cost includes its adjustment, so the costs add up to TotalCost.
+	CPUCost          float64 `json:"cpuCost"`          // Cost of CPU usage
+	GPUCost          float64 `json:"gpuCost"`          // Cost of GPU usage
+	RAMCost          float64 `json:"ramCost"`          // Cost of memory usage
+	PVCost           float64 `json:"pvCost"`           // Cost of persistent volumes
+	NetworkCost      float64 `json:"networkCost"`      // Cost of network usage
+	LoadBalancerCost float64 `json:"loadBalancerCost"` // Cost of load balancers
+	SharedCost       float64 `json:"sharedCost"`       // Shared/unallocated costs assigned here
+	ExternalCost     float64 `json:"externalCost"`     // External costs (cloud services, etc.)
+	TotalCost        float64 `json:"totalCost"`        // Sum of all costs above
 
 	CPUCoreHours float64 `json:"cpuCoreHours"` // Usage metrics: CPU core-hours
 	RAMByteHours float64 `json:"ramByteHours"` // Usage metrics: RAM byte-hours
@@ -677,15 +679,18 @@ func transformAllocationSet(allocSet *opencost.AllocationSet) *AllocationRespons
 		}
 
 		mcpAlloc := &Allocation{
-			Name:         alloc.Name,
-			CPUCost:      alloc.CPUCost,
-			GPUCost:      alloc.GPUCost,
-			RAMCost:      alloc.RAMCost,
-			PVCost:       alloc.PVCost(), // Call the method
-			NetworkCost:  alloc.NetworkCost,
-			SharedCost:   alloc.SharedCost,
-			ExternalCost: alloc.ExternalCost,
-			TotalCost:    alloc.TotalCost(),
+			Name: alloc.Name,
+
+			CPUCost:          alloc.CPUTotalCost(),
+			GPUCost:          alloc.GPUTotalCost(),
+			RAMCost:          alloc.RAMTotalCost(),
+			PVCost:           alloc.PVTotalCost(),
+			NetworkCost:      alloc.NetworkTotalCost(),
+			LoadBalancerCost: alloc.LoadBalancerTotalCost(),
+			SharedCost:       alloc.SharedTotalCost(),
+			ExternalCost:     alloc.ExternalCost,
+			TotalCost:        alloc.TotalCost(),
+
 			CPUCoreHours: alloc.CPUCoreHours,
 			RAMByteHours: alloc.RAMByteHours,
 			GPUHours:     alloc.GPUHours,
