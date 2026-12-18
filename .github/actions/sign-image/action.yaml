@@ -9,7 +9,10 @@ description: >-
 
 inputs:
     image:
-        description: 'Full image reference (registry/repo:tag) to sign by digest.'
+        description: >-
+          Full image reference to sign by digest: registry/repo@digest, which
+          is signed as given, or registry/repo:tag, which is resolved to its
+          digest first.
         required: true
     workflow-path:
         description: 'Path to the workflow file (repo-relative) that triggered the build.'
@@ -49,8 +52,13 @@ runs:
           IMAGE: ${{ inputs.image }}
         run: |
           set -euo pipefail
-          DIGEST="$(crane digest "${IMAGE}")"
-          REPO="${IMAGE%:*}"
+          if [[ "${IMAGE}" == *@* ]]; then
+            DIGEST="${IMAGE#*@}"
+            REPO="${IMAGE%%@*}"
+          else
+            DIGEST="$(crane digest "${IMAGE}")"
+            REPO="${IMAGE%:*}"
+          fi
           REF="${REPO}@${DIGEST}"
           echo "Resolved ${IMAGE} -> ${REF}"
           echo "REF=${REF}" >> "$GITHUB_OUTPUT"

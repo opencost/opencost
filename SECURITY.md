@@ -22,14 +22,19 @@ log, and every signed image is additionally accompanied by a
 [SLSA v1](https://slsa.dev/spec/v1.0/) build provenance attestation produced
 with `cosign attest`.
 
+Release images and release binaries also have a build provenance attestation
+from GitHub [artifact attestations](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds)
+(`actions/attest-build-provenance`), stored in GitHub. The `linux/amd64` and
+`linux/arm64` binaries ship in the image as `/go/bin/app`.
+
 > **Note:** `workflow_dispatch` runs of `build-and-publish-release.yml`
-> intentionally skip signing. A manual dispatch runs from a branch ref rather
-> than a tag, so the Fulcio certificate identity would not match the
-> `refs/tags/vX.Y.Z` pattern that verification tooling and the Kyverno policy
-> below pin to — a signature produced under a branch identity would be
-> silently rejected by those admission policies anyway. To produce a
-> verifiable release, push a `vX.Y.Z` tag and let the tag event trigger the
-> workflow.
+> intentionally skip signing and provenance attestations. A manual dispatch
+> runs from a branch ref rather than a tag, so the Fulcio certificate identity
+> would not match the `refs/tags/vX.Y.Z` pattern that verification tooling and
+> the Kyverno policy below pin to — a signature produced under a branch
+> identity would be silently rejected by those admission policies anyway. To
+> produce a verifiable release, push a `vX.Y.Z` tag and let the tag event
+> trigger the workflow.
 
 ### What is signed
 
@@ -40,7 +45,10 @@ with `cosign attest`.
 | Helm chart OCI artifacts | `ghcr.io/opencost/charts/opencost` | `opencost/opencost-helm-chart` — `.github/workflows/publish.yml` |
 
 Signatures are attached to the image **by digest**, so any tag that resolves
-to a signed manifest is verifiable regardless of tag mutation.
+to a signed manifest is verifiable regardless of tag mutation. The release
+workflow signs and attests the image digest before it moves the `X.Y.Z` and
+`latest` tags to it, and a final job of the workflow runs the verification
+commands below against the new release.
 
 ### Expected signing identity
 
@@ -53,12 +61,12 @@ to a signed manifest is verifiable regardless of tag mutation.
 
 ### Verifying an image signature
 
-Install cosign (`go install github.com/sigstore/cosign/v2/cmd/cosign@latest`
+Install cosign v3 (`go install github.com/sigstore/cosign/v3/cmd/cosign@latest`
 or see the [install guide](https://docs.sigstore.dev/cosign/system_config/installation/)),
 then verify a specific release:
 
 ```bash
-VERSION=1.115.0 # replace with the release you are verifying
+VERSION=1.121.5 # replace with the release you are verifying
 
 cosign verify \
   --certificate-identity "https://github.com/opencost/opencost/.github/workflows/build-and-publish-release.yml@refs/tags/v${VERSION}" \
@@ -74,7 +82,7 @@ inclusion proof.
 Each image also has a SLSA v1 provenance attestation. Inspect it with:
 
 ```bash
-VERSION=1.115.0 # replace with the release you are verifying
+VERSION=1.121.5 # replace with the release you are verifying
 
 cosign verify-attestation \
   --type slsaprovenance1 \
@@ -82,6 +90,48 @@ cosign verify-attestation \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   "ghcr.io/opencost/opencost:${VERSION}"
 ```
+
+### Verifying GitHub build provenance
+
+<!-- TODO(maintainer): if a release ships before this change, replace v1.121.5 in this section with the last release before it. -->
+Releases after v1.121.5 also have a build provenance attestation from
+`actions/attest-build-provenance`, for the image and for each binary. Verify
+the image with the [GitHub CLI](https://cli.github.com/):
+
+```bash
+VERSION=X.Y.Z # a release after v1.121.5
+
+gh attestation verify "oci://ghcr.io/opencost/opencost:${VERSION}" \
+  --repo opencost/opencost \
+  --signer-workflow opencost/opencost/.github/workflows/build-and-publish-release.yml \
+  --source-ref "refs/tags/v${VERSION}"
+```
+
+To verify a binary, copy it out of the image for its platform and pass the
+file to `gh attestation verify`:
+
+```bash
+crane export --platform linux/amd64 "ghcr.io/opencost/opencost:${VERSION}" - \
+  | tar -xOf - go/bin/app > opencost-linux-amd64
+
+gh attestation verify opencost-linux-amd64 \
+  --repo opencost/opencost \
+  --signer-workflow opencost/opencost/.github/workflows/build-and-publish-release.yml \
+  --source-ref "refs/tags/v${VERSION}"
+```
+
+### OpenVEX statements
+
+Some findings that scanners report in third-party components of an OpenCost
+image do not affect OpenCost, for example when the affected code is never
+called. The project records these as [OpenVEX](https://openvex.dev)
+statements in [`.vex/`](.vex/README.md). For each release, the release
+workflow publishes them as `opencost-X.Y.Z.openvex.json` on the
+[GitHub release](https://github.com/opencost/opencost/releases), with the
+release image named by digest. Pass the file to your scanner, for example
+`trivy image --vex opencost-X.Y.Z.openvex.json ghcr.io/opencost/opencost:X.Y.Z`
+or `grype --vex opencost-X.Y.Z.openvex.json ghcr.io/opencost/opencost:X.Y.Z`.
+A release has no such file when there were no statements to publish.
 
 ### Verifying the Helm chart signature
 
@@ -102,43 +152,69 @@ cosign verify \
 
 ### Admission-time enforcement
 
-The following [Kyverno](https://kyverno.io/) `ClusterPolicy` blocks any pod
-whose image is pulled from `ghcr.io/opencost/opencost` unless it carries a
-valid keyless signature from the release workflow. An equivalent pattern
-works with [Sigstore policy-controller](https://docs.sigstore.dev/policy-controller/overview/)
+The following [Kyverno](https://kyverno.io/) `ImageValidatingPolicy` blocks
+any pod with an image from `ghcr.io/opencost/opencost` (in a container, init
+container or ephemeral container) unless the image carries a valid keyless
+signature from the release workflow. It needs Kyverno 1.17 or later. By
+default, Kyverno also replaces the tag of each matched image with its digest.
+An equivalent pattern works with
+[Sigstore policy-controller](https://docs.sigstore.dev/policy-controller/overview/)
 and [Connaisseur](https://sse-secure-systems.github.io/connaisseur/).
 
 ```yaml
-apiVersion: kyverno.io/v2beta1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
 metadata:
   name: verify-opencost-image-signatures
 spec:
-  validationFailureAction: Enforce
-  background: false
-  webhookTimeoutSeconds: 30
-  rules:
-    - name: verify-opencost-signed-by-release-workflow
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-      verifyImages:
-        - imageReferences:
-            - "ghcr.io/opencost/opencost:*"
-          attestors:
-            - entries:
-                - keyless:
-                    subjectRegExp: "^https://github\\.com/opencost/opencost/\\.github/workflows/build-and-publish-release\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$"
-                    issuer: "https://token.actions.githubusercontent.com"
-                    rekor:
-                      url: "https://rekor.sigstore.dev"
+  validationActions:
+    - Deny
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 30
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        # kubectl debug adds ephemeral containers through this subresource,
+        # which "pods" alone does not match.
+        resources: ["pods", "pods/ephemeralcontainers"]
+  # The bare name, a tag and a digest. Kyverno matches these against the image
+  # string as written in the pod spec, so the bare name needs its own entry.
+  matchImageReferences:
+    - glob: "ghcr.io/opencost/opencost"
+    - glob: "ghcr.io/opencost/opencost:*"
+    - glob: "ghcr.io/opencost/opencost@*"
+  attestors:
+    - name: release
+      cosign:
+        keyless:
+          identities:
+            - issuer: "https://token.actions.githubusercontent.com"
+              subjectRegExp: '^https://github\.com/opencost/opencost/\.github/workflows/build-and-publish-release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'
+        ctlog:
+          url: "https://rekor.sigstore.dev"
+  variables:
+    # Every image in the pod that comes from ghcr.io/opencost/opencost
+    - name: opencostImages
+      expression: >-
+        (images.?containers.orValue([]) + images.?initContainers.orValue([])
+        + images.?ephemeralContainers.orValue([]))
+        .filter(image, image == 'ghcr.io/opencost/opencost'
+        || image.startsWith('ghcr.io/opencost/opencost:')
+        || image.startsWith('ghcr.io/opencost/opencost@'))
+  validations:
+    - expression: >-
+        variables.opencostImages.map(image,
+        verifyImageSignatures(image, [attestors.release])).all(count, count > 0)
+      message: OpenCost images must be signed by the OpenCost release workflow.
 ```
 
-If your cluster pulls development builds, extend `imageReferences` with
-`ghcr.io/opencost/opencost:develop-*` and add a second attestor entry whose
-`subjectRegExp` targets the `build-and-publish-develop.yml` workflow.
+Development builds (`develop-*` tags) are signed by the
+`build-and-publish-develop.yml` workflow. If your cluster runs them, add a
+second entry under `identities` whose `subjectRegExp` is the develop identity
+from the table above.
 
 ## Supported Versions
 
