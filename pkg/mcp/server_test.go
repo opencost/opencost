@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"io"
+	"math"
 	"testing"
 	"time"
 
@@ -1438,6 +1439,58 @@ func TestComputeEfficiencyMetric_UsesUsageNotAllocation(t *testing.T) {
 	assert.InDelta(t, 0.26620*1.2, result.RecommendedCPURequest, 1e-9)
 	assert.InDelta(t, 0.6e9, result.RecommendedRAMRequest, 1)
 	assert.Greater(t, result.CostSavings, 0.0)
+}
+
+func TestQueryEfficiency_InvalidBufferMultiplier(t *testing.T) {
+	s := &MCPServer{}
+
+	invalidCases := []struct {
+		name  string
+		value float64
+	}{
+		{"zero", 0},
+		{"negative zero", math.Copysign(0, -1)},
+		{"negative", -1.5},
+		{"NaN", math.NaN()},
+		{"positive Inf", math.Inf(1)},
+		{"negative Inf", math.Inf(-1)},
+	}
+
+	for _, tt := range invalidCases {
+		t.Run(tt.name, func(t *testing.T) {
+			val := tt.value
+			req := &OpenCostQueryRequest{
+				QueryType: EfficiencyQueryType,
+				Window:    "24h",
+				EfficiencyParams: &EfficiencyQuery{
+					EfficiencyBufferMultiplier: &val,
+				},
+			}
+
+			// Invalid buffer multipliers must be rejected before touching the (nil) cost model.
+			_, err := s.QueryEfficiency(context.Background(), req)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "efficiencyBufferMultiplier")
+		})
+	}
+
+	// Positive finite multipliers (including < 1.0 for aggressive downsizing) must pass validation.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, val := range []float64{0.8, 1.0, 1.4} {
+		val := val
+		req := &OpenCostQueryRequest{
+			QueryType: EfficiencyQueryType,
+			Window:    "24h",
+			EfficiencyParams: &EfficiencyQuery{
+				EfficiencyBufferMultiplier: &val,
+			},
+		}
+
+		_, err := s.QueryEfficiency(canceledCtx, req)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+	}
 }
 
 func TestQueryEfficiency_InvalidWindow(t *testing.T) {
