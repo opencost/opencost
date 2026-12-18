@@ -1392,8 +1392,9 @@ func computeEfficiencyMetric(alloc *opencost.Allocation, bufferMultiplier float6
 	// Estimate recommended cost based on recommended requests
 	recommendedCPUCost := recommendedCPU * hours * cpuCostPerCoreHour
 	recommendedRAMCost := recommendedRAM * hours * ramCostPerByteHour
-	// Keep other costs the same (PV, network, shared, external, GPU)
-	otherCosts := alloc.PVCost() + alloc.NetworkCost + alloc.SharedCost + alloc.ExternalCost + alloc.GPUCost
+	// Keep every cost other than CPU and RAM the same: GPU, PV, network, load
+	// balancer, shared and external, with their adjustments
+	otherCosts := currentTotalCost - alloc.CPUTotalCost() - alloc.RAMTotalCost()
 	recommendedTotalCost := recommendedCPUCost + recommendedRAMCost + otherCosts
 
 	// Clamp recommended cost to avoid rounding issues making it higher than current
