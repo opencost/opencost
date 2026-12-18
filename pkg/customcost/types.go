@@ -148,7 +148,7 @@ func determineCost(cc *pb.CustomCost, costType CostType) (float32, CostType) {
 	// if it is, return the billed cost
 	// if it is zero, return the list cost
 	case CostTypeBlended:
-		if cc.BilledCost > 0 {
+		if cc.BilledCost != 0 {
 			return cc.BilledCost, CostTypeBilled
 		}
 		return cc.ListCost, CostTypeList
