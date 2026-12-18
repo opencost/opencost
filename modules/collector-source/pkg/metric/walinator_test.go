@@ -1,6 +1,7 @@
 package metric
 
 import (
+	"bytes"
 	"fmt"
 	"reflect"
 	"runtime"
@@ -497,5 +498,239 @@ func Test_deserializeUpdateSet(t *testing.T) {
 				t.Errorf("deserializeUpdateSet() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestUpdateBinarySerializationIgnoresTimestamp(t *testing.T) {
+	batchTime := time.Date(2026, time.January, 1, 10, 0, 5, 0, time.UTC)
+	sampleTime := time.Date(2026, time.January, 1, 10, 0, 0, 0, time.UTC)
+
+	withTimestamp := &UpdateSet{
+		Timestamp: batchTime,
+		Updates: []Update{
+			{
+				Name:           TestMetric,
+				Labels:         map[string]string{"container": "app"},
+				Value:          42,
+				AdditionalInfo: map[string]string{"node": "node-1"},
+				Timestamp:      sampleTime,
+			},
+		},
+	}
+
+	withoutTimestamp := &UpdateSet{
+		Timestamp: batchTime,
+		Updates: []Update{
+			{
+				Name:           TestMetric,
+				Labels:         map[string]string{"container": "app"},
+				Value:          42,
+				AdditionalInfo: map[string]string{"node": "node-1"},
+			},
+		},
+	}
+
+	gotBytes, err := withTimestamp.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary failed: %v", err)
+	}
+	wantBytes, err := withoutTimestamp.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary baseline failed: %v", err)
+	}
+	if !bytes.Equal(gotBytes, wantBytes) {
+		t.Fatalf("binary encoding changed when Update.Timestamp was set")
+	}
+	// Decodes gotBytes back via UnmarshalBinary and verifies it matches withoutTimestamp cleanly.
+	var decoded UpdateSet
+	if err := decoded.UnmarshalBinary(gotBytes); err != nil {
+		t.Fatalf("UnmarshalBinary failed: %v", err)
+	}
+	if !reflect.DeepEqual(&decoded, withoutTimestamp) {
+		t.Fatalf("decoded UpdateSet = %+v, want %+v", &decoded, withoutTimestamp)
+	}
+	// Checks EffectiveTimestamp(batchTime) returns sampleTime when live in memory, and falls back to batchTime after WAL disk restore.
+	if got := withTimestamp.Updates[0].EffectiveTimestamp(batchTime); !got.Equal(sampleTime) {
+		t.Errorf("EffectiveTimestamp with sample time = %v, want %v", got, sampleTime)
+	}
+	if got := decoded.Updates[0].EffectiveTimestamp(batchTime); !got.Equal(batchTime) {
+		t.Errorf("EffectiveTimestamp after WAL restore = %v, want %v", got, batchTime)
+	}
+}
+
+type recordingMetricStore struct {
+	MetricStore
+	timestamps []time.Time
+}
+
+func (r *recordingMetricStore) Update(
+	metricName string,
+	labels map[string]string,
+	value float64,
+	timestamp time.Time,
+	additionalInfo map[string]string,
+) {
+	r.timestamps = append(r.timestamps, timestamp)
+	r.MetricStore.Update(metricName, labels, value, timestamp, additionalInfo)
+}
+
+func TestMetricRepository_UpdateUsesEffectiveTimestamp(t *testing.T) {
+	res10m, err := util.NewResolution(util.ResolutionConfiguration{
+		Interval:  "10m",
+		Retention: 3,
+	})
+	if err != nil {
+		t.Fatalf("NewResolution: %v", err)
+	}
+
+	var stores []*recordingMetricStore
+	repo := NewMetricRepository([]*util.Resolution{res10m}, func() MetricStore {
+		s := &recordingMetricStore{MetricStore: NewInMemoryMetricStore()}
+		stores = append(stores, s)
+		return s
+	})
+
+	boundary := res10m.Current()
+	prevSeedTime := boundary.Add(-9 * time.Minute)
+	sampleTime := boundary.Add(-2 * time.Second)
+	expiredTime := res10m.Limit().Add(-1 * time.Second)
+
+	repo.Update(&UpdateSet{
+		Timestamp: prevSeedTime,
+		Updates: []Update{
+			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 1},
+		},
+	})
+
+	repo.Update(&UpdateSet{
+		Timestamp: boundary,
+		Updates: []Update{
+			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 2, Timestamp: sampleTime},
+			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 3},
+			{Name: TestMetric, Labels: map[string]string{"container": "app"}, Value: 4, Timestamp: expiredTime},
+		},
+	})
+
+	if len(stores) != 2 {
+		t.Fatalf("expected 2 resolution stores (prev and current), got %d", len(stores))
+	}
+
+	// Delayed sampleTime (10:09:58) must land only in prevCollector; boundary applies to both; expiredTime is dropped.
+	wantPrev := []time.Time{prevSeedTime, sampleTime, boundary}
+	if !reflect.DeepEqual(stores[0].timestamps, wantPrev) {
+		t.Errorf("prevCollector timestamps = %v, want %v", stores[0].timestamps, wantPrev)
+	}
+
+	wantCurr := []time.Time{boundary}
+	if !reflect.DeepEqual(stores[1].timestamps, wantCurr) {
+		t.Errorf("collector timestamps = %v, want %v", stores[1].timestamps, wantCurr)
+	}
+}
+
+func TestMetricRepository_CrossBoundaryCountersAndPostWALReplay(t *testing.T) {
+	res10m, err := util.NewResolution(util.ResolutionConfiguration{
+		Interval:  "10m",
+		Retention: 3,
+	})
+	if err != nil {
+		t.Fatalf("NewResolution: %v", err)
+	}
+
+	const (
+		netID = MetricCollectorID("NetTest")
+		cpuID = MetricCollectorID("CPUMaxTest")
+		ramID = MetricCollectorID("RAMAvgTest")
+	)
+
+	repo := NewMetricRepository([]*util.Resolution{res10m}, func() MetricStore {
+		s := NewInMemoryMetricStore()
+		_ = s.Register(NewMetricCollector(netID, ContainerNetworkReceiveBytesTotal, []string{"pod"}, aggregator.Increase, nil))
+		_ = s.Register(NewMetricCollector(cpuID, ContainerCPUUsageSecondsTotal, []string{"pod", "container"}, aggregator.IRateMax, nil))
+		_ = s.Register(NewMetricCollector(ramID, ContainerMemoryWorkingSetBytes, []string{"pod", "container"}, aggregator.AverageOverTime, nil))
+		return s
+	})
+
+	boundary := res10m.Current()
+	tBefore := boundary.Add(-5 * time.Second) // 09:59:55 in previous bucket
+	tAfter := boundary.Add(25 * time.Second)  // 10:00:25 in current bucket
+	tNext := boundary.Add(40 * time.Second)   // 10:00:40 in current bucket
+
+	netLabels := map[string]string{"pod": "pod-1"}
+	containerLabels := map[string]string{"pod": "pod-1", "container": "app"}
+
+	// Batch 1 (before boundary, 09:59:55): multi-NIC net (40+60=100), CPU=500s, RAM=1000.
+	repo.Update(&UpdateSet{
+		Timestamp: tBefore,
+		Updates: []Update{
+			{Name: ContainerNetworkReceiveBytesTotal, Labels: netLabels, Value: 40, Timestamp: tBefore},
+			{Name: ContainerNetworkReceiveBytesTotal, Labels: netLabels, Value: 60, Timestamp: tBefore},
+			{Name: ContainerCPUUsageSecondsTotal, Labels: containerLabels, Value: 500, Timestamp: tBefore},
+			{Name: ContainerMemoryWorkingSetBytes, Labels: containerLabels, Value: 1000, Timestamp: tBefore},
+		},
+	})
+
+	// Batch 2 (simulated WAL restore at 10:00:25 with Update.Timestamp zero): multi-NIC net (100+150=250), CPU=530s, RAM=2000.
+	repo.Update(&UpdateSet{
+		Timestamp: tAfter,
+		Updates: []Update{
+			{Name: ContainerNetworkReceiveBytesTotal, Labels: netLabels, Value: 100},
+			{Name: ContainerNetworkReceiveBytesTotal, Labels: netLabels, Value: 150},
+			{Name: ContainerCPUUsageSecondsTotal, Labels: containerLabels, Value: 530},
+			{Name: ContainerMemoryWorkingSetBytes, Labels: containerLabels, Value: 2000},
+		},
+	})
+
+	// Batch 3 (empty scraper cache after restart re-emits cached sample with explicit Timestamp == tAfter).
+	// Must be skipped completely so counters do not double.
+	repo.Update(&UpdateSet{
+		Timestamp: tAfter.Add(1 * time.Second),
+		Updates: []Update{
+			{Name: ContainerNetworkReceiveBytesTotal, Labels: netLabels, Value: 100, Timestamp: tAfter},
+			{Name: ContainerNetworkReceiveBytesTotal, Labels: netLabels, Value: 150, Timestamp: tAfter},
+			{Name: ContainerCPUUsageSecondsTotal, Labels: containerLabels, Value: 530, Timestamp: tAfter},
+			{Name: ContainerMemoryWorkingSetBytes, Labels: containerLabels, Value: 2000, Timestamp: tAfter},
+		},
+	})
+
+	// Batch 4 (next live refresh at 10:00:40): net (120+180=300, +50), CPU=545s (+15s/15s=1.0), RAM=2000.
+	repo.Update(&UpdateSet{
+		Timestamp: tNext,
+		Updates: []Update{
+			{Name: ContainerNetworkReceiveBytesTotal, Labels: netLabels, Value: 120, Timestamp: tNext},
+			{Name: ContainerNetworkReceiveBytesTotal, Labels: netLabels, Value: 180, Timestamp: tNext},
+			{Name: ContainerCPUUsageSecondsTotal, Labels: containerLabels, Value: 545, Timestamp: tNext},
+			{Name: ContainerMemoryWorkingSetBytes, Labels: containerLabels, Value: 2000, Timestamp: tNext},
+		},
+	})
+
+	currStore, err := repo.GetCollector("10m", boundary)
+	if err != nil {
+		t.Fatalf("GetCollector: %v", err)
+	}
+
+	netRes, err := currStore.Query(netID)
+	if err != nil || len(netRes) != 1 || len(netRes[0].Values) != 1 {
+		t.Fatalf("unexpected netRes: %+v, err=%v", netRes, err)
+	}
+	// Baseline carried from 09:59:55 (100) -> 250 (+150) -> 300 (+50) = 200; duplicate tAfter ignored.
+	if got := netRes[0].Values[0].Value; got != 200 {
+		t.Errorf("NetTest = %v, want 200 (100 baseline + 250 + 300, no loss or doubling)", got)
+	}
+
+	cpuRes, err := currStore.Query(cpuID)
+	if err != nil || len(cpuRes) != 1 || len(cpuRes[0].Values) != 1 {
+		t.Fatalf("unexpected cpuRes: %+v, err=%v", cpuRes, err)
+	}
+	if got := cpuRes[0].Values[0].Value; got != 1.0 {
+		t.Errorf("CPUMaxTest = %v, want 1.0", got)
+	}
+
+	ramRes, err := currStore.Query(ramID)
+	if err != nil || len(ramRes) != 1 || len(ramRes[0].Values) != 1 {
+		t.Fatalf("unexpected ramRes: %+v, err=%v", ramRes, err)
+	}
+	// Gauge must NOT carry 1000 from previous bucket 09:59:55 or double-count cached tAfter.
+	if got := ramRes[0].Values[0].Value; got != 2000 {
+		t.Errorf("RAMAvgTest = %v, want 2000 (gauge must stay isolated to current window)", got)
 	}
 }

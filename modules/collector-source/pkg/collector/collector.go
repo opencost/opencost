@@ -47,6 +47,8 @@ func NewOpenCostMetricStore() metric.MetricStore {
 	memStore.Register(NewNodeCPUModeTotalMetricCollector())
 	memStore.Register(NewNodeRAMSystemUsageAverageMetricCollector())
 	memStore.Register(NewNodeRAMUserUsageAverageMetricCollector())
+	memStore.Register(NewNodeRAMSystemTotalUsageAverageMetricCollector())
+	memStore.Register(NewNodeRAMUserTotalUsageAverageMetricCollector())
 	memStore.Register(NewLBPricePerHourMetricCollector())
 	memStore.Register(NewLBActiveMinutesMetricCollector())
 	memStore.Register(NewClusterInfoMetricCollector())
@@ -783,6 +785,32 @@ func NewNodeRAMUserUsageAverageMetricCollector() *metric.MetricCollector {
 		func(labels map[string]string) bool {
 			return labels[source.ContainerLabel] != "POD" && labels[source.ContainerLabel] != "" && labels[source.NamespaceLabel] != "kube-system"
 		},
+	)
+}
+
+func NewNodeRAMSystemTotalUsageAverageMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.NodeRAMSystemTotalUsageAverageID,
+		metric.NodeRAMSystemWorkingSetBytes,
+		[]string{
+			source.InstanceLabel,
+			source.UIDLabel,
+		},
+		aggregator.AverageOverTime,
+		nil,
+	)
+}
+
+func NewNodeRAMUserTotalUsageAverageMetricCollector() *metric.MetricCollector {
+	return metric.NewMetricCollector(
+		metric.NodeRAMUserTotalUsageAverageID,
+		metric.NodeRAMUserWorkingSetBytes,
+		[]string{
+			source.InstanceLabel,
+			source.UIDLabel,
+		},
+		aggregator.AverageOverTime,
+		nil,
 	)
 }
 

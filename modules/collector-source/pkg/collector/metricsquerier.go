@@ -6,6 +6,7 @@ import (
 
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
+	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
 )
 
@@ -128,8 +129,15 @@ func (c *collectorMetricsQuerier) QueryNodeIsSpot(start, end time.Time) *source.
 	return queryCollector(c, start, end, metric.NodeIsSpotID, source.DecodeNodeIsSpotResult)
 }
 
-func (c *collectorMetricsQuerier) QueryNodeRAMSystemPercent(start, end time.Time) *source.Future[source.NodeRAMSystemPercentResult] {
-	queryResults := source.NewQueryResults("NodeRAMSystemPercent")
+func queryNodeRAMPercentFuture[T any](
+	c *collectorMetricsQuerier,
+	start, end time.Time,
+	queryName string,
+	primaryID metric.MetricCollectorID,
+	fallbackID metric.MetricCollectorID,
+	decoder source.ResultDecoder[T],
+) *source.Future[T] {
+	queryResults := source.NewQueryResults(queryName)
 	collector := c.collectorProvider.GetStore(start, end)
 	if collector != nil {
 		capacityResult, err := collector.Query(metric.NodeRAMBytesCapacityID)
@@ -145,63 +153,70 @@ func (c *collectorMetricsQuerier) QueryNodeRAMSystemPercent(start, end time.Time
 			nodeCapacities[node] = result.Values[0].Value
 		}
 
-		results, err := collector.Query(metric.NodeRAMSystemUsageAverageID)
-		if err != nil {
-			queryResults.Error = err
-		}
-		for _, result := range results {
-			instance := result.MetricLabels[source.InstanceLabel]
+		// Prefer pre-summed node totals per instance while merging any legacy-only nodes so
+		// direct store tests and mixed pre/post-upgrade data keep full cluster coverage.
+		primaryResults, primaryErr := collector.Query(primaryID)
+		fallbackResults, fallbackErr := collector.Query(fallbackID)
 
-			capacity, ok := nodeCapacities[instance]
-			if !ok || len(result.Values) == 0 {
-				continue
+		seenInstances := make(map[string]struct{}, len(primaryResults))
+		appendResults := func(results []*aggregator.MetricResult, dedup bool) {
+			for _, result := range results {
+				instance := result.MetricLabels[source.InstanceLabel]
+				if dedup {
+					if _, ok := seenInstances[instance]; ok {
+						continue
+					}
+				} else {
+					seenInstances[instance] = struct{}{}
+				}
+
+				capacity, ok := nodeCapacities[instance]
+				if !ok || len(result.Values) == 0 {
+					continue
+				}
+				result.Values[0].Value /= capacity
+				queryResults.Results = append(queryResults.Results, result.ToQueryResult())
 			}
-			result.Values[0].Value /= capacity
-			queryResults.Results = append(queryResults.Results, result.ToQueryResult())
+		}
+
+		appendResults(primaryResults, false)
+		appendResults(fallbackResults, true)
+
+		if len(queryResults.Results) == 0 {
+			if primaryErr != nil {
+				queryResults.Error = primaryErr
+			} else if fallbackErr != nil {
+				queryResults.Error = fallbackErr
+			}
 		}
 	}
 	ch := make(source.QueryResultsChan, 1)
 	ch <- queryResults
-	f := source.NewFuture(source.DecodeNodeRAMSystemPercentResult, ch)
-	return f
+	return source.NewFuture(decoder, ch)
+}
+
+func (c *collectorMetricsQuerier) QueryNodeRAMSystemPercent(start, end time.Time) *source.Future[source.NodeRAMSystemPercentResult] {
+	return queryNodeRAMPercentFuture(
+		c,
+		start,
+		end,
+		"NodeRAMSystemPercent",
+		metric.NodeRAMSystemTotalUsageAverageID,
+		metric.NodeRAMSystemUsageAverageID,
+		source.DecodeNodeRAMSystemPercentResult,
+	)
 }
 
 func (c *collectorMetricsQuerier) QueryNodeRAMUserPercent(start, end time.Time) *source.Future[source.NodeRAMUserPercentResult] {
-	queryResults := source.NewQueryResults("NodeRAMUserPercent")
-	collector := c.collectorProvider.GetStore(start, end)
-	if collector != nil {
-		capacityResult, err := collector.Query(metric.NodeRAMBytesCapacityID)
-		if err != nil {
-			queryResults.Error = err
-		}
-		nodeCapacities := map[string]float64{}
-		for _, result := range capacityResult {
-			node := result.MetricLabels[source.NodeLabel]
-			if node == "" || len(result.Values) == 0 {
-				continue
-			}
-			nodeCapacities[node] = result.Values[0].Value
-		}
-
-		results, err := collector.Query(metric.NodeRAMUserUsageAverageID)
-		if err != nil {
-			queryResults.Error = err
-		}
-		for _, result := range results {
-			instance := result.MetricLabels[source.InstanceLabel]
-
-			capacity, ok := nodeCapacities[instance]
-			if !ok || len(result.Values) == 0 {
-				continue
-			}
-			result.Values[0].Value /= capacity
-			queryResults.Results = append(queryResults.Results, result.ToQueryResult())
-		}
-	}
-	ch := make(source.QueryResultsChan, 1)
-	ch <- queryResults
-	f := source.NewFuture(source.DecodeNodeRAMUserPercentResult, ch)
-	return f
+	return queryNodeRAMPercentFuture(
+		c,
+		start,
+		end,
+		"NodeRAMUserPercent",
+		metric.NodeRAMUserTotalUsageAverageID,
+		metric.NodeRAMUserUsageAverageID,
+		source.DecodeNodeRAMUserPercentResult,
+	)
 }
 
 func (c *collectorMetricsQuerier) QueryNodeResourceCapacities(start, end time.Time) *source.Future[source.ResourceResult] {
