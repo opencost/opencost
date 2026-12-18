@@ -33,7 +33,7 @@ To see the full functionality of OpenCost you can view [OpenCost features](https
 
 OpenCost is now installed and managed via the official Helm chart only.
 
-Quick install on any Kubernetes cluster with [Prometheus](https://www.opencost.io/docs/installation/prometheus) (OpenCost uses it to collect and store metrics):
+Quick install on any Kubernetes cluster:
 
 ```bash
 helm repo add opencost https://opencost.github.io/opencost-helm-chart
