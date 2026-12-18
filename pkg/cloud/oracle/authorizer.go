@@ -6,9 +6,11 @@ import (
 
 	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/oracle/oci-go-sdk/v65/common"
+	"github.com/oracle/oci-go-sdk/v65/common/auth"
 )
 
 const RawConfigProviderAuthorizerType = "OCIRawConfigProvider"
+const OkeWorkloadIdentityAuthorizerType = "OCIOkeWorkloadIdentity"
 
 // Authorizer provides which is used in when creating clients in the OCI SDK
 type Authorizer interface {
@@ -21,6 +23,8 @@ func SelectAuthorizerByType(typeStr string) (Authorizer, error) {
 	switch typeStr {
 	case RawConfigProviderAuthorizerType:
 		return &RawConfigProvider{}, nil
+	case OkeWorkloadIdentityAuthorizerType:
+		return &OkeWorkloadIdentity{}, nil
 	default:
 		return nil, fmt.Errorf("OCI: provider authorizer type '%s' is not valid", typeStr)
 	}
@@ -127,4 +131,36 @@ func (ak *RawConfigProvider) Sanitize() cloud.Config {
 
 func (ak *RawConfigProvider) CreateOCIConfig() (common.ConfigurationProvider, error) {
 	return common.NewRawConfigurationProvider(ak.TenancyID, ak.UserID, ak.Region, ak.Fingerprint, ak.PrivateKey, ak.PrivateKeyPassphrase), nil
+}
+
+// OkeWorkloadIdentity uses the service-account identity projected by OKE.
+// It does not store long-lived OCI credentials in the provider configuration.
+type OkeWorkloadIdentity struct{}
+
+func (wi *OkeWorkloadIdentity) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]any{cloud.AuthorizerTypeProperty: OkeWorkloadIdentityAuthorizerType})
+}
+
+func (wi *OkeWorkloadIdentity) Validate() error {
+	return nil
+}
+
+func (wi *OkeWorkloadIdentity) Equals(config cloud.Config) bool {
+	if config == nil {
+		return false
+	}
+	_, ok := config.(*OkeWorkloadIdentity)
+	return ok
+}
+
+func (wi *OkeWorkloadIdentity) Sanitize() cloud.Config {
+	return &OkeWorkloadIdentity{}
+}
+
+func (wi *OkeWorkloadIdentity) CreateOCIConfig() (common.ConfigurationProvider, error) {
+	provider, err := auth.OkeWorkloadIdentityConfigurationProvider()
+	if err != nil {
+		return nil, fmt.Errorf("OkeWorkloadIdentity: %w", err)
+	}
+	return provider, nil
 }
