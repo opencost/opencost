@@ -1827,3 +1827,52 @@ func TestQueries_RejectWindowsOverTheLimit(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "maximum of 100")
 }
+
+func TestTransformCloudCostSetRange_AmortizedCostAndNilProperties(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	win := opencost.NewClosedWindow(start, end)
+
+	ccsr := &opencost.CloudCostSetRange{
+		CloudCostSets: []*opencost.CloudCostSet{
+			{
+				Window: win,
+				CloudCosts: map[string]*opencost.CloudCost{
+					"with-props": {
+						Properties: &opencost.CloudCostProperties{
+							Provider: "AWS",
+							Service:  "AmazonEC2",
+							RegionID: "us-east-1",
+						},
+						Window:           win,
+						NetCost:          opencost.CostMetric{Cost: 100.0, KubernetesPercent: 0.5},
+						AmortizedCost:    opencost.CostMetric{Cost: 120.0, KubernetesPercent: 0.5},
+						AmortizedNetCost: opencost.CostMetric{Cost: 90.0, KubernetesPercent: 0.5},
+						InvoicedCost:     opencost.CostMetric{Cost: 110.0, KubernetesPercent: 0.5},
+					},
+					"nil-props": {
+						Properties:       nil,
+						Window:           win,
+						NetCost:          opencost.CostMetric{Cost: 25.0, KubernetesPercent: 1.0},
+						AmortizedCost:    opencost.CostMetric{Cost: 30.0, KubernetesPercent: 1.0},
+						AmortizedNetCost: opencost.CostMetric{Cost: 20.0, KubernetesPercent: 1.0},
+						InvoicedCost:     opencost.CostMetric{Cost: 28.0, KubernetesPercent: 1.0},
+					},
+				},
+			},
+		},
+	}
+
+	var resp *CloudCostResponse
+	require.NotPanics(t, func() {
+		resp = transformCloudCostSetRange(ccsr)
+	})
+	require.NotNil(t, resp)
+	require.NotNil(t, resp.Summary)
+
+	assert.InDelta(t, 125.0, resp.Summary.TotalNetCost, 1e-9)
+	assert.InDelta(t, 150.0, resp.Summary.TotalAmortizedCost, 1e-9)
+	assert.InDelta(t, 138.0, resp.Summary.TotalInvoicedCost, 1e-9)
+	assert.InDelta(t, 100.0, resp.Summary.ProviderBreakdown["AWS"], 1e-9)
+	assert.InDelta(t, 25.0, resp.Summary.ProviderBreakdown[""], 1e-9)
+}
