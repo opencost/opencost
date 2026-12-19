@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"math"
 	"testing"
 
 	"github.com/opencost/opencost/pkg/cloud/models"
@@ -69,5 +70,57 @@ func TestGPUAllocationForRequest(t *testing.T) {
 				t.Errorf("gpuAllocationForRequest(%v) = %v, want %v", tt.request, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestNodeCostRecordedAfterZeroFirstPrice(t *testing.T) {
+	prices := []float64{0, 0, 0.031, 0.031, 0.032}
+
+	avg, count := prices[0], 1.0
+	recorded := 0
+	for _, p := range prices[1:] {
+		if isCostOutlier(p, avg) {
+			continue
+		}
+		recorded++
+		avg, count = addCostDataPoint(avg, count, p)
+	}
+
+	if recorded != len(prices)-1 {
+		t.Fatalf("recorded %d of %d prices after a zero first price", recorded, len(prices)-1)
+	}
+	if avg <= 0 {
+		t.Fatalf("average stayed at %f", avg)
+	}
+}
+
+func TestIsCostOutlier(t *testing.T) {
+	tests := map[string]struct {
+		cost, average float64
+		want          bool
+	}{
+		"zero average":          {cost: 0.05, average: 0, want: false},
+		"zero cost and average": {cost: 0, average: 0, want: false},
+		"normal price":          {cost: 0.05, average: 0.04, want: false},
+		"just under cutoff":     {cost: 1.19, average: 0.04, want: false},
+		"spike":                 {cost: 5, average: 0.04, want: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := isCostOutlier(tt.cost, tt.average); got != tt.want {
+				t.Fatalf("isCostOutlier(%v, %v) = %v, want %v", tt.cost, tt.average, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAddCostDataPoint(t *testing.T) {
+	avg, count := addCostDataPoint(0, 1, 0.04)
+	if avg != 0.04 || count != 1 {
+		t.Fatalf("from zero average: got (%v, %v), want (0.04, 1)", avg, count)
+	}
+	avg, count = addCostDataPoint(0.04, 1, 0.06)
+	if math.Abs(avg-0.05) > 1e-9 || count != 2 {
+		t.Fatalf("got (%v, %v), want (0.05, 2)", avg, count)
 	}
 }
