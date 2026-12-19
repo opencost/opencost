@@ -1053,8 +1053,9 @@ func transformCloudCostSetRange(ccsr *opencost.CloudCostSetRange) *CloudCostResp
 				continue
 			}
 
-			mcpCC := &CloudCost{
-				Properties: CloudCostProperties{
+			var props CloudCostProperties
+			if item.Properties != nil {
+				props = CloudCostProperties{
 					ProviderID:        item.Properties.ProviderID,
 					Provider:          item.Properties.Provider,
 					AccountID:         item.Properties.AccountID,
@@ -1066,7 +1067,11 @@ func transformCloudCostSetRange(ccsr *opencost.CloudCostSetRange) *CloudCostResp
 					Service:           item.Properties.Service,
 					Category:          item.Properties.Category,
 					Labels:            item.Properties.Labels,
-				},
+				}
+			}
+
+			mcpCC := &CloudCost{
+				Properties: props,
 				Window: TimeWindow{
 					Start: *item.Window.Start(),
 					End:   *item.Window.End(),
@@ -1096,13 +1101,13 @@ func transformCloudCostSetRange(ccsr *opencost.CloudCostSetRange) *CloudCostResp
 
 			// Update summary totals
 			totalNetCost += item.NetCost.Cost
-			totalAmortizedCost += item.AmortizedNetCost.Cost
+			totalAmortizedCost += item.AmortizedCost.Cost
 			totalInvoicedCost += item.InvoicedCost.Cost
 
 			// Update breakdowns
-			providerBreakdown[item.Properties.Provider] += item.NetCost.Cost
-			serviceBreakdown[item.Properties.Service] += item.NetCost.Cost
-			regionBreakdown[item.Properties.RegionID] += item.NetCost.Cost
+			providerBreakdown[props.Provider] += item.NetCost.Cost
+			serviceBreakdown[props.Service] += item.NetCost.Cost
+			regionBreakdown[props.RegionID] += item.NetCost.Cost
 		}
 
 		mcpCloudCosts[setName] = mcpSet
