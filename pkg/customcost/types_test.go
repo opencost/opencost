@@ -298,6 +298,50 @@ func TestParseCustomCostResponse(t *testing.T) {
 	}
 }
 
+func TestCustomCostAddMixedUsageUnitsAggregateOnEitherSide(t *testing.T) {
+	mixed := func() *CustomCost {
+		cc := &CustomCost{UsageQuantity: 10, UsageUnit: "hours"}
+		cc.Add(&CustomCost{UsageQuantity: 10, UsageUnit: "GB"})
+		return cc
+	}
+
+	left := &CustomCost{UsageQuantity: 10}
+	left.Add(mixed())
+	right := mixed()
+	right.Add(&CustomCost{UsageQuantity: 10})
+
+	for name, cc := range map[string]*CustomCost{"aggregate on the right": left, "aggregate on the left": right} {
+		if cc.UsageQuantity != 0 || cc.UsageUnit != "" {
+			t.Errorf("%s: usage = %v %q, want 0 %q", name, cc.UsageQuantity, cc.UsageUnit, "")
+		}
+	}
+}
+
+func TestCustomCostAddMixedUsageUnits(t *testing.T) {
+	tests := map[string]struct {
+		units        []string
+		wantQuantity float32
+		wantUnit     string
+	}{
+		"same unit":              {units: []string{"hours", "hours", "hours"}, wantQuantity: 30, wantUnit: "hours"},
+		"mismatch first":         {units: []string{"GB", "hours", "hours"}},
+		"mismatch last":          {units: []string{"hours", "hours", "GB"}},
+		"stays unset when empty": {units: []string{"hours", "GB", ""}},
+		"all without a unit":     {units: []string{"", "", ""}, wantQuantity: 30},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			total := &CustomCost{UsageQuantity: 10, UsageUnit: tt.units[0]}
+			for _, unit := range tt.units[1:] {
+				total.Add(&CustomCost{UsageQuantity: 10, UsageUnit: unit})
+			}
+			if total.UsageQuantity != tt.wantQuantity || total.UsageUnit != tt.wantUnit {
+				t.Errorf("Add() usage = %v %q, want %v %q", total.UsageQuantity, total.UsageUnit, tt.wantQuantity, tt.wantUnit)
+			}
+		})
+	}
+}
+
 func TestCustomCostAddListUnitPrice(t *testing.T) {
 	tests := map[string]struct {
 		prices []float32
