@@ -20,6 +20,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
+	"github.com/opencost/opencost/core/pkg/util/migutil"
 	"github.com/opencost/opencost/core/pkg/util/promutil"
 	costAnalyzerCloud "github.com/opencost/opencost/pkg/cloud/models"
 	v1 "k8s.io/api/core/v1"
@@ -126,6 +127,10 @@ type CostData struct {
 	NamespaceLabels map[string]string            `json:"namespaceLabels,omitempty"`
 	ClusterID       string                       `json:"clusterId"`
 	ClusterName     string                       `json:"clusterName"`
+
+	// GPUReqMIG is the part of GPUReq that comes from MIG devices, already
+	// expressed as a share of a physical GPU. It is not part of the API output.
+	GPUReqMIG float64 `json:"-"`
 }
 
 func (cd *CostData) String() string {
@@ -174,6 +179,7 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 	// Get Kubernetes data
 	// Pull pod information from k8s API
 	podlist := cm.Cache.GetAllPods()
+	var nodeLabels map[string]map[string]string
 
 	podDeploymentsMapping, err := getPodDeployments(cm.Cache, podlist, clusterID)
 	if err != nil {
@@ -395,6 +401,16 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 				} else if g, ok := container.Resources.Limits["k8s.amazonaws.com/vgpu"]; ok {
 					gpuReqCount = g.AsApproximateFloat64()
 				}
+				// MIG devices (MIG_STRATEGY=mixed) count as the share of a
+				// physical GPU that their profile represents.
+				migShare := 0.0
+				if migutil.HasMIGResource(container.Resources.Requests) || migutil.HasMIGResource(container.Resources.Limits) {
+					if nodeLabels == nil {
+						nodeLabels = getNodeLabels(cm.Cache.GetAllNodes())
+					}
+					migShare, _ = migutil.GPUShare(container.Resources.Requests, container.Resources.Limits, nodeLabels[nodeName])
+					gpuReqCount += migShare
+				}
 				GPUReqV := []*util.Vector{
 					{
 						Value:     float64(gpuReqCount),
@@ -437,6 +453,7 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 					CPUReq:          CPUReqV,
 					CPUUsed:         CPUUsedV,
 					GPUReq:          GPUReqV,
+					GPUReqMIG:       migShare,
 					PVCData:         pvReq,
 					NetworkData:     netReq,
 					Annotations:     podAnnotations,

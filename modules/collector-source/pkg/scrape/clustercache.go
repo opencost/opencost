@@ -12,6 +12,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/source"
 	coreutil "github.com/opencost/opencost/core/pkg/util"
+	"github.com/opencost/opencost/core/pkg/util/migutil"
 	"github.com/opencost/opencost/core/pkg/util/promutil"
 	"github.com/opencost/opencost/modules/collector-source/pkg/event"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
@@ -349,6 +350,7 @@ func (ccs *ClusterCacheScraper) scrapePods(
 ) []metric.Update {
 	// this is only populated if we find gpu resources being requested
 	var nodesGpuInfo map[string]*NodeGpuInfo
+	var nodeLabels map[string]map[string]string
 
 	// pv allocation and unmounted pvs
 	pvcInfo := getPvcsInfo(pvcs)
@@ -524,19 +526,36 @@ func (ccs *ClusterCacheScraper) scrapePods(
 				}
 			}
 
+			// MIG devices (MIG_STRATEGY=mixed) count as the share of a physical
+			// GPU that their profile represents.
+			var migShare float64
+			var hasMIG bool
+			if migutil.HasMIGResource(container.Resources.Requests) || migutil.HasMIGResource(container.Resources.Limits) {
+				if nodeLabels == nil {
+					nodeLabels = ccs.getNodeLabels()
+				}
+				migShare, hasMIG = migutil.GPUShare(container.Resources.Requests, container.Resources.Limits, nodeLabels[pod.Spec.NodeName])
+			}
+
 			// handle the GPU allocation metric here IFF there exists a request/limit for GPUs
 			// we only load the node gpu data map if we run into a container with gpu requests/limits
-			if gpuRequest != nil {
+			if gpuRequest != nil || hasMIG {
 				if nodesGpuInfo == nil {
 					nodesGpuInfo = ccs.getNodesGpuInfo()
 				}
 
-				gpuAlloc := *gpuRequest
-				if nodeGpuInfo, ok := nodesGpuInfo[pod.Spec.NodeName]; ok {
-					if nodeGpuInfo != nil && nodeGpuInfo.VGPU != 0 {
-						gpuAlloc = gpuAlloc * (nodeGpuInfo.GPU / nodeGpuInfo.VGPU)
+				gpuAlloc := 0.0
+				if gpuRequest != nil {
+					gpuAlloc = *gpuRequest
+					if nodeGpuInfo, ok := nodesGpuInfo[pod.Spec.NodeName]; ok {
+						if nodeGpuInfo != nil && nodeGpuInfo.VGPU != 0 {
+							gpuAlloc = gpuAlloc * (nodeGpuInfo.GPU / nodeGpuInfo.VGPU)
+						}
 					}
 				}
+				// The MIG share is already a fraction of one physical GPU, so the
+				// time-slicing ratio above does not apply to it.
+				gpuAlloc += migShare
 
 				scrapeResults = append(scrapeResults, metric.Update{
 					Name:   metric.ContainerGPUAllocation,
@@ -1388,6 +1407,15 @@ func toResourceUnitValue(resourceName v1.ResourceName, quantity resource.Quantit
 
 func isGpuResourceName(name v1.ResourceName) bool {
 	return name == "nvidia.com/gpu" || name == "k8s.amazonaws.com/vgpu"
+}
+
+// getNodeLabels maps node names to their labels.
+func (ccs *ClusterCacheScraper) getNodeLabels() map[string]map[string]string {
+	labels := make(map[string]map[string]string)
+	for _, node := range ccs.clusterCache.GetAllNodes() {
+		labels[node.Name] = node.Labels
+	}
+	return labels
 }
 
 // isHugePageResourceName checks for a huge page container resource name
