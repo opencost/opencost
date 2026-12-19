@@ -34,6 +34,7 @@ func (a *averageOverTimeAggregator) Update(value float64, timestamp time.Time, a
 	defer a.lock.Unlock()
 	// Ignore out-of-order samples older than the latest timestamp already aggregated.
 	if a.currentTime != nil && timestamp.Before(*a.currentTime) {
+		logOutOfOrderSample("AverageOverTime", a.labelValues, timestamp, *a.currentTime)
 		return
 	}
 	a.total += value

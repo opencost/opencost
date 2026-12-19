@@ -50,6 +50,7 @@ func (a *increaseAggregator) Update(value float64, timestamp time.Time, addition
 		return
 	}
 	if timestamp.Before(a.currentTime) {
+		logOutOfOrderSample("Increase", a.labelValues, timestamp, a.currentTime)
 		return
 	}
 	if timestamp.After(a.currentTime) {

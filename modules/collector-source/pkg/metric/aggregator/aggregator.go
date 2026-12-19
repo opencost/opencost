@@ -3,6 +3,7 @@ package aggregator
 import (
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
 )
@@ -62,3 +63,16 @@ type MetricAggregator interface {
 // MetricAggregatorFactory is a function that accepts a string name and returns a pointer to a MetricAggregator
 // implementation.
 type MetricAggregatorFactory func(labelValues []string) MetricAggregator
+
+const outOfOrderSampleLogLimit = 10
+
+func logOutOfOrderSample(aggregatorName string, labelValues []string, sampleTime, latestTime time.Time) {
+	log.DedupedInfof(
+		outOfOrderSampleLogLimit,
+		"%s: ignoring out-of-order sample at %s older than latest timestamp %s (labels=%v)",
+		aggregatorName,
+		sampleTime.UTC().Format(time.RFC3339Nano),
+		latestTime.UTC().Format(time.RFC3339Nano),
+		labelValues,
+	)
+}

@@ -59,6 +59,7 @@ func (a *rateAggregator) Update(value float64, timestamp time.Time, additionalIn
 		return
 	}
 	if timestamp.Before(a.currentTime) {
+		logOutOfOrderSample("Rate", a.labelValues, timestamp, a.currentTime)
 		return
 	}
 	// If samples from a new timestamp finalize current values by moving them to previous

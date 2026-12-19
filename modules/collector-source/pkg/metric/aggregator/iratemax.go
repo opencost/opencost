@@ -42,6 +42,7 @@ func (a *iRateMaxAggregator) Update(value float64, timestamp time.Time, addition
 		a.initialized = true
 	} else if timestamp.Before(a.currentTime) {
 		// Ignore out-of-order samples so replayed/delayed updates cannot add to a newer cumulative total.
+		logOutOfOrderSample("IRateMax", a.labelValues, timestamp, a.currentTime)
 		return
 	}
 
