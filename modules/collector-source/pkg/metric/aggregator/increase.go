@@ -8,6 +8,7 @@ import (
 type increaseAggregator struct {
 	lock         sync.Mutex
 	labelValues  []string
+	initialized  bool
 	currentTime  time.Time
 	previousTime time.Time
 	previous     float64
@@ -42,6 +43,16 @@ func (a *increaseAggregator) LabelValues() []string {
 func (a *increaseAggregator) Update(value float64, timestamp time.Time, additionalInfo map[string]string) {
 	a.lock.Lock()
 	defer a.lock.Unlock()
+	if !a.initialized {
+		a.currentTime = timestamp
+		a.initialized = true
+		a.current = value
+		return
+	}
+	if timestamp.Before(a.currentTime) {
+		logOutOfOrderSample("Increase", a.labelValues, timestamp, a.currentTime)
+		return
+	}
 	if timestamp.After(a.currentTime) {
 		// update state and reset current
 		a.increase = a.getIncrease()

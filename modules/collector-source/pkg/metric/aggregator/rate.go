@@ -10,6 +10,7 @@ import (
 type rateAggregator struct {
 	lock         sync.Mutex
 	labelValues  []string
+	initialized  bool
 	previousTime time.Time
 	previous     float64
 	currentTime  time.Time
@@ -51,6 +52,16 @@ func (a *rateAggregator) LabelValues() []string {
 func (a *rateAggregator) Update(value float64, timestamp time.Time, additionalInfo map[string]string) {
 	a.lock.Lock()
 	defer a.lock.Unlock()
+	if !a.initialized {
+		a.currentTime = timestamp
+		a.initialized = true
+		a.current = value
+		return
+	}
+	if timestamp.Before(a.currentTime) {
+		logOutOfOrderSample("Rate", a.labelValues, timestamp, a.currentTime)
+		return
+	}
 	// If samples from a new timestamp finalize current values by moving them to previous
 	if timestamp.After(a.currentTime) {
 		// update state and reset current
