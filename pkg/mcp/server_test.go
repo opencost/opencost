@@ -733,6 +733,51 @@ func TestGenerateQueryID(t *testing.T) {
 	assert.Contains(t, id1, "query-")
 }
 
+func TestTransformAllocationSet_CostComponentsAddUpToTotal(t *testing.T) {
+	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+
+	alloc := &opencost.Allocation{
+		Name:                       "ns-lb",
+		Start:                      start,
+		End:                        end,
+		CPUCost:                    10,
+		CPUCostAdjustment:          -1,
+		GPUCost:                    20,
+		GPUCostAdjustment:          2,
+		RAMCost:                    5,
+		RAMCostAdjustment:          -0.5,
+		NetworkCost:                3,
+		NetworkCostAdjustment:      0.25,
+		LoadBalancerCost:           4,
+		LoadBalancerCostAdjustment: 1,
+		SharedCost:                 6,
+		ExternalCost:               7,
+		PVCostAdjustment:           0.5,
+		PVs: opencost.PVAllocations{
+			opencost.PVKey{Cluster: "cluster-1", Name: "pv-1"}: {Cost: 1.5},
+		},
+	}
+
+	result := transformAllocationSet(opencost.NewAllocationSet(start, end, alloc))
+	require.Len(t, result.Allocations["allocations"].Allocations, 1)
+	got := result.Allocations["allocations"].Allocations[0]
+
+	assert.Equal(t, 9.0, got.CPUCost)
+	assert.Equal(t, 22.0, got.GPUCost)
+	assert.Equal(t, 4.5, got.RAMCost)
+	assert.Equal(t, 2.0, got.PVCost)
+	assert.Equal(t, 3.25, got.NetworkCost)
+	assert.Equal(t, 5.0, got.LoadBalancerCost)
+	assert.Equal(t, 6.0, got.SharedCost)
+	assert.Equal(t, 7.0, got.ExternalCost)
+	assert.Equal(t, alloc.TotalCost(), got.TotalCost)
+
+	sum := got.CPUCost + got.GPUCost + got.RAMCost + got.PVCost + got.NetworkCost +
+		got.LoadBalancerCost + got.SharedCost + got.ExternalCost
+	assert.InDelta(t, got.TotalCost, sum, 1e-9)
+}
+
 func TestTransformAllocationSet_NilInput(t *testing.T) {
 	result := transformAllocationSet(nil)
 
