@@ -1,6 +1,7 @@
 package aggregator
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
@@ -32,6 +33,21 @@ func (a *maxOverTimeAggregator) Update(value float64, timestamp time.Time, addit
 	if value > a.max {
 		a.max = value
 	}
+}
+
+func (a *maxOverTimeAggregator) Merge(next MetricAggregator) error {
+	n, ok := next.(*maxOverTimeAggregator)
+	if !ok {
+		return fmt.Errorf("cannot merge %T into %T", next, a)
+	}
+	n.lock.Lock()
+	nextMax := n.max
+	n.lock.Unlock()
+
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	a.max = max(a.max, nextMax)
+	return nil
 }
 
 func (a *maxOverTimeAggregator) Value() []MetricValue {

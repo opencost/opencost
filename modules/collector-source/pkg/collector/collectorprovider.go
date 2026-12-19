@@ -2,6 +2,7 @@ package collector
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -22,30 +23,131 @@ type StoreProvider interface {
 type repoStoreProvider struct {
 	repo      *metric.MetricRepository
 	intervals map[string]util.Interval
+	// resolutions is ordered from the longest interval to the shortest.
+	resolutions []*util.Resolution
 }
 
 func newRepoStoreProvider(repo *metric.MetricRepository, resoluationConfigs []util.ResolutionConfiguration) *repoStoreProvider {
 	intervals := make(map[string]util.Interval)
+	var resolutions []*util.Resolution
 	for _, resConf := range resoluationConfigs {
 		interval, err := util.NewInterval(resConf.Interval)
 		if err != nil {
 			continue
 		}
 		intervals[resConf.Interval] = interval
+		resolution, err := util.NewResolution(resConf)
+		if err != nil {
+			continue
+		}
+		resolutions = append(resolutions, resolution)
 	}
+	// Any fixed time works for comparing interval lengths.
+	var reference time.Time
+	slices.SortFunc(resolutions, func(a, b *util.Resolution) int {
+		aEnd := intervals[a.Interval()].Add(reference, 1)
+		bEnd := intervals[b.Interval()].Add(reference, 1)
+		return bEnd.Compare(aEnd)
+	})
 	return &repoStoreProvider{
-		repo:      repo,
-		intervals: intervals,
+		repo:        repo,
+		intervals:   intervals,
+		resolutions: resolutions,
 	}
 }
 
 func (r *repoStoreProvider) GetStore(start, end time.Time) metric.MetricStore {
+	if stores, ok := r.getTilingStores(start, end); ok {
+		switch len(stores) {
+		case 0:
+			return nil
+		case 1:
+			return stores[0]
+		default:
+			return metric.NewMergedMetricStore(stores)
+		}
+	}
+
 	resKey, start := r.getStoreKeys(start, end)
 	store, err := r.repo.GetCollector(resKey, start)
 	if err != nil {
 		log.Debugf("failed to get Store for window '%s - %s': %s", start, end, err)
 	}
 	return store
+}
+
+// getTilingStores returns the stores of the retained blocks that cover the window exactly, or as far as stored data
+// reaches, preferring the longest blocks that fit. It returns false when no retained blocks can cover it, such as
+// when its edges are not on block boundaries.
+func (r *repoStoreProvider) getTilingStores(start, end time.Time) ([]metric.MetricStore, bool) {
+	if !start.Before(end) {
+		return nil, false
+	}
+	blocks, ok := r.tile(start, end, r.coverageEnd(), nil, map[int64]bool{})
+	if !ok {
+		return nil, false
+	}
+	var stores []metric.MetricStore
+	for _, b := range blocks {
+		// A retained block without a store recorded nothing, so it adds nothing to the window.
+		if store, err := r.repo.GetCollector(b.resolution.Interval(), b.start); err == nil {
+			stores = append(stores, store)
+		}
+	}
+	return stores, true
+}
+
+// coverageEnd returns the end of the latest block that has a store, at any resolution.
+func (r *repoStoreProvider) coverageEnd() time.Time {
+	var end time.Time
+	for key, starts := range r.repo.Coverage() {
+		interval, ok := r.intervals[key]
+		if !ok {
+			continue
+		}
+		for _, start := range starts {
+			if blockEnd := interval.Add(start, 1); blockEnd.After(end) {
+				end = blockEnd
+			}
+		}
+	}
+	return end
+}
+
+type block struct {
+	resolution *util.Resolution
+	start      time.Time
+}
+
+// tile returns path followed by retained blocks, in order, that cover the time from blockStart to end exactly, trying
+// longer blocks first. The longest block that fits can leave a remainder that no block covers when the intervals do
+// not divide one another, such as 3h and 2h, so each shorter block is tried in turn. untileable records, by Unix
+// nanoseconds, the starts already found to have no tiling, so that each is searched once.
+func (r *repoStoreProvider) tile(blockStart, end, dataEnd time.Time, path []block, untileable map[int64]bool) ([]block, bool) {
+	// No block from dataEnd on holds data, so the rest of the window needs no blocks. Stopping there keeps a window
+	// that reaches years into the future from being searched block by block.
+	if blockStart.Equal(end) || !blockStart.Before(dataEnd) {
+		return path, true
+	}
+	if untileable[blockStart.UnixNano()] {
+		return nil, false
+	}
+	for _, resolution := range r.resolutions {
+		interval := r.intervals[resolution.Interval()]
+		if !interval.Truncate(blockStart).Equal(blockStart) || blockStart.Before(resolution.Limit()) {
+			continue
+		}
+		blockEnd := interval.Add(blockStart, 1)
+		if blockEnd.After(end) {
+			continue
+		}
+		// A failed attempt's blocks are overwritten by the next attempt's, so the path is built once, in place.
+		if tiled, ok := r.tile(blockEnd, end, dataEnd, append(path, block{resolution: resolution, start: blockStart}), untileable); ok {
+			return tiled, true
+		}
+	}
+	untileable[blockStart.UnixNano()] = true
+	return nil, false
 }
 
 // getStoreKeys compares the given start and end against each resolution by truncating the start time and
