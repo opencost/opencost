@@ -154,6 +154,16 @@ func TestParseInferenceCostTimeseriesRequest_MissingAccumulate(t *testing.T) {
 	}
 }
 
+func TestParseInferenceCostTimeseriesRequest_RejectsAll(t *testing.T) {
+	_, err := ParseInferenceCostTimeseriesRequest(makeQP(map[string]string{
+		"window":     validWindowStr(),
+		"accumulate": "all",
+	}))
+	if err == nil {
+		t.Fatal("expected error for accumulate=all on the timeseries endpoint, got nil")
+	}
+}
+
 func TestParseInferenceCostTimeseriesRequest_Valid(t *testing.T) {
 	req, err := ParseInferenceCostTimeseriesRequest(makeQP(map[string]string{
 		"window":     validWindowStr(),
@@ -167,5 +177,17 @@ func TestParseInferenceCostTimeseriesRequest_Valid(t *testing.T) {
 	}
 	if req.Step != time.Hour {
 		t.Errorf("Step = %s, want 1h", req.Step)
+	}
+}
+
+func TestParseInferenceCostRequest_WindowOverLimit(t *testing.T) {
+	t.Setenv("MAX_QUERY_WINDOW", "30d")
+
+	if _, err := ParseInferenceCostRequest(makeQP(map[string]string{"window": validWindowStr()})); err != nil {
+		t.Fatalf("a 1d window must be accepted: %v", err)
+	}
+	_, err := ParseInferenceCostRequest(makeQP(map[string]string{"window": "2020-01-01T00:00:00Z,2024-01-01T00:00:00Z"}))
+	if err == nil {
+		t.Fatal("a multi-year window must be rejected")
 	}
 }

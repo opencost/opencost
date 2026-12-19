@@ -131,20 +131,8 @@ func (s3si *S3SelectIntegration) GetCloudCost(
 
 	// Determine which columns are user-defined tags and add those to the list
 	// of columns to query.
-	userLabelColumns := []string{}
-	awsLabelColumns := []string{}
-	for column := range allColumns {
-		if strings.HasPrefix(column, S3SelectUserLabelPrefix) {
-			quotedTag := fmt.Sprintf(`s."%s"`, column)
-			selectColumns = append(selectColumns, quotedTag)
-			userLabelColumns = append(userLabelColumns, quotedTag)
-		}
-		if strings.HasPrefix(column, S3SelectAWSLabelPrefix) {
-			quotedTag := fmt.Sprintf(`s."%s"`, column)
-			selectColumns = append(selectColumns, quotedTag)
-			awsLabelColumns = append(awsLabelColumns, quotedTag)
-		}
-	}
+	tagSelectColumns, userLabelColumns, awsLabelColumns := s3SelectTagColumns(s3si.Key(), allColumns)
+	selectColumns = append(selectColumns, tagSelectColumns...)
 
 	// Build map of query columns to use for parsing query
 	columnIndexes := map[string]int{}
@@ -185,6 +173,31 @@ func (s3si *S3SelectIntegration) GetCloudCost(
 	}
 
 	return ccsr, nil
+}
+
+// s3SelectTagColumns returns the quoted CUR tag columns found in allColumns: all of them, the user tag columns and
+// the AWS tag columns. Header names come from the CUR file, so a name that is not a valid tag column is skipped
+// instead of being interpolated into the query.
+func s3SelectTagColumns(key string, allColumns map[string]struct{}) (all, user, awsTags []string) {
+	for column := range allColumns {
+		isUser := strings.HasPrefix(column, S3SelectUserLabelPrefix)
+		isAWS := strings.HasPrefix(column, S3SelectAWSLabelPrefix)
+		if !isUser && !isAWS {
+			continue
+		}
+		quotedTag, err := quoteS3SelectColumn(column)
+		if err != nil {
+			log.Warnf("S3SelectIntegration[%s]: GetCloudCost: skipping column: %s", key, err.Error())
+			continue
+		}
+		all = append(all, quotedTag)
+		if isUser {
+			user = append(user, quotedTag)
+		} else {
+			awsTags = append(awsTags, quotedTag)
+		}
+	}
+	return all, user, awsTags
 }
 
 func s3RowToCloudCost(row []string, columnIndexes map[string]int, userLabelColumns, awsLabelColumns []string) (*opencost.CloudCost, error) {

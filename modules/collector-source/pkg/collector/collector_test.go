@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/source"
+	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
 )
 
@@ -154,6 +155,50 @@ func TestPVUsedMetricCollectorsKeepOneSeriesPerPVC(t *testing.T) {
 			} else if v != want {
 				t.Errorf("%s: %s expected %v, got %v", c.name, key, want, v)
 			}
+		}
+	}
+}
+
+// TestNewDCGMInfoMetricCollectorKeepsDeviceModelAndHostname guards against a
+// regression where the DCGM info collector only kept the UUID label, so the
+// decoded device, model name and hostname were empty.
+func TestNewDCGMInfoMetricCollectorKeepsDeviceModelAndHostname(t *testing.T) {
+	now := time.Now()
+
+	store := NewOpenCostMetricStore()
+	store.Update(metric.DCGMFIDEVDECUTIL, map[string]string{
+		source.UUIDLabel:      "GPU-1",
+		source.DeviceLabel:    "nvidia0",
+		source.ModelNameLabel: "Tesla T4",
+		source.HostNameLabel:  "node-1",
+	}, 0, now, nil)
+	store.Update(metric.DCGMFIDEVDECUTIL, map[string]string{
+		source.UUIDLabel:      "GPU-2",
+		source.DeviceLabel:    "nvidia1",
+		source.ModelNameLabel: "Tesla V100",
+		source.HostNameLabel:  "node-2",
+	}, 0, now, nil)
+
+	results, err := store.Query(metric.DCGMInfoID)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected one result per GPU, got %d", len(results))
+	}
+
+	expected := map[string]source.DCGMDeviceInfoResult{
+		"GPU-1": {UUID: "GPU-1", Device: "nvidia0", ModelName: "Tesla T4", HostName: "node-1"},
+		"GPU-2": {UUID: "GPU-2", Device: "nvidia1", ModelName: "Tesla V100", HostName: "node-2"},
+	}
+	for _, r := range results {
+		got := source.DecodeDCGMDeviceInfoResult(r.ToQueryResult())
+		want, ok := expected[got.UUID]
+		if !ok {
+			t.Fatalf("unexpected UUID %q", got.UUID)
+		}
+		if *got != want {
+			t.Errorf("UUID %s: expected %+v, got %+v", got.UUID, want, *got)
 		}
 	}
 }
