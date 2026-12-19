@@ -193,3 +193,20 @@ func (pds *PrometheusDataSource) BatchDuration() time.Duration {
 func (pds *PrometheusDataSource) Resolution() time.Duration {
 	return pds.promConfig.DataResolution
 }
+
+// QueryResolution returns the effective subquery step used by Prometheus
+// allocation queries (whole minutes with a 1m minimum), matching
+// DataResolutionMinutes.
+func (pds *PrometheusDataSource) QueryResolution() time.Duration {
+	if pds.promConfig == nil {
+		return 0
+	}
+	mins := pds.promConfig.DataResolutionMinutes
+	if mins <= 0 {
+		mins = int(pds.promConfig.DataResolution.Minutes())
+		if mins <= 0 {
+			mins = 1
+		}
+	}
+	return time.Duration(mins) * time.Minute
+}

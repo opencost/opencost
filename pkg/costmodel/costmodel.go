@@ -1,7 +1,7 @@
 package costmodel
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"maps"
 	"math"
@@ -1648,6 +1648,13 @@ func measureTime(start time.Time, threshold time.Duration, name string) {
 }
 
 func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string) (*opencost.AllocationSetRange, error) {
+	return cm.QueryAllocationContext(context.Background(), window, step, aggregate, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer, accumulateBy, shareIdle, filterString)
+}
+
+// QueryAllocationContext is QueryAllocation, except that it stops computing further steps once ctx is done, so a
+// request whose response can no longer be delivered (the HTTP write deadline passed, or the client went away) does
+// not keep the server busy. The step in flight when ctx ends is allowed to finish.
+func (cm *CostModel) QueryAllocationContext(ctx context.Context, window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string) (*opencost.AllocationSetRange, error) {
 	// Validate window is legal
 	if window.IsOpen() || window.IsNegative() {
 		return nil, fmt.Errorf("illegal window: %s", window)
@@ -1657,16 +1664,34 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 	// Idle is required for proportional asset costs
 	if includeProportionalAssetResourceCosts {
 		if !includeIdle {
-			return nil, errors.New("bad request - includeIdle must be set true if includeProportionalAssetResourceCosts is true")
+			return nil, fmt.Errorf("%w - includeIdle must be set true if includeProportionalAssetResourceCosts is true", ErrBadRequest)
 		}
 		totalsStore = opencost.NewMemoryTotalsStore()
 	}
 
+	// Parse and compile the allocation filter up front so that malformed
+	// client input is rejected before any allocation or asset data is queried.
+	var apiInputCompile opencost.AllocationMatcher
+	if filterString != "" {
+		parser := allocation.NewAllocationFilterParser()
+		filterNode, err := parser.Parse(filterString)
+		if err != nil {
+			return nil, fmt.Errorf("%w - invalid filter: %w", ErrBadRequest, err)
+		}
+		compiler := opencost.NewAllocationMatchCompiler(nil)
+		apiInputCompile, err = compiler.Compile(filterNode)
+		if err != nil {
+			return nil, fmt.Errorf("%w - failed to compile filter: %w", ErrBadRequest, err)
+		}
+	}
+
 	// Begin with empty response
 	asr := opencost.NewAllocationSetRange()
-	queryWindow, err := resolveQueryWindowForAccumulate(window, accumulateBy)
+	// Bound the window that is really computed: accumulate options round it out to calendar
+	// boundaries. This also covers callers that do not go through the HTTP handlers.
+	queryWindow, err := validateAllocationQueryWindow(window, step, accumulateBy)
 	if err != nil {
-		return nil, fmt.Errorf("invalid accumulation configuration: %w", err)
+		return nil, fmt.Errorf("%w - %w", ErrBadRequest, err)
 	}
 
 	// Query for AllocationSets in increments of the given step duration,
@@ -1675,6 +1700,9 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 	stepEnd := stepStart.Add(step)
 	var isAKS bool
 	for queryWindow.End().After(stepStart) {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("allocation query stopped before %s: %w", opencost.NewClosedWindow(stepStart, stepEnd), err)
+		}
 		allocSet, err := cm.ComputeAllocation(stepStart, stepEnd)
 		if err != nil {
 			return nil, fmt.Errorf("error computing allocations for %s: %w", opencost.NewClosedWindow(stepStart, stepEnd), err)
@@ -1722,22 +1750,12 @@ func (cm *CostModel) QueryAllocation(window opencost.Window, step time.Duration,
 	}
 
 	// Apply allocation filter BEFORE aggregation if provided
-	if filterString != "" {
-		parser := allocation.NewAllocationFilterParser()
-		filterNode, err := parser.Parse(filterString)
-		if err != nil {
-			return nil, fmt.Errorf("invalid filter: %w", err)
-		}
-		compiler := opencost.NewAllocationMatchCompiler(nil)
-		matcher, err := compiler.Compile(filterNode)
-		if err != nil {
-			return nil, fmt.Errorf("failed to compile filter: %w", err)
-		}
+	if apiInputCompile != nil {
 		filteredASR := opencost.NewAllocationSetRange()
 		for _, as := range asr.Allocations {
 			filteredAS := opencost.NewAllocationSet(as.Start(), as.End())
 			for _, alloc := range as.Allocations {
-				if matcher.Matches(alloc) {
+				if apiInputCompile.Matches(alloc) {
 					filteredAS.Set(alloc)
 				}
 			}
@@ -2112,7 +2130,7 @@ func computeIdleAllocations(allocSet *opencost.AllocationSet, assetSet *opencost
 
 	if idleByNode {
 		allocTotals = opencost.ComputeAllocationTotals(allocSet, opencost.AllocationNodeProp)
-		assetTotals = opencost.ComputeAssetTotals(assetSet, true)
+		assetTotals = nodeAssetTotals(assetSet)
 	} else {
 		allocTotals = opencost.ComputeAllocationTotals(allocSet, opencost.AllocationClusterProp)
 		assetTotals = opencost.ComputeAssetTotals(assetSet, false)
@@ -2189,6 +2207,27 @@ func computeIdleAllocations(allocSet *opencost.AllocationSet, assetSet *opencost
 	}
 
 	return idleSet, nil
+}
+
+// nodeAssetTotals returns asset totals by node for node assets only. By node,
+// ComputeAssetTotals also keys each persistent volume and load balancer by its
+// own name; idle only carries node CPU, GPU and RAM cost, so those keys would
+// produce empty idle allocations whose volume or load balancer name blanks the
+// node and provider ID once idle allocations are combined.
+func nodeAssetTotals(assetSet *opencost.AssetSet) map[string]*opencost.AssetTotals {
+	assetTotals := opencost.ComputeAssetTotals(assetSet, true)
+
+	nodeKeys := make(map[string]bool, len(assetSet.Nodes))
+	for _, node := range assetSet.Nodes {
+		nodeKeys[fmt.Sprintf("%s/%s", node.Properties.Cluster, node.Properties.Name)] = true
+	}
+	for key := range assetTotals {
+		if !nodeKeys[key] {
+			delete(assetTotals, key)
+		}
+	}
+
+	return assetTotals
 }
 
 func (cm *CostModel) GetDataSource() source.OpenCostDataSource {

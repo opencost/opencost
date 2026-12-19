@@ -240,22 +240,29 @@ func getRegions(service string, subscriptionsClient subscriptions.Client, provid
 	}
 }
 
+// odataQuote escapes a value for use inside a single quoted OData string literal
+// (the filter syntax of the retail prices and rate card APIs), so a value taken
+// from config or a node label cannot close the literal and add filter terms.
+func odataQuote(v string) string {
+	return strings.ReplaceAll(v, "'", "''")
+}
+
 func buildAzureRetailPricesURL(region string, skuName string, currencyCode string) string {
 	pricingURL := "https://prices.azure.com/api/retail/prices?$skip=0"
 
 	if currencyCode != "" {
-		pricingURL += fmt.Sprintf("&currencyCode='%s'", currencyCode)
+		pricingURL += fmt.Sprintf("&currencyCode='%s'", url.QueryEscape(currencyCode))
 	}
 
 	var filterParams []string
 
 	if region != "" {
-		regionParam := fmt.Sprintf("armRegionName eq '%s'", region)
+		regionParam := fmt.Sprintf("armRegionName eq '%s'", odataQuote(region))
 		filterParams = append(filterParams, regionParam)
 	}
 
 	if skuName != "" {
-		skuNameParam := fmt.Sprintf("armSkuName eq '%s'", skuName)
+		skuNameParam := fmt.Sprintf("armSkuName eq '%s'", odataQuote(skuName))
 		filterParams = append(filterParams, skuNameParam)
 	}
 
@@ -916,6 +923,7 @@ func (az *Azure) DownloadPricingData() error {
 		credentialsConfig := NewClientCredentialsConfig(config.AzureClientID, config.AzureClientSecret, config.AzureTenantID, azureEnv)
 		a, err := credentialsConfig.Authorizer()
 		if err != nil {
+			err = sanitizeError(err, config.AzureClientSecret)
 			az.rateCardPricingError = err
 			return err
 		}
@@ -928,6 +936,7 @@ func (az *Azure) DownloadPricingData() error {
 		if err != nil {
 			a, err := auth.NewAuthorizerFromFile(azureEnv.ResourceManagerEndpoint)
 			if err != nil {
+				err = sanitizeError(err, config.AzureClientSecret)
 				az.rateCardPricingError = err
 				return err
 			}
@@ -944,7 +953,7 @@ func (az *Azure) DownloadPricingData() error {
 	providersClient := resources.NewProvidersClientWithBaseURI(azureEnv.ResourceManagerEndpoint, config.AzureSubscriptionID)
 	providersClient.Authorizer = authorizer
 
-	rateCardFilter := fmt.Sprintf("OfferDurableId eq '%s' and Currency eq '%s' and Locale eq '%s' and RegionInfo eq '%s'", config.AzureOfferDurableID, currency, locale, regionInfo)
+	rateCardFilter := fmt.Sprintf("OfferDurableId eq '%s' and Currency eq '%s' and Locale eq '%s' and RegionInfo eq '%s'", odataQuote(config.AzureOfferDurableID), odataQuote(currency), odataQuote(locale), odataQuote(regionInfo))
 
 	// create a preparer (the same way rcClient.Get() does) so that we can log the azureRateCard URL
 	log.Infof("Using azureRateCard query %s", rateCardFilter)
@@ -964,6 +973,7 @@ func (az *Azure) DownloadPricingData() error {
 	result, err := rcClient.Get(ctx, rateCardFilter)
 	if err != nil {
 		log.Warnf("Error in pricing download query from API")
+		err = sanitizeError(err, config.AzureClientSecret)
 		az.rateCardPricingError = err
 		return err
 	}
@@ -971,6 +981,7 @@ func (az *Azure) DownloadPricingData() error {
 	regions, err := getRegions("compute", sClient, providersClient, config.AzureSubscriptionID)
 	if err != nil {
 		log.Warnf("Error in pricing download regions from API")
+		err = sanitizeError(err, config.AzureClientSecret)
 		az.rateCardPricingError = err
 		return err
 	}
@@ -1518,6 +1529,7 @@ func (azr *Azure) LoadBalancerPricing() (*models.LoadBalancer, error) {
 type azurePvKey struct {
 	Labels                 map[string]string
 	StorageClass           string
+	StorageDriver          string
 	StorageClassParameters map[string]string
 	DefaultRegion          string
 	ProviderId             string
@@ -1532,9 +1544,14 @@ func (az *Azure) GetPVKey(pv *clustercache.PersistentVolume, parameters map[stri
 	if pv.Spec.AzureDisk != nil {
 		providerID = pv.Spec.AzureDisk.DiskName
 	}
+	storageDriver := ""
+	if pv.Spec.CSI != nil {
+		storageDriver = pv.Spec.CSI.Driver
+	}
 	key := &azurePvKey{
 		Labels:                 pv.Labels,
 		StorageClass:           pv.Spec.StorageClassName,
+		StorageDriver:          storageDriver,
 		StorageClassParameters: parameters,
 		DefaultRegion:          defaultRegion,
 		ProviderId:             providerID,
@@ -1558,24 +1575,58 @@ func (key *azurePvKey) resolveSKU() {
 	if key.StorageClassParameters == nil {
 		return
 	}
-	diskParam := key.StorageClassParameters["storageaccounttype"]
-	if diskParam == "" {
-		diskParam = key.StorageClassParameters["skuname"]
-	}
-	if diskParam != "" {
-		if sku, ok := resolveDiskSKU(diskParam); ok {
-			key.DiskStorageClass = sku.StorageClass
-			key.DiskRedundancy = sku.Redundancy
-			return
+
+	switch strings.ToLower(key.StorageDriver) {
+	case "file.csi.azure.com":
+		// Azure files (StorageAccount) driver
+		fileSku := key.StorageClassParameters["skuName"]
+		if fileSku == "" {
+			fileSku = key.StorageClassParameters["skuname"]
 		}
-	}
-	fileSKU := key.StorageClassParameters["skuName"]
-	if strings.EqualFold(fileSKU, "Premium_LRS") {
-		key.DiskStorageClass = AzureFilePremiumStorageClass
-		key.IsAzureFiles = true
-	} else if strings.EqualFold(fileSKU, "Standard_LRS") {
-		key.DiskStorageClass = AzureFileStandardStorageClass
-		key.IsAzureFiles = true
+		if strings.EqualFold(fileSku, "Premium_LRS") {
+			key.DiskStorageClass = AzureFilePremiumStorageClass
+			key.IsAzureFiles = true
+		} else if strings.EqualFold(fileSku, "Standard_LRS") {
+			key.DiskStorageClass = AzureFileStandardStorageClass
+			key.IsAzureFiles = true
+		}
+	case "disk.csi.azure.com":
+		// ManagedDisk driver
+		diskSku := key.StorageClassParameters["storageaccounttype"]
+		if diskSku == "" {
+			diskSku = key.StorageClassParameters["skuname"]
+		}
+		if diskSku == "" {
+			diskSku = key.StorageClassParameters["skuName"]
+		}
+		if diskSku != "" {
+			if sku, ok := resolveDiskSKU(diskSku); ok {
+				key.DiskStorageClass = sku.StorageClass
+				key.DiskRedundancy = sku.Redundancy
+				key.IsAzureFiles = false
+			}
+		}
+	default:
+		// legacy detection
+		diskParam := key.StorageClassParameters["storageaccounttype"]
+		if diskParam == "" {
+			diskParam = key.StorageClassParameters["skuname"]
+		}
+		if diskParam != "" {
+			if sku, ok := resolveDiskSKU(diskParam); ok {
+				key.DiskStorageClass = sku.StorageClass
+				key.DiskRedundancy = sku.Redundancy
+				return
+			}
+		}
+		fileSKU := key.StorageClassParameters["skuName"]
+		if strings.EqualFold(fileSKU, "Premium_LRS") {
+			key.DiskStorageClass = AzureFilePremiumStorageClass
+			key.IsAzureFiles = true
+		} else if strings.EqualFold(fileSKU, "Standard_LRS") {
+			key.DiskStorageClass = AzureFileStandardStorageClass
+			key.IsAzureFiles = true
+		}
 	}
 }
 
@@ -1652,6 +1703,7 @@ func (az *Azure) getDisks() ([]*compute.Disk, error) {
 		credentialsConfig := NewClientCredentialsConfig(config.AzureClientID, config.AzureClientSecret, config.AzureTenantID, azureEnv)
 		a, err := credentialsConfig.Authorizer()
 		if err != nil {
+			err = sanitizeError(err, config.AzureClientSecret)
 			az.rateCardPricingError = err
 			return nil, err
 		}
@@ -1664,6 +1716,7 @@ func (az *Azure) getDisks() ([]*compute.Disk, error) {
 		if err != nil {
 			a, err := auth.NewAuthorizerFromFile(azureEnv.ResourceManagerEndpoint)
 			if err != nil {
+				err = sanitizeError(err, config.AzureClientSecret)
 				az.rateCardPricingError = err
 				return nil, err
 			}
@@ -1679,7 +1732,7 @@ func (az *Azure) getDisks() ([]*compute.Disk, error) {
 
 	diskPage, err := client.List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("error getting disks: %v", err)
+		return nil, fmt.Errorf("error getting disks: %v", sanitizeError(err, config.AzureClientSecret))
 	}
 
 	for diskPage.NotDone() {
@@ -1689,7 +1742,7 @@ func (az *Azure) getDisks() ([]*compute.Disk, error) {
 		}
 		err := diskPage.NextWithContext(context.Background())
 		if err != nil {
-			return nil, fmt.Errorf("error getting next page: %v", err)
+			return nil, fmt.Errorf("error getting next page: %v", sanitizeError(err, config.AzureClientSecret))
 		}
 	}
 
@@ -1985,7 +2038,7 @@ func (az *Azure) pvPricingFromAzureKey(key *azurePvKey) (*models.PV, error) {
 	if key.IsAzureFiles || key.DiskStorageClass == AzureFilePremiumStorageClass || key.DiskStorageClass == AzureFileStandardStorageClass {
 		pricing, ok := az.Pricing[diskClassKey(region, key.DiskStorageClass)]
 		if !ok || pricing == nil || pricing.PV == nil {
-			log.Debugf("Persistent Volume pricing not found for %s: %s", key.GetStorageClass(), key.Features())
+			log.Debugf("Persistent Volume pricing not found for %s (%s): %s", key.GetStorageClass(), key.StorageDriver, key.Features())
 			return &models.PV{}, nil
 		}
 		return pricing.PV, nil
@@ -1999,7 +2052,7 @@ func (az *Azure) pvPricingFromAzureKey(key *azurePvKey) (*models.PV, error) {
 				return pricing.PV, nil
 			}
 		}
-		log.Debugf("Persistent Volume pricing not found for %s: %s", key.GetStorageClass(), key.Features())
+		log.Debugf("Persistent Volume pricing not found for %s (%s): %s", key.GetStorageClass(), key.StorageDriver, key.Features())
 		return &models.PV{}, nil
 	}
 
@@ -2011,7 +2064,7 @@ func (az *Azure) pvPricingFromAzureKey(key *azurePvKey) (*models.PV, error) {
 	if key.SizeGiB > 0 {
 		tier, ok := selectDiskTier(key.DiskStorageClass, key.SizeGiB)
 		if !ok {
-			log.Warnf("No disk tier for storage class %s size %g; falling back to class rate", key.DiskStorageClass, key.SizeGiB)
+			log.Warnf("No disk tier for storage class %s (%s) size %g; falling back to class rate", key.DiskStorageClass, key.StorageDriver, key.SizeGiB)
 			return az.pvClassFallback(region, key.DiskStorageClass, redundancy)
 		}
 		hasPrice := func(tierName string) bool {
@@ -2020,8 +2073,8 @@ func (az *Azure) pvPricingFromAzureKey(key *azurePvKey) (*models.PV, error) {
 		}
 		pricedTier, ok := pickSizedOrLargerAvailableTier(key.DiskStorageClass, tier.Name, hasPrice)
 		if !ok {
-			log.Warnf("Persistent Volume tier pricing not found for %s size %g (%s); falling back to class rate",
-				diskTierKey(region, key.DiskStorageClass, redundancy, tier.Name), key.SizeGiB, redundancy)
+			log.Warnf("Persistent Volume tier pricing not found for %s (%s) size %g (%s); falling back to class rate",
+				diskTierKey(region, key.DiskStorageClass, redundancy, tier.Name), key.StorageDriver, key.SizeGiB, redundancy)
 			return az.pvClassFallback(region, key.DiskStorageClass, redundancy)
 		}
 		if pricedTier.Name != tier.Name {
@@ -2031,8 +2084,8 @@ func (az *Azure) pvPricingFromAzureKey(key *azurePvKey) (*models.PV, error) {
 		tierKey := diskTierKey(region, key.DiskStorageClass, redundancy, pricedTier.Name)
 		hourly, ok := az.managedDiskTierHourly[tierKey]
 		if !ok {
-			log.Warnf("Persistent Volume tier pricing not found for %s size %g (%s); falling back to class rate",
-				tierKey, key.SizeGiB, redundancy)
+			log.Warnf("Persistent Volume tier pricing not found for %s (%s) size %g (%s); falling back to class rate",
+				tierKey, key.StorageDriver, key.SizeGiB, redundancy)
 			return az.pvClassFallback(region, key.DiskStorageClass, redundancy)
 		}
 		rate := effectiveGiBHourRateFromHourly(hourly, key.SizeGiB)

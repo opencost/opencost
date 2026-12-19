@@ -1,9 +1,15 @@
 extraScrapeConfigs: |
   - job_name: opencost
+    # Required: OpenCost series carry their own namespace, pod, container and job labels (for
+    # example job_info's Kubernetes Job name). Without honor_labels Prometheus renames them to
+    # exported_<label> and replaces them with the scrape target's labels, which breaks allocation
+    # queries. The target is the OpenCost exporter itself, not an untrusted endpoint.
     honor_labels: true
     scrape_interval: 1m
     scrape_timeout: 10s
     metrics_path: /metrics
+    # shortcut: the OpenCost exporter serves plain HTTP on 9003. If it is fronted by a
+    # TLS-terminating proxy or mesh, switch to `scheme: https` and add a `tls_config`.
     scheme: http
     dns_sd_configs:
     - names:

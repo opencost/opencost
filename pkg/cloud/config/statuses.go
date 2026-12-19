@@ -84,7 +84,7 @@ func (s *Status) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 
 	fmap := f.(map[string]interface{})
@@ -144,12 +144,13 @@ func (s *Status) UnmarshalJSON(b []byte) error {
 	// convert the interface back to a []Byte so that it can be unmarshalled into the correct type
 	fBin, err := json.Marshal(configAny)
 	if err != nil {
-		return fmt.Errorf("Status: UnmarshalJSON: could not marshal value %v: %w", f, err)
+		return fmt.Errorf("Status: UnmarshalJSON: could not marshal value: %w", cloud.RedactJSONError(err))
 	}
 
 	err = json.Unmarshal(fBin, config)
 	if err != nil {
-		return fmt.Errorf("Status: UnmarshalJSON: failed to unmarshal into Configuration type %T from value %v: %w", config, f, err)
+		// the value is left out of the message: it holds the credentials
+		return fmt.Errorf("Status: UnmarshalJSON: failed to unmarshal into Configuration type %T: %w", config, cloud.RedactJSONError(err))
 	}
 
 	// Set Values

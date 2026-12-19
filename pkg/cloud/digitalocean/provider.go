@@ -6,7 +6,6 @@ import (
 	"io"
 	"math"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 	"github.com/digitalocean/godo"
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/util"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/env"
 )
@@ -234,69 +234,65 @@ func (do *DOKS) fetchPricingData() (*DOResponse, error) {
 
 // DO Node
 type doksKey struct {
-	Labels     map[string]string
-	ProviderID string
+	InstanceType string
+	Arch         string
+	CPU          string
+	RAM          string
+	ProviderID   string
 }
 
 func (do *DOKS) GetKey(labels map[string]string, n *clustercache.Node) models.Key {
+	instanceType, _ := util.GetInstanceType(labels)
+	arch, _ := util.GetArchType(labels)
+
+	cpu := labels["node.opencost.io/cpu"]
+	ram := labels["node.opencost.io/ram"]
+
 	var providerID string
 	if n != nil {
 		providerID = n.SpecProviderID
-		if providerID != "" {
-			labels["providerID"] = providerID
-		}
 
 		cpuQty := n.Status.Capacity["cpu"]
 		cpuCores := cpuQty.MilliValue() / 1000
-		labels["node.opencost.io/cpu"] = fmt.Sprintf("%d", cpuCores)
+		cpu = fmt.Sprintf("%d", cpuCores)
 		log.Debugf("Set label 'node.opencost.io/cpu' = %d", cpuCores)
 
 		memQty := n.Status.Capacity["memory"]
 		memGiB := int(math.Ceil(float64(memQty.Value()) / (1024 * 1024 * 1024)))
-		labels["node.opencost.io/ram"] = fmt.Sprintf("%d", memGiB)
+		ram = fmt.Sprintf("%d", memGiB)
 		log.Debugf("Set label 'node.opencost.io/ram' = %d", memGiB)
-
 	}
 
 	return &doksKey{
-		Labels:     labels,
-		ProviderID: providerID,
+		InstanceType: instanceType,
+		Arch:         arch,
+		CPU:          cpu,
+		RAM:          ram,
+		ProviderID:   providerID,
 	}
 }
 
 func (k *doksKey) ID() string {
-	if it, ok := k.Labels["node.kubernetes.io/instance-type"]; ok {
-		return it
+	if k.InstanceType == "" {
+		log.Debugf("doksKey: missing instance-type (arch=%s, cpu=%s, ram=%s)", k.Arch, k.CPU, k.RAM)
 	}
-	if it, ok := k.Labels["beta.kubernetes.io/instance-type"]; ok {
-		return it
-	}
-	log.Debugf("doksKey: missing instance-type. Labels: %+v", k.Labels)
-	return ""
+	return k.InstanceType
 }
 
 func (k *doksKey) Features() string {
-	features := map[string]string{}
-
-	for _, label := range []string{
-		"node.kubernetes.io/instance-type",
-		"beta.kubernetes.io/instance-type",
-		"kubernetes.io/arch",
-		"beta.kubernetes.io/arch",
-		"node.opencost.io/ram",
-		"node.opencost.io/cpu",
-	} {
-		if val, ok := k.Labels[label]; ok {
-			features[label] = val
-		}
-	}
-
 	var parts []string
-	for k, v := range features {
-		parts = append(parts, fmt.Sprintf("%s=%s", k, v))
+	if k.Arch != "" {
+		parts = append(parts, fmt.Sprintf("kubernetes.io/arch=%s", k.Arch))
 	}
-
-	sort.Strings(parts)
+	if k.InstanceType != "" {
+		parts = append(parts, fmt.Sprintf("node.kubernetes.io/instance-type=%s", k.InstanceType))
+	}
+	if k.CPU != "" {
+		parts = append(parts, fmt.Sprintf("node.opencost.io/cpu=%s", k.CPU))
+	}
+	if k.RAM != "" {
+		parts = append(parts, fmt.Sprintf("node.opencost.io/ram=%s", k.RAM))
+	}
 	return strings.Join(parts, ",")
 }
 
@@ -313,13 +309,7 @@ func (k *doksKey) GPUType() string {
 }
 
 func (k *doksKey) String() string {
-	if instanceType, ok := k.Labels["node.kubernetes.io/instance-type"]; ok {
-		return instanceType
-	}
-	if instanceType, ok := k.Labels["beta.kubernetes.io/instance-type"]; ok {
-		return instanceType
-	}
-	return ""
+	return k.InstanceType
 }
 
 func (k *doksKey) GPUCount() int {

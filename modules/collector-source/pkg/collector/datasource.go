@@ -77,6 +77,7 @@ func NewCollectorDataSource(
 			store,
 			resolutions,
 			updater,
+			config.RestoreWorkers,
 		)
 		if err != nil {
 			log.Errorf("failed to initialize the walinator: %s", err.Error())

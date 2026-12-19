@@ -708,6 +708,60 @@ func TestParse_Window(t *testing.T) {
 		t.Fatalf(`expect: window end to be %s; actual: %s`, expectedEnd, win.end)
 	}
 }
+
+// Every unit accepted by the offset part of a "<duration> offset <offset>"
+// window must shift the end of the window back by exactly that much time.
+func TestParse_WindowDurationOffset(t *testing.T) {
+	now := time.Date(2024, time.May, 3, 8, 1, 4, 6, time.UTC)
+
+	testCases := []struct {
+		window        string
+		expectedStart time.Time
+		expectedEnd   time.Time
+	}{
+		{
+			window:        "1d offset 30m",
+			expectedStart: now.Add(-24*time.Hour - 30*time.Minute),
+			expectedEnd:   now.Add(-30 * time.Minute),
+		},
+		{
+			window:        "1d offset 2h",
+			expectedStart: now.Add(-24*time.Hour - 2*time.Hour),
+			expectedEnd:   now.Add(-2 * time.Hour),
+		},
+		{
+			window:        "1d offset 3d",
+			expectedStart: now.Add(-24*time.Hour - 3*24*time.Hour),
+			expectedEnd:   now.Add(-3 * 24 * time.Hour),
+		},
+		{
+			window:        "1d offset 1w",
+			expectedStart: now.Add(-24*time.Hour - 7*24*time.Hour),
+			expectedEnd:   now.Add(-7 * 24 * time.Hour),
+		},
+		{
+			window:        "1w offset 2w",
+			expectedStart: now.Add(-7*24*time.Hour - 14*24*time.Hour),
+			expectedEnd:   now.Add(-14 * 24 * time.Hour),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.window, func(t *testing.T) {
+			win, err := parseWindow(tc.window, now)
+			if err != nil {
+				t.Fatalf(`unexpected error parsing "%s": %s`, tc.window, err)
+			}
+			if !win.start.Equal(tc.expectedStart) {
+				t.Errorf(`expect: window start to be %s; actual: %s`, tc.expectedStart, win.start)
+			}
+			if !win.end.Equal(tc.expectedEnd) {
+				t.Errorf(`expect: window end to be %s; actual: %s`, tc.expectedEnd, win.end)
+			}
+		})
+	}
+}
+
 func TestWindow_Duration(t *testing.T) {
 	// Set-up and tear-down
 	thanosEnabled := env.GetBool(ThanosEnabledEnvVarName, false)
@@ -1641,5 +1695,80 @@ func TestWindow_getWeeklyWindows_partialWeekAfterSundayMidnight(t *testing.T) {
 		if !actual[i].Equal(expectedWindow) {
 			t.Errorf("expected window %s, got %s", expectedWindow, actual[i])
 		}
+	}
+}
+
+func TestWindow_ValidateQueryBounds(t *testing.T) {
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	closed := func(d time.Duration) Window { return NewClosedWindow(start, start.Add(d)) }
+	day := 24 * time.Hour
+
+	t.Setenv(env.MaxQueryWindowEnvVar, "30d")
+	t.Setenv(env.MaxQueryStepsEnvVar, "100")
+
+	end := start.Add(day)
+	tests := []struct {
+		name    string
+		window  Window
+		step    time.Duration
+		wantErr bool
+	}{
+		{"1d no step", closed(day), 0, false},
+		{"exactly max window", closed(30 * day), 0, false},
+		{"over max window", closed(30*day + time.Second), 0, true},
+		{"open end", NewWindow(&start, nil), 0, true},
+		{"open start", NewWindow(nil, &end), 0, true},
+		{"empty window", NewWindow(nil, nil), 0, true},
+		{"negative window", NewClosedWindow(end, start), 0, true},
+		{"exactly max steps", closed(100 * time.Hour), time.Hour, false},
+		{"partial last step rounds up past max", closed(100*time.Hour + time.Minute), time.Hour, true},
+		{"one step per day", closed(30 * day), day, false},
+		{"tiny step", closed(day), time.Nanosecond, true},
+		{"step larger than window", closed(day), 7 * day, false},
+		{"oversized step on a short window", closed(time.Hour), 1000 * day, true},
+		{"step just over max window", closed(day), 30*day + time.Second, true},
+		{"step exactly max window", closed(day), 30 * day, false},
+		{"oversized step on an empty window computes nothing", closed(0), 1000 * day, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.window.ValidateQueryBounds(tt.step)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ValidateQueryBounds() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseWindowUTCRejectsInvalidRFC3339Windows(t *testing.T) {
+	cases := []string{
+		"2020-13-01T00:00:00Z,2020-04-03T00:00:00Z",
+		"2024-02-30T00:00:00Z,2024-03-01T00:00:00Z",
+		"2020-04-01T24:00:00Z,2020-04-03T00:00:00Z",
+		"junk2020-04-01T00:00:00Z,2020-04-03T00:00:00Z",
+		"2020-04-01T00:00:00Z,2020-04-03T00:00:00Zjunk",
+		"2020-04-01T00:00:00Z,2020-04-03T00:00:00Z,2020-04-05T00:00:00Z",
+	}
+
+	for _, window := range cases {
+		t.Run(window, func(t *testing.T) {
+			parsed, err := ParseWindowUTC(window)
+			if err == nil {
+				t.Fatalf("expected an error for window %q, got %s", window, parsed)
+			}
+		})
+	}
+}
+
+func TestWindow_ValidateQueryBounds_Defaults(t *testing.T) {
+	t.Setenv(env.MaxQueryWindowEnvVar, "")
+	t.Setenv(env.MaxQueryStepsEnvVar, "")
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	if err := NewClosedWindow(start, start.Add(365*24*time.Hour)).ValidateQueryBounds(time.Hour); err != nil {
+		t.Errorf("one year of hourly steps should be allowed by default: %v", err)
+	}
+	if err := NewClosedWindow(start, start.Add(400*24*time.Hour)).ValidateQueryBounds(24 * time.Hour); err == nil {
+		t.Error("400d window should exceed the default maximum")
 	}
 }
