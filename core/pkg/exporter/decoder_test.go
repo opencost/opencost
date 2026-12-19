@@ -1,8 +1,11 @@
 package exporter
 
 import (
+	"bytes"
 	"compress/gzip"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/storage"
 
 	"github.com/opencost/bingen/pkg/util"
+	"github.com/opencost/opencost/core/pkg/util/compressutil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"google.golang.org/protobuf/proto"
 )
@@ -421,5 +425,24 @@ func testDecoder[T any](t *testing.T, decoder Decoder[T], testCases []decoderTes
 				t.Errorf("Decoder() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestGzipDecoderRejectsOversizedInput(t *testing.T) {
+	t.Setenv("MAX_DECOMPRESSED_BYTES", "1024")
+
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if _, err := w.Write([]byte(`{"pad":"` + strings.Repeat("a", 4096) + `"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	decoder := GetGzipDecoder[map[string]string](JSONDecoder)
+	_, err := decoder(buf.Bytes())
+	if !errors.Is(err, compressutil.ErrDecompressedSizeExceeded) {
+		t.Fatalf("expected ErrDecompressedSizeExceeded, got %v", err)
 	}
 }

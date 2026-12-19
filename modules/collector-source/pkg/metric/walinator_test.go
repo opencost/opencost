@@ -1,15 +1,18 @@
 package metric
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/exporter"
 	"github.com/opencost/opencost/core/pkg/storage"
+	"github.com/opencost/opencost/core/pkg/util/compressutil"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
@@ -497,5 +500,22 @@ func Test_deserializeUpdateSet(t *testing.T) {
 				t.Errorf("deserializeUpdateSet() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func Test_deserializeUpdateSet_rejectsOversizedGzip(t *testing.T) {
+	t.Setenv("MAX_DECOMPRESSED_BYTES", "64")
+
+	updateSet := &UpdateSet{
+		Updates: []Update{{Name: TestMetric, Labels: map[string]string{"test": strings.Repeat("x", 256)}, Value: 1}},
+	}
+	b, err := exporter.NewGZipEncoder(exporter.NewJSONEncoder[UpdateSet]()).Encode(updateSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = deserializeUpdateSet("json.gz", b)
+	if !errors.Is(err, compressutil.ErrDecompressedSizeExceeded) {
+		t.Fatalf("expected ErrDecompressedSizeExceeded, got %v", err)
 	}
 }

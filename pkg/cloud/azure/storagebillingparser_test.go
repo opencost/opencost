@@ -3,12 +3,14 @@ package azure
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/util/compressutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -622,4 +624,20 @@ func TestAzureStorageBillingParser_getClientChecksHost(t *testing.T) {
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "not base64 !!!")
 	})
+}
+
+func TestAzureStorageBillingParser_processStreamBillingData_sizeLimit(t *testing.T) {
+	data, err := os.ReadFile(valueCasesPath + "test_azure_billing.csv.gz")
+	if err != nil {
+		t.Fatalf("Failed to read test file: %v", err)
+	}
+	t.Setenv("MAX_DECOMPRESSED_BYTES", "100")
+
+	asbp := &AzureStorageBillingParser{}
+	start := time.Date(2024, 10, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 11, 30, 0, 0, 0, 0, time.UTC)
+	err = asbp.processStreamBillingData(bytes.NewReader(data), "test_azure_billing.csv.gz", start, end, func(*BillingRowValues) error { return nil })
+	if !errors.Is(err, compressutil.ErrDecompressedSizeExceeded) {
+		t.Fatalf("expected ErrDecompressedSizeExceeded, got %v", err)
+	}
 }

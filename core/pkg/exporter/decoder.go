@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/opencost/opencost/core/pkg/util/compressutil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"google.golang.org/protobuf/proto"
 )
@@ -81,7 +82,7 @@ func GetGzipDecoder[T any](decoder Decoder[T]) Decoder[T] {
 
 			}
 			defer reader.Close()
-			decompressed, err := io.ReadAll(reader)
+			decompressed, err := compressutil.ReadAll(reader, compressutil.MaxDecompressedBytes())
 			if err != nil {
 				return nil, fmt.Errorf("failed to read decompressed gzip: %w", err)
 			}

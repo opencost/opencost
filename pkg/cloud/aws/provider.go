@@ -2,7 +2,6 @@ package aws
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/csv"
 	"errors"
@@ -29,6 +28,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util"
+	"github.com/opencost/opencost/core/pkg/util/compressutil"
 	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
@@ -2721,7 +2721,6 @@ func (aws *AWS) parseSpotData(bucket string, prefix string, projectID string, re
 	if err != nil {
 		return nil, err
 	}
-	fieldsPerRecord := len(header)
 
 	spots := make(map[string]*spotInfo)
 	for _, key := range keys {
@@ -2748,64 +2747,9 @@ func (aws *AWS) parseSpotData(bucket string, prefix string, projectID string, re
 
 		r := bytes.NewReader(buf.Bytes())
 
-		gr, err := gzip.NewReader(r)
-		if err != nil {
-			return nil, err
+		if err := decodeSpotFeed(r, header, spots); err != nil {
+			return nil, fmt.Errorf("reading spot data feed %s: %w", awsSDK.ToString(key), err)
 		}
-
-		csvReader := csv.NewReader(gr)
-		csvReader.Comma = '\t'
-		csvReader.FieldsPerRecord = fieldsPerRecord
-
-		dec, err := csvutil.NewDecoder(csvReader, header...)
-		if err != nil {
-			return nil, err
-		}
-
-		var foundVersion string
-		for {
-			spot := spotInfo{}
-			err := dec.Decode(&spot)
-			csvParseErr, isCsvParseErr := err.(*csv.ParseError)
-			if err == io.EOF {
-				break
-			} else if err == csvutil.ErrFieldCount || (isCsvParseErr && csvParseErr.Err == csv.ErrFieldCount) {
-				rec := dec.Record()
-				// the first two "Record()" will be the comment lines
-				// and they show up as len() == 1
-				// the first of which is "#Version"
-				// the second of which is "#Fields: "
-				if len(rec) != 1 {
-					log.Infof("Expected %d spot info fields but received %d: %s", fieldsPerRecord, len(rec), rec)
-					continue
-				}
-				if len(foundVersion) == 0 {
-					spotFeedVersion := rec[0]
-					log.Debugf("Spot feed version is \"%s\"", spotFeedVersion)
-					matches := versionRx.FindStringSubmatch(spotFeedVersion)
-					if matches != nil {
-						foundVersion = matches[1]
-						if foundVersion != supportedSpotFeedVersion {
-							log.Infof("Unsupported spot info feed version: wanted \"%s\" got \"%s\"", supportedSpotFeedVersion, foundVersion)
-							break
-						}
-					}
-					continue
-				} else if strings.Index(rec[0], "#") == 0 {
-					continue
-				} else {
-					log.Infof("skipping non-TSV line: %s", rec)
-					continue
-				}
-			} else if err != nil {
-				log.Warnf("Error during spot info decode: %+v", err)
-				continue
-			}
-
-			log.DedupedInfof(5, "Found spot info for: %s", spot.InstanceID)
-			spots[spot.InstanceID] = &spot
-		}
-		gr.Close()
 	}
 	return spots, nil
 }
@@ -2853,4 +2797,85 @@ func parseRegionFromAZ(zone string) string {
 		region = regionRx.FindString(zone)
 	}
 	return region
+}
+
+// decodeSpotFeed returns read errors instead of skipping them: csv repeats the
+// same read error on every call, so skipping it would loop forever.
+func decodeSpotFeed(r io.Reader, header []string, spots map[string]*spotInfo) error {
+	gr, err := compressutil.NewGzipReader(r, compressutil.MaxDecompressedBytes())
+	if err != nil {
+		return err
+	}
+	defer gr.Close()
+
+	src := &readErrRecorder{r: gr}
+	csvReader := csv.NewReader(src)
+	csvReader.Comma = '\t'
+	csvReader.FieldsPerRecord = len(header)
+
+	dec, err := csvutil.NewDecoder(csvReader, header...)
+	if err != nil {
+		return err
+	}
+
+	var foundVersion string
+	for {
+		spot := spotInfo{}
+		err := dec.Decode(&spot)
+		csvParseErr, isCsvParseErr := err.(*csv.ParseError)
+		if err == io.EOF {
+			break
+		} else if err == csvutil.ErrFieldCount || (isCsvParseErr && csvParseErr.Err == csv.ErrFieldCount) {
+			rec := dec.Record()
+			// the first two "Record()" will be the comment lines
+			// and they show up as len() == 1
+			// the first of which is "#Version"
+			// the second of which is "#Fields: "
+			if len(rec) != 1 {
+				log.Infof("Expected %d spot info fields but received %d: %s", len(header), len(rec), rec)
+				continue
+			}
+			if len(foundVersion) == 0 {
+				spotFeedVersion := rec[0]
+				log.Debugf("Spot feed version is \"%s\"", spotFeedVersion)
+				matches := versionRx.FindStringSubmatch(spotFeedVersion)
+				if matches != nil {
+					foundVersion = matches[1]
+					if foundVersion != supportedSpotFeedVersion {
+						log.Infof("Unsupported spot info feed version: wanted \"%s\" got \"%s\"", supportedSpotFeedVersion, foundVersion)
+						break
+					}
+				}
+				continue
+			} else if strings.Index(rec[0], "#") == 0 {
+				continue
+			} else {
+				log.Infof("skipping non-TSV line: %s", rec)
+				continue
+			}
+		} else if err != nil {
+			if src.err != nil {
+				return src.err
+			}
+			log.Warnf("Error during spot info decode: %+v", err)
+			continue
+		}
+
+		log.DedupedInfof(5, "Found spot info for: %s", spot.InstanceID)
+		spots[spot.InstanceID] = &spot
+	}
+	return nil
+}
+
+type readErrRecorder struct {
+	r   io.Reader
+	err error
+}
+
+func (r *readErrRecorder) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if err != nil && err != io.EOF && r.err == nil {
+		r.err = err
+	}
+	return n, err
 }

@@ -32,6 +32,8 @@ const (
 
 	MaxQueryWindowEnvVar = "MAX_QUERY_WINDOW" // duration: longest window an API query may span
 	MaxQueryStepsEnvVar  = "MAX_QUERY_STEPS"  // int: most steps (window / step) an API query may produce
+
+	MaxDecompressedBytesEnvVar = "MAX_DECOMPRESSED_BYTES" // int: largest size gzip input may decompress to
 )
 
 const (
@@ -40,6 +42,8 @@ const (
 	// DefaultMaxQuerySteps is the most steps an API query may produce unless MAX_QUERY_STEPS says otherwise.
 	// It admits one year of hourly steps (8784).
 	DefaultMaxQuerySteps = 9000
+
+	DefaultMaxDecompressedBytes int64 = 4 << 30
 )
 
 // GetAPIPort returns the environment variable value for APIPortEnvVar which
@@ -112,6 +116,14 @@ func GetMaxQueryWindow() time.Duration {
 		return DefaultMaxQueryWindow
 	}
 	return d
+}
+
+func GetMaxDecompressedBytes() int64 {
+	n := GetInt64(MaxDecompressedBytesEnvVar, DefaultMaxDecompressedBytes)
+	if n <= 0 {
+		return DefaultMaxDecompressedBytes
+	}
+	return n
 }
 
 // GetMaxQuerySteps returns the most steps (window / step) an API query may produce. A value that

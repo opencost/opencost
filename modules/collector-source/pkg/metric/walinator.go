@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"fmt"
-	"io"
 	"path"
 	"runtime"
 	"sort"
@@ -15,6 +14,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/exporter/pathing"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/storage"
+	"github.com/opencost/opencost/core/pkg/util/compressutil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/core/pkg/util/worker"
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
@@ -163,7 +163,7 @@ func deserializeUpdateSet(ext string, b []byte) (*UpdateSet, error) {
 
 		}
 		defer reader.Close()
-		decompressed, err := io.ReadAll(reader)
+		decompressed, err := compressutil.ReadAll(reader, compressutil.MaxDecompressedBytes())
 		if err != nil {
 			return nil, fmt.Errorf("failed to read decompressed gzip: %w", err)
 		}
