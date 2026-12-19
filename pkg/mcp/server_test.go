@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"io"
+	"math"
 	"testing"
 	"time"
 
@@ -1826,4 +1827,35 @@ func TestQueries_RejectWindowsOverTheLimit(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "maximum of 100")
+}
+
+func TestQueryEfficiency_InvalidBufferMultiplier(t *testing.T) {
+	s := &MCPServer{}
+	ctx := context.Background()
+
+	tests := []struct {
+		name  string
+		value float64
+	}{
+		{name: "zero", value: 0},
+		{name: "negative", value: -1.0},
+		{name: "NaN", value: math.NaN()},
+		{name: "positive Inf", value: math.Inf(1)},
+		{name: "negative Inf", value: math.Inf(-1)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v := tc.value
+			_, err := s.QueryEfficiency(ctx, &OpenCostQueryRequest{
+				QueryType: EfficiencyQueryType,
+				Window:    "1d",
+				EfficiencyParams: &EfficiencyQuery{
+					EfficiencyBufferMultiplier: &v,
+				},
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "invalid efficiencyBufferMultiplier")
+		})
+	}
 }
