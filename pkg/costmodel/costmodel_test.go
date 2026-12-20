@@ -1,6 +1,7 @@
 package costmodel
 
 import (
+	"errors"
 	"math"
 	"math/rand"
 	"testing"
@@ -455,6 +456,54 @@ func TestStorageCostAnnotations(t *testing.T) {
 			assert.Equal(t, testCase.expectedCost, testCase.pv.Cost)
 		})
 	}
+}
+
+type fallbackPricingProvider struct {
+	*mockProvider
+	cfg *models.CustomPricing
+}
+
+func (p *fallbackPricingProvider) NodePricing(models.Key) (*models.Node, models.PricingMetadata, error) {
+	return nil, models.PricingMetadata{}, errors.New("pricing unavailable")
+}
+
+func (p *fallbackPricingProvider) GetConfig() (*models.CustomPricing, error) {
+	return p.cfg, nil
+}
+
+func TestGetNodeCostFallbackMarksDefaultPricing(t *testing.T) {
+	cfg := &models.CustomPricing{
+		CPU: "0.01",
+		RAM: "0.02",
+		GPU: "0.03",
+	}
+	costModel := &CostModel{
+		Provider: &fallbackPricingProvider{
+			mockProvider: &mockProvider{},
+			cfg:          cfg,
+		},
+		Cache: &clustercache.MockClusterCache{Nodes: []*clustercache.Node{
+			{
+				Name: "fallback-node",
+				Labels: map[string]string{
+					"kubernetes.io/arch": "amd64",
+				},
+			},
+		}},
+	}
+
+	nodeCost, err := costModel.GetNodeCost()
+	require.NoError(t, err)
+
+	node, ok := nodeCost["fallback-node"]
+	require.True(t, ok)
+	assert.Equal(t, models.DefaultPrices, node.PricingType)
+	assert.Equal(t, cfg.CPU, node.VCPUCost)
+	assert.Equal(t, cfg.RAM, node.RAMCost)
+
+	pmd, err := costModel.GetPricingSourceCounts()
+	require.NoError(t, err)
+	assert.Equal(t, 1, pmd.PricingTypeCounts[models.DefaultPrices])
 }
 
 func TestNodeCostAnnotations(t *testing.T) {

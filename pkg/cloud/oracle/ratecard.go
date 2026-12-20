@@ -179,10 +179,11 @@ func (rcs *RateCardStore) ForKey(key models.Key, defaultPricing DefaultPricing) 
 			vcpuCost = fmt.Sprintf("%f", vcpuFloat)
 		}
 		node = &models.Node{
-			Cost:     fmt.Sprintf("%f", totalCost),
-			VCPUCost: vcpuCost,
-			RAM:      defaultPricing.Memory,
-			GPU:      defaultPricing.GPU,
+			Cost:        fmt.Sprintf("%f", totalCost),
+			VCPUCost:    vcpuCost,
+			RAM:         defaultPricing.Memory,
+			GPU:         defaultPricing.GPU,
+			PricingType: models.DefaultPrices,
 		}
 	} else {
 		ocpuPrice := rcs.prices[product.OCPU].UnitPrice * cpuPriceMultiplier
