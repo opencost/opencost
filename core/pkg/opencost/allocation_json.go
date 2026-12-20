@@ -34,6 +34,7 @@ type AllocationJSON struct {
 	GPUCostAdjustment              *float64                        `json:"gpuCostAdjustment"`
 	GPUCostIdle                    *float64                        `json:"gpuCostIdle"`
 	GPUEfficiency                  *float64                        `json:"gpuEfficiency"`
+	GPUUsageAvailable              *bool                           `json:"gpuUsageAvailable"`
 	NetworkTransferBytes           *float64                        `json:"networkTransferBytes"`
 	NetworkReceiveBytes            *float64                        `json:"networkReceiveBytes"`
 	NetworkCost                    *float64                        `json:"networkCost"`
@@ -95,6 +96,8 @@ func (aj *AllocationJSON) BuildFromAllocation(a *Allocation) {
 	aj.GPUCostAdjustment = formatFloat64ForResponse(a.GPUCostAdjustment)
 	aj.GPUCostIdle = formatFloat64ForResponse(a.GPUCostIdle)
 	aj.GPUEfficiency = formatFloat64ForResponse(a.GPUEfficiency())
+	gpuUsageAvailable := a.GPUUsageAvailable()
+	aj.GPUUsageAvailable = &gpuUsageAvailable
 	aj.NetworkTransferBytes = formatFloat64ForResponse(a.NetworkTransferBytes)
 	aj.NetworkReceiveBytes = formatFloat64ForResponse(a.NetworkReceiveBytes)
 	aj.NetworkCost = formatFloat64ForResponse(a.NetworkCost)

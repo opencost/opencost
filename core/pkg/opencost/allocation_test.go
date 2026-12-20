@@ -1,6 +1,7 @@
 package opencost
 
 import (
+	stdjson "encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -4104,6 +4105,83 @@ func TestAllocation_GPUEfficiency(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := tc.alloc.GPUEfficiency(); !util.IsApproximately(got, tc.want) {
 				t.Errorf("GPUEfficiency() = %f, want %f", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAllocation_GPUUsageAvailable checks that the allocation distinguishes a
+// GPU whose usage series never arrived from one that is genuinely idle.
+// GPUEfficiency returns zero for both, so the flag is the only way a consumer
+// can tell them apart.
+func TestAllocation_GPUUsageAvailable(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	gpu := func(request, usage *float64) *GPUAllocation {
+		return &GPUAllocation{GPURequestAverage: request, GPUUsageAverage: usage}
+	}
+
+	cases := map[string]struct {
+		alloc *Allocation
+		want  bool
+	}{
+		"nil allocation":                  {alloc: nil, want: false},
+		"no GPUAllocation at all":         {alloc: &Allocation{GPUCost: 10}, want: false},
+		"no usage series":                 {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), nil)}, want: false},
+		"series present and reading zero": {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(0))}, want: true},
+		"series covering part of window":  {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(0.25))}, want: true},
+		"series present and full":         {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(1))}, want: true},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := tc.alloc.GPUUsageAvailable(); got != tc.want {
+				t.Errorf("GPUUsageAvailable() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAllocation_GPUUsageAvailableJSON checks that the flag reaches the API
+// response, because that is where the ambiguity was visible to users: a GPU
+// with no series and an idle GPU both came back as gpuEfficiency 0.
+func TestAllocation_GPUUsageAvailableJSON(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+
+	cases := map[string]struct {
+		usage *float64
+		want  bool
+	}{
+		"no series": {usage: nil, want: false},
+		"idle GPU":  {usage: f(0), want: true},
+		"busy GPU":  {usage: f(0.8), want: true},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+			end := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+			alloc := &Allocation{
+				Window:        NewWindow(&start, &end),
+				GPUCost:       10,
+				GPUAllocation: &GPUAllocation{GPURequestAverage: f(1), GPUUsageAverage: tc.usage},
+			}
+
+			b, err := alloc.MarshalJSON()
+			if err != nil {
+				t.Fatalf("MarshalJSON: %v", err)
+			}
+
+			var decoded map[string]interface{}
+			if err := stdjson.Unmarshal(b, &decoded); err != nil {
+				t.Fatalf("unmarshal response: %v", err)
+			}
+
+			got, ok := decoded["gpuUsageAvailable"]
+			if !ok {
+				t.Fatalf("gpuUsageAvailable missing from the response: %s", string(b))
+			}
+			if got != tc.want {
+				t.Errorf("gpuUsageAvailable = %v, want %v", got, tc.want)
 			}
 		})
 	}
