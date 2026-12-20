@@ -2432,3 +2432,83 @@ func TestBuildDimensionCosts_OverlappingProducersCanonicalModelNames(t *testing.
 		t.Errorf("warning should name both producers, got log: %s", out)
 	}
 }
+
+// TestBuildDimensionCosts_TokenOverageOnRemainderRow checks that the
+// __unmetered__ remainder row records how far the dimension rows
+// over-attributed, so a merge of sub-windows can cancel it against the
+// summed remainders (the scrape-split artifact: a request whose producer
+// counter and engine counter were scraped into different sub-windows).
+func TestBuildDimensionCosts_TokenOverageOnRemainderRow(t *testing.T) {
+	cfg := baseConfig()
+	cfg.AttributionEnabled = true
+	c := &Collector{config: cfg}
+
+	// Model: 1M prompt, 1M gen. Rows attribute 1.2M prompt, 1.1M gen.
+	mc := makeTestModelCost("llama-3-70b", "llm-prod", 1000000, 1000000, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+	dimTokens := &source.InferenceDimensionResult{
+		Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+			{
+				Producer:     "default",
+				TenantID:     "tenant-a",
+				WorkloadID:   "workload-1",
+				ServingModel: "llama-3-70b",
+				Namespace:    "llm-prod",
+			}: {
+				PromptTokens:     1200000,
+				CompletionTokens: 1100000,
+			},
+		},
+	}
+
+	results, _ := c.BuildDimensionCosts([]*InferenceCost{mc}, dimTokens)
+	var remainder *InferenceCost
+	for _, r := range results {
+		if r.Properties.TenantID == "__unmetered__" {
+			remainder = r
+		}
+	}
+	if remainder == nil {
+		t.Fatalf("no __unmetered__ remainder row in %d results", len(results))
+	}
+	if remainder.PromptTokens != 0 || remainder.GenerationTokens != 0 {
+		t.Errorf("over-attributed window must leave zero remainder tokens, got prompt=%f gen=%f",
+			remainder.PromptTokens, remainder.GenerationTokens)
+	}
+	if remainder.PromptTokenOverage != 200000 {
+		t.Errorf("remainder PromptTokenOverage want 200000, got %f", remainder.PromptTokenOverage)
+	}
+	if remainder.GenerationTokenOverage != 100000 {
+		t.Errorf("remainder GenerationTokenOverage want 100000, got %f", remainder.GenerationTokenOverage)
+	}
+
+	// Under-attribution: rows attribute less than the engine saw. The
+	// remainder carries the missing tokens and no overage.
+	mc2 := makeTestModelCost("llama-3-70b", "llm-prod", 1000000, 1000000, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+	dimTokens2 := &source.InferenceDimensionResult{
+		Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+			{
+				Producer:     "default",
+				TenantID:     "tenant-a",
+				WorkloadID:   "workload-1",
+				ServingModel: "llama-3-70b",
+				Namespace:    "llm-prod",
+			}: {
+				PromptTokens:     800000,
+				CompletionTokens: 900000,
+			},
+		},
+	}
+	results2, _ := c.BuildDimensionCosts([]*InferenceCost{mc2}, dimTokens2)
+	for _, r := range results2 {
+		if r.Properties.TenantID != "__unmetered__" {
+			continue
+		}
+		if r.PromptTokens != 200000 || r.GenerationTokens != 100000 {
+			t.Errorf("under-attributed remainder want 200000/100000 tokens, got prompt=%f gen=%f",
+				r.PromptTokens, r.GenerationTokens)
+		}
+		if r.PromptTokenOverage != 0 {
+			t.Errorf("under-attributed remainder PromptTokenOverage want 0, got %f", r.PromptTokenOverage)
+		}
+	}
+}

@@ -1172,3 +1172,74 @@ func TestQueryService_AdminWithoutUserFlagCollapsesUsers(t *testing.T) {
 		t.Errorf("admin with user aggregation enabled must see per-user rows, got users: %v", users)
 	}
 }
+
+// TestApplyTokenOverageNet reproduces the sub-window scrape-split artifact:
+// a request whose producer counter and engine counter were scraped into
+// different sub-windows leaves a token remainder on one sub-window's
+// __unmetered__ row and an equal over-attribution on the next. After the
+// merge the net must cancel them, restoring attributed + __unmetered__ =
+// engine tokens for the whole window.
+func TestApplyTokenOverageNet(t *testing.T) {
+	win := opencost.NewClosedWindow(time.Now().Add(-time.Hour), time.Now())
+	set := newInferenceCostSet(win)
+
+	// Sub-window 1: the engine counter saw a request the producer counter had
+	// not been scraped for yet -> remainder 136/8, no overage.
+	sub1 := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", TenantID: "__unmetered__"},
+		PromptTokens: 136, GenerationTokens: 8, TotalTokens: 144,
+		TotalCost: 0.001, InputCost: 0.0008, OutputCost: 0.0002,
+	}
+	// Sub-window 2: the producer counter scrape of the same request landed
+	// here -> over-attribution 136/8, no remainder.
+	sub2 := &InferenceCostResponse{
+		Properties:         InferenceCostAPIProperties{ModelName: "gemma", TenantID: "__unmetered__"},
+		promptTokenOverage: 136, generationTokenOverage: 8,
+	}
+	// A tenant row must pass through untouched.
+	tenant := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", TenantID: "acme-corp"},
+		PromptTokens: 272, GenerationTokens: 16, TotalTokens: 288,
+		TotalCost: 0.002, InputCost: 0.0016, OutputCost: 0.0004,
+	}
+
+	// mergeSets merges same-key responses with addResponse, exactly as
+	// computeStepWindow does across sub-windows.
+	set.InferenceCosts["gemma/__unmetered__"] = sub1
+	addResponse(sub1, sub2)
+	set.InferenceCosts["gemma/acme-corp"] = tenant
+
+	applyTokenOverageNet(set)
+
+	rem := set.InferenceCosts["gemma/__unmetered__"]
+	if rem.PromptTokens != 0 || rem.GenerationTokens != 0 || rem.TotalTokens != 0 {
+		t.Errorf("remainder tokens must cancel to 0, got prompt=%f gen=%f total=%f",
+			rem.PromptTokens, rem.GenerationTokens, rem.TotalTokens)
+	}
+	if rem.promptTokenOverage != 0 || rem.generationTokenOverage != 0 {
+		t.Errorf("overage fields must be cleared, got prompt=%f gen=%f",
+			rem.promptTokenOverage, rem.generationTokenOverage)
+	}
+	if rem.PromptTokens == 0 && rem.InputCostPerMillionTokens != 0 {
+		t.Errorf("input rate must be 0 with zero prompt tokens, got %f", rem.InputCostPerMillionTokens)
+	}
+
+	// A partial overage clamps at zero rather than going negative.
+	set2 := newInferenceCostSet(win)
+	part := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", TenantID: "__unmetered__"},
+		PromptTokens: 200, GenerationTokens: 20, TotalTokens: 220,
+		promptTokenOverage: 50, generationTokenOverage: 5,
+	}
+	set2.InferenceCosts["gemma/__unmetered__"] = part
+	applyTokenOverageNet(set2)
+	if part.PromptTokens != 150 || part.GenerationTokens != 15 || part.TotalTokens != 165 {
+		t.Errorf("partial overage want 150/15/165, got %f/%f/%f",
+			part.PromptTokens, part.GenerationTokens, part.TotalTokens)
+	}
+
+	// The tenant row is untouched.
+	if tenant.PromptTokens != 272 || tenant.TotalCost != 0.002 {
+		t.Errorf("tenant row must be untouched, got prompt=%f cost=%f", tenant.PromptTokens, tenant.TotalCost)
+	}
+}

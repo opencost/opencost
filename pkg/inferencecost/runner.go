@@ -2,6 +2,7 @@ package inferencecost
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -140,6 +141,22 @@ func (r *Runner) runOnce(ctx context.Context) {
 	for _, dc := range mergedDimCosts {
 		dc.Window.Start = start
 		dc.Window.End = end
+		// Same cancellation the query service applies to merged sub-windows
+		// (see applyTokenOverageNet): the per-sub-window __unmetered__
+		// remainders must not keep tokens that another sub-window attributed.
+		if dc.PromptTokenOverage > 0 || dc.GenerationTokenOverage > 0 {
+			dc.PromptTokens = math.Max(0, dc.PromptTokens-dc.PromptTokenOverage)
+			dc.GenerationTokens = math.Max(0, dc.GenerationTokens-dc.GenerationTokenOverage)
+			dc.TotalTokens = dc.PromptTokens + dc.GenerationTokens
+			dc.PromptTokenOverage, dc.GenerationTokenOverage = 0, 0
+			if dc.TotalTokens > 0 {
+				dc.CostPerMillionTokens[CostBasisAllocation] = dc.AllocationTotalCost / dc.TotalTokens * 1_000_000
+				dc.CostPerMillionTokens[CostBasisUsage] = dc.UsageTotalCost / dc.TotalTokens * 1_000_000
+			} else {
+				dc.CostPerMillionTokens[CostBasisAllocation] = 0
+				dc.CostPerMillionTokens[CostBasisUsage] = 0
+			}
+		}
 		dimCosts = append(dimCosts, dc)
 	}
 

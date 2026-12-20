@@ -1363,6 +1363,13 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 		remCompTokens := math.Max(0, mc.GenerationTokens-sumCompTokens)
 		remTotalTokens := remPromptTokens + remCompTokens
 
+		// The mirror image of the remainder: how far the rows over-attributed.
+		// Recorded on the remainder row so a merge of sub-windows (or of any
+		// other split of this window) can cancel it against the summed
+		// remainders; see the field docs on InferenceCost.
+		overPromptTokens := math.Max(0, sumPromptTokens-mc.PromptTokens)
+		overCompTokens := math.Max(0, sumCompTokens-mc.GenerationTokens)
+
 		// Split each basis' remainder using the model's residual directional
 		// costs (attributable input/output cost minus what the rows already
 		// carry), so the model's different input and output rates are
@@ -1419,6 +1426,8 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 			PromptTokens:               remPromptTokens,
 			GenerationTokens:           remCompTokens,
 			TotalTokens:                remTotalTokens,
+			PromptTokenOverage:         overPromptTokens,
+			GenerationTokenOverage:     overCompTokens,
 			InputCost:                  map[CostBasis]float64{CostBasisAllocation: remAllocIn, CostBasisUsage: remUsageIn},
 			OutputCost:                 map[CostBasis]float64{CostBasisAllocation: remAllocOut, CostBasisUsage: remUsageOut},
 			CostPerMillionTokens:       make(map[CostBasis]float64),

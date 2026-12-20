@@ -54,6 +54,14 @@ type InferenceCostResponse struct {
 	// and is not included in the JSON output.
 	cachedTokens float64
 
+	// promptTokenOverage and generationTokenOverage are carried on the
+	// __unmetered__ remainder row for the sub-window merge (see
+	// InferenceCost.PromptTokenOverage) and are not included in the JSON
+	// output. computeStepWindow applies their net against PromptTokens /
+	// GenerationTokens once all sub-windows are merged.
+	promptTokenOverage     float64
+	generationTokenOverage float64
+
 	// AllocationMethod records which input/output cost-split path was used.
 	// Informational; omitted when empty.
 	AllocationMethod AllocationMethod `json:"allocationMethod,omitempty"`
@@ -137,6 +145,8 @@ func newInferenceCostResponse(ic *InferenceCost, basis CostBasis, win opencost.W
 		OutputCostPerMillionTokens: ocpmt,
 		CacheSavingsFraction:       ic.CacheSavingsFraction,
 		cachedTokens:               ic.CachedTokens,
+		promptTokenOverage:         ic.PromptTokenOverage,
+		generationTokenOverage:     ic.GenerationTokenOverage,
 		AllocationMethod:           ic.AllocationMethod,
 	}
 }

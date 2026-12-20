@@ -361,6 +361,8 @@ func mergeInferenceCost(dst, src *InferenceCost) {
 	dst.PromptTokens += src.PromptTokens
 	dst.GenerationTokens += src.GenerationTokens
 	dst.TotalTokens += src.TotalTokens
+	dst.PromptTokenOverage += src.PromptTokenOverage
+	dst.GenerationTokenOverage += src.GenerationTokenOverage
 	dst.EstimatedPromptTokens += src.EstimatedPromptTokens
 	dst.EstimatedCompletionTokens += src.EstimatedCompletionTokens
 

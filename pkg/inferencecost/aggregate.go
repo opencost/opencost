@@ -110,6 +110,8 @@ func addResponse(dst, src *InferenceCostResponse) {
 	dst.InputCost += src.InputCost
 	dst.OutputCost += src.OutputCost
 	dst.cachedTokens += src.cachedTokens
+	dst.promptTokenOverage += src.promptTokenOverage
+	dst.generationTokenOverage += src.generationTokenOverage
 
 	// Recompute blended rate from accumulated totals.
 	if dst.TotalTokens > 0 {

@@ -86,6 +86,19 @@ type InferenceCost struct {
 	GenerationTokens float64
 	TotalTokens      float64
 
+	// PromptTokenOverage and GenerationTokenOverage are set only on the
+	// __unmetered__ remainder row: how far the dimension rows' attributed
+	// tokens exceeded the model's engine tokens in this window (zero when
+	// they did not). Sub-window attribution computes the remainder per
+	// sub-window, and a request whose producer counter and engine counter
+	// were scraped into different sub-windows yields a remainder in one and
+	// an equal over-attribution in the next. Costs cancel across the merge
+	// (the over-attributing sub-window is clamped), but token remainders
+	// would sum without their cancelling overages, so both travel with the
+	// remainder row and the merge applies net = remainder - overage.
+	PromptTokenOverage     float64
+	GenerationTokenOverage float64
+
 	// Processing times from vLLM Prometheus metrics (seconds in collection window).
 	InputProcessingTime  float64
 	OutputProcessingTime float64

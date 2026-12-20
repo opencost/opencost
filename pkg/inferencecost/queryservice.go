@@ -350,7 +350,55 @@ func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest
 		subStart = subEnd
 	}
 
+	applyTokenOverageNet(merged)
+
 	return merged, nil
+}
+
+// applyTokenOverageNet cancels the sub-window token remainders against the
+// sub-window over-attributions once every sub-window has been merged.
+//
+// Per sub-window the __unmetered__ remainder is real: engine tokens the
+// producer counters had not attributed yet. But a request whose producer
+// counter and engine counter were scraped into different sub-windows leaves a
+// remainder in one sub-window and an equal over-attribution in the next, and
+// while the costs cancel (the over-attributing sub-window is clamped), the
+// summed token remainders would keep tokens that the merged window attributes
+// in full. The overage travels with the remainder row precisely so this net
+// can restore the whole-window invariant: attributed + __unmetered__ equals
+// the model's engine tokens. Rows without an overage are untouched, so a
+// single-step window (or a merge of sub-windows with no boundary artifact)
+// behaves exactly as before.
+func applyTokenOverageNet(set *InferenceCostSet) {
+	for _, resp := range set.InferenceCosts {
+		if resp.promptTokenOverage <= 0 && resp.generationTokenOverage <= 0 {
+			continue
+		}
+		resp.PromptTokens = math.Max(0, resp.PromptTokens-resp.promptTokenOverage)
+		resp.GenerationTokens = math.Max(0, resp.GenerationTokens-resp.generationTokenOverage)
+		resp.TotalTokens = resp.PromptTokens + resp.GenerationTokens
+		resp.promptTokenOverage, resp.generationTokenOverage = 0, 0
+
+		// The per-token rates were computed from the pre-net token counts;
+		// recompute them the same way addResponse does.
+		if resp.TotalTokens > 0 {
+			resp.CostPerMillionTokens = resp.TotalCost / resp.TotalTokens * 1_000_000
+		} else {
+			resp.CostPerMillionTokens = 0
+		}
+		if resp.PromptTokens > 0 {
+			resp.InputCostPerMillionTokens = resp.InputCost / resp.PromptTokens * 1_000_000
+			resp.CacheSavingsFraction = min(resp.cachedTokens/resp.PromptTokens, 1.0)
+		} else {
+			resp.InputCostPerMillionTokens = 0
+			resp.CacheSavingsFraction = 0
+		}
+		if resp.GenerationTokens > 0 {
+			resp.OutputCostPerMillionTokens = resp.OutputCost / resp.GenerationTokens * 1_000_000
+		} else {
+			resp.OutputCostPerMillionTokens = 0
+		}
+	}
 }
 
 // mergeSets merges src's entries into dst. Both sets must be keyed
