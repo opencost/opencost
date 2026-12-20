@@ -134,6 +134,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "aggregate",
+            "in": "query",
+            "description": "Comma-separated properties to aggregate by: `invoiceEntityID`, `invoiceEntityName`, `accountID`, `accountName`, `regionID`, `availabilityZone`, `provider`, `providerID`, `category`, `service`, `label:<name>`, or `property:<key>` for a provider property (requires `CLOUD_COST_PROVIDER_PROPERTIES_ENABLED=true`, e.g. `property:resourceGroup`, `property:meterName`, `property:skuDescription`).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "Filter expression over the same properties, e.g. `service:\"Microsoft.Compute\"`, `label[environment]:\"dev\"` or `property[resourceGroup]:\"rg-a\"`.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {

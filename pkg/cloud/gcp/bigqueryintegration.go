@@ -11,6 +11,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/pkg/cloud"
+	"github.com/opencost/opencost/pkg/env"
 	"google.golang.org/api/iterator"
 )
 
@@ -119,6 +120,8 @@ func (bqi *BigQueryIntegration) getCloudCost(start time.Time, end time.Time, lim
 
 	// Perform Query and parse values
 
+	providerPropertiesEnabled := env.IsCloudCostProviderPropertiesEnabled()
+
 	ccsr, err := opencost.NewCloudCostSetRange(start, end, opencost.AccumulateOptionDay, bqi.Key())
 	if err != nil {
 		return ccsr, fmt.Errorf("error creating new CloudCostSetRange: %s", err)
@@ -133,7 +136,8 @@ func (bqi *BigQueryIntegration) getCloudCost(start time.Time, end time.Time, lim
 
 	for {
 		ccl := CloudCostLoader{
-			FlexibleCUDRates: cudRates,
+			FlexibleCUDRates:          cudRates,
+			ProviderPropertiesEnabled: providerPropertiesEnabled,
 		}
 		err = iter.Next(&ccl)
 		if err == iterator.Done {

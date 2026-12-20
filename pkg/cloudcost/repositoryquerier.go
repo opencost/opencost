@@ -127,6 +127,21 @@ func cloudCostAutocompleteValues(cc *opencost.CloudCost, field string) []string 
 		return nil
 	}
 
+	if field == opencost.CloudCostProviderPropertyProp {
+		keys := make([]string, 0, len(cc.Properties.ProviderProperties))
+		for key := range cc.Properties.ProviderProperties {
+			keys = append(keys, key)
+		}
+		return keys
+	}
+	if strings.HasPrefix(field, opencost.CloudCostProviderPropertyPrefix) {
+		key := strings.TrimPrefix(field, opencost.CloudCostProviderPropertyPrefix)
+		if value, ok := cloudCostLabelValueFold(cc.Properties.ProviderProperties, key); ok {
+			return []string{value}
+		}
+		return nil
+	}
+
 	property, err := opencost.ParseCloudCostProperty(field)
 	if err != nil {
 		return nil

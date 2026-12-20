@@ -19,6 +19,10 @@ const (
 	CloudCostRunWindowDaysEnvVar    = "CLOUD_COST_RUN_WINDOW_DAYS"
 	CloudCostPvRetentionEnvVar      = "CLOUD_COST_PV_RETENTION"
 
+	// CloudCostProviderPropertiesEnabledEnvVar enables provider-specific billing fields on cloud costs
+	// (properties.providerProperties), e.g. the Azure resource group and meter or the GCP SKU.
+	CloudCostProviderPropertiesEnabledEnvVar = "CLOUD_COST_PROVIDER_PROPERTIES_ENABLED"
+
 	CustomCostEnvVarPrefix          = "CUSTOM_COST_"
 	CustomCostEnabledEnvVar         = "CUSTOM_COST_ENABLED"
 	CustomCostQueryWindowDaysEnvVar = "CUSTOM_COST_QUERY_WINDOW_DAYS"
@@ -31,6 +35,14 @@ const (
 
 func IsCloudCostEnabled() bool {
 	return env.GetBool(CloudCostEnabledEnvVar, false)
+}
+
+// IsCloudCostProviderPropertiesEnabled returns true if cloud cost integrations should keep
+// provider-specific billing fields in properties.providerProperties. Off by default: enabling it
+// keeps billing rows that only differ in these fields as separate cloud cost items, which
+// increases the number of stored items (totals do not change).
+func IsCloudCostProviderPropertiesEnabled() bool {
+	return env.GetBool(CloudCostProviderPropertiesEnabledEnvVar, false)
 }
 
 func IsCustomCostEnabled() bool {
