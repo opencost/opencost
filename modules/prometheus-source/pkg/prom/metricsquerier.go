@@ -2,6 +2,7 @@ package prom
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -1086,7 +1087,28 @@ func (pds *PrometheusMetricsQuerier) QueryCPULimits(start, end time.Time) *sourc
 
 func (pds *PrometheusMetricsQuerier) QueryCPUUsageAvg(start, end time.Time) *source.Future[source.CPUUsageAvgResult] {
 	const queryName = "QueryCPUUsageAvg"
-	const queryFmtCPUUsageAvg = `avg(rate(container_cpu_usage_seconds_total{container!="", container_name!="POD", container!="POD", %s}[%s])) by (container_name, container, pod_name, pod, namespace, node, instance, uid, %s)`
+	const selectorFmtCPUUsage = `container_cpu_usage_seconds_total{container!="", container_name!="POD", container!="POD", %s}`
+
+	// rate() over the window divides by the whole window, so a container that
+	// ran for only part of the window got a lower average the wider the window
+	// was. Instead, divide the CPU time between the first and last sample in the
+	// window by the time between them, so the average covers only the time the
+	// container ran, the same as avg_over_time does for RAM. Scrape gaps don't
+	// change the result, because both values span the gap.
+	//
+	// The first and last samples are found with a 1m subquery, so each value
+	// stays paired with its own timestamp. Samples from before the window, which
+	// the subquery can pick up through the lookback, are dropped by timestamp.
+	// With scrapes more often than once a minute, the samples it finds can be up
+	// to a minute inside the run, so usage in that first or last minute can be
+	// left out. Reading every sample would need a step as short as the scrape
+	// interval, which makes the query several times more expensive.
+	//
+	// A series seen at fewer than two subquery steps, such as a job that ran for
+	// less than a minute, uses deriv() over its raw samples instead. That is a
+	// least-squares slope: exact for steady usage, close for bursty usage. A
+	// series with a counter reset in the window keeps rate().
+	const queryFmtCPUUsageAvg = `avg(((((max_over_time(%[1]s[%[2]s:1m]) - min_over_time(%[1]s[%[2]s:1m])) / ((max_over_time(%[3]s[%[2]s:1m]) - min_over_time(%[3]s[%[2]s:1m])) > 0)) or deriv(%[4]s[%[2]s])) unless (resets(%[4]s[%[2]s]) > 0)) or rate(%[4]s[%[2]s])) by (container_name, container, pod_name, pod, namespace, node, instance, uid, %[5]s)`
 
 	cfg := pds.promConfig
 
@@ -1095,11 +1117,39 @@ func (pds *PrometheusMetricsQuerier) QueryCPUUsageAvg(start, end time.Time) *sou
 		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
 	}
 
-	queryCPUUsageAvg := fmt.Sprintf(queryFmtCPUUsageAvg, cfg.ClusterFilter, durStr, cfg.ClusterLabel)
+	// The query time is sent in whole seconds and durStr is whole seconds, so
+	// the range in the query starts at this time.
+	windowStartSecs := strconv.FormatInt(end.Unix()-int64(end.Sub(start).Seconds()), 10)
+
+	selector := fmt.Sprintf(selectorFmtCPUUsage, cfg.ClusterFilter)
+	timestamps := fmt.Sprintf(`(timestamp(%s) > %s)`, selector, windowStartSecs)
+	values := fmt.Sprintf(`(%s and %s)`, selector, timestamps)
+	queryCPUUsageAvg := fmt.Sprintf(queryFmtCPUUsageAvg, values, durStr, timestamps, selector, cfg.ClusterLabel)
 	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryCPUUsageAvg)
 
 	ctx := pds.promContexts.NewNamedContext(AllocationContextName)
 	return source.NewFuture(source.DecodeCPUUsageAvgResult, ctx.QueryAtTime(queryCPUUsageAvg, end))
+}
+
+// QueryCPUUsageRate returns rate() of CPU usage over the whole window. The cost
+// data emitter uses it for container_cpu_allocation, so that metric, and the
+// costs built from it, keep their existing values.
+func (pds *PrometheusMetricsQuerier) QueryCPUUsageRate(start, end time.Time) *source.Future[source.CPUUsageAvgResult] {
+	const queryName = "QueryCPUUsageRate"
+	const queryFmtCPUUsageRate = `avg(rate(container_cpu_usage_seconds_total{container!="", container_name!="POD", container!="POD", %s}[%s])) by (container_name, container, pod_name, pod, namespace, node, instance, uid, %s)`
+
+	cfg := pds.promConfig
+
+	durStr := timeutil.DurationString(end.Sub(start))
+	if durStr == "" {
+		panic(fmt.Sprintf("failed to parse duration string passed to %s", queryName))
+	}
+
+	queryCPUUsageRate := fmt.Sprintf(queryFmtCPUUsageRate, cfg.ClusterFilter, durStr, cfg.ClusterLabel)
+	log.Debugf(PrometheusMetricsQueryLogFormat, queryName, end.Unix(), queryCPUUsageRate)
+
+	ctx := pds.promContexts.NewNamedContext(AllocationContextName)
+	return source.NewFuture(source.DecodeCPUUsageAvgResult, ctx.QueryAtTime(queryCPUUsageRate, end))
 }
 
 func (pds *PrometheusMetricsQuerier) QueryCPUUsageMax(start, end time.Time) *source.Future[source.CPUUsageMaxResult] {

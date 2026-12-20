@@ -229,6 +229,10 @@ func (m *NoOpMetricsQuerier) QueryCPUUsageAvg(start, end time.Time) *Future[CPUU
 	return newEmptyResult(DecodeCPUUsageAvgResult)
 }
 
+func (m *NoOpMetricsQuerier) QueryCPUUsageRate(start, end time.Time) *Future[CPUUsageAvgResult] {
+	return newEmptyResult(DecodeCPUUsageAvgResult)
+}
+
 func (m *NoOpMetricsQuerier) QueryCPUUsageMax(start, end time.Time) *Future[CPUUsageMaxResult] {
 	return newEmptyResult(DecodeCPUUsageMaxResult)
 }

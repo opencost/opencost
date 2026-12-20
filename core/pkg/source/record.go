@@ -287,6 +287,11 @@ func (m *RecordMetricsQuerier) QueryCPUUsageAvg(start, end time.Time) *Future[CP
 	return m.Querier.QueryCPUUsageAvg(start, end)
 }
 
+func (m *RecordMetricsQuerier) QueryCPUUsageRate(start, end time.Time) *Future[CPUUsageAvgResult] {
+	m.recordCall(QueryCPUUsageRate)
+	return m.Querier.QueryCPUUsageRate(start, end)
+}
+
 func (m *RecordMetricsQuerier) QueryCPUUsageMax(start, end time.Time) *Future[CPUUsageMaxResult] {
 	m.recordCall(QueryCPUUsageMax)
 	return m.Querier.QueryCPUUsageMax(start, end)

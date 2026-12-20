@@ -325,6 +325,12 @@ func (c *collectorMetricsQuerier) QueryCPUUsageAvg(start, end time.Time) *source
 	return queryCollector(c, start, end, metric.CPUUsageAverageID, source.DecodeCPUUsageAvgResult)
 }
 
+// QueryCPUUsageRate returns the same values as QueryCPUUsageAvg, which the
+// cost data emitter already used with this data source.
+func (c *collectorMetricsQuerier) QueryCPUUsageRate(start, end time.Time) *source.Future[source.CPUUsageAvgResult] {
+	return c.QueryCPUUsageAvg(start, end)
+}
+
 func (c *collectorMetricsQuerier) QueryCPUUsageMax(start, end time.Time) *source.Future[source.CPUUsageMaxResult] {
 	return queryCollector(c, start, end, metric.CPUUsageMaxID, source.DecodeCPUUsageMaxResult)
 }
