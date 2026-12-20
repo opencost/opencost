@@ -41,6 +41,9 @@ func ParseInferenceCostRequest(qp mapper.PrimitiveMap) (*QueryRequest, error) {
 	if window.IsOpen() {
 		return nil, fmt.Errorf("invalid 'window' parameter: window must have both start and end: %s", windowStr)
 	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid 'window' parameter: %w", err)
+	}
 
 	// --- costBasis (optional, default: allocation) ---
 	basisStr := qp.Get("costBasis", string(CostBasisAllocation))
@@ -96,7 +99,7 @@ func ParseInferenceCostTimeseriesRequest(qp mapper.PrimitiveMap) (*QueryRequest,
 	if qp.Get("accumulate", "") == "" {
 		return nil, fmt.Errorf("missing required 'accumulate' parameter for timeseries endpoint: must be one of hour, day, week, month")
 	}
-	if req.Accumulate == opencost.AccumulateOptionNone {
+	if req.Accumulate == opencost.AccumulateOptionNone || req.Accumulate == opencost.AccumulateOptionAll {
 		return nil, fmt.Errorf("invalid 'accumulate' parameter for timeseries endpoint: must be one of hour, day, week, month")
 	}
 	return req, nil

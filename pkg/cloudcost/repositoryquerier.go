@@ -179,7 +179,7 @@ func (rq *RepositoryQuerier) QueryViewGraph(ctx context.Context, request ViewQue
 			return items[i].Value > items[j].Value
 		})
 
-		if len(items) > request.ChartItemsLength {
+		if request.ChartItemsLength > 0 && len(items) > request.ChartItemsLength {
 			otherItems := items[request.ChartItemsLength:]
 			newItems := items[:request.ChartItemsLength]
 			// Rename last item other and add all other values into it
@@ -188,6 +188,10 @@ func (rq *RepositoryQuerier) QueryViewGraph(ctx context.Context, request ViewQue
 				newItems[request.ChartItemsLength-1].Value += item.Value
 			}
 			items = newItems
+		}
+
+		if ccas.Window.IsOpen() {
+			return nil, fmt.Errorf("QueryViewGraph: cloud cost set has an open window")
 		}
 
 		sets = append(sets, &ViewGraphDataSet{
@@ -226,7 +230,11 @@ func (rq *RepositoryQuerier) QueryViewTotals(ctx context.Context, request ViewQu
 		return nil, fmt.Errorf("QueryViewTotals: total did not aggregate: %w", err)
 	}
 
-	cm, err := total.CloudCosts[""].GetCostMetric(request.CostMetricName)
+	totalCost, ok := total.CloudCosts[""]
+	if !ok || totalCost == nil {
+		return nil, fmt.Errorf("QueryViewTotals: aggregated total is missing")
+	}
+	cm, err := totalCost.GetCostMetric(request.CostMetricName)
 	if err != nil {
 		return nil, fmt.Errorf("QueryViewTotals: failed to retrieve cost metric: %w", err)
 	}
@@ -254,7 +262,7 @@ func (rq *RepositoryQuerier) QueryViewTable(ctx context.Context, request ViewQue
 	for key, cloudCost := range acc.CloudCosts {
 		costMetric, err2 := cloudCost.GetCostMetric(request.CostMetricName)
 		if err2 != nil {
-			return nil, fmt.Errorf("QueryViewTable: failed to retrieve cost metric: %w", err)
+			return nil, fmt.Errorf("QueryViewTable: failed to retrieve cost metric: %w", err2)
 		}
 		var labels map[string]string
 		if cloudCost.Properties != nil {
@@ -310,16 +318,19 @@ func (rq *RepositoryQuerier) QueryViewTable(ctx context.Context, request ViewQue
 	}
 
 	// paginate sorted results
-	if request.Offset > len(rows) {
+	if request.Offset < 0 || request.Offset > len(rows) {
 		return make([]*ViewTableRow, 0), nil
+	}
+	if request.Limit < 0 {
+		return nil, fmt.Errorf("invalid limit %d", request.Limit)
 	}
 
 	if request.Limit > 0 {
-		limit := request.Offset + request.Limit
-		if limit > len(rows) {
+		// compare against the remaining rows instead of adding Offset and Limit, which can overflow
+		if request.Limit > len(rows)-request.Offset {
 			return rows[request.Offset:], nil
 		}
-		return rows[request.Offset:limit], nil
+		return rows[request.Offset : request.Offset+request.Limit], nil
 	}
 
 	if request.Offset > 0 {

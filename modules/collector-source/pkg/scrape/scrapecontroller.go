@@ -53,6 +53,10 @@ func getDefaultMetricFilter() MetricFilter {
 	if !coreenv.IsEmitDaemonSetAnnotationsMetric() {
 		deny(metric.DaemonSetAnnotations)
 	}
+	// Container arguments, values included, can hold credentials, so they are off unless asked for.
+	if !coreenv.IsEmitDaemonSetArgumentsMetric() {
+		deny(metric.DaemonSetArguments)
+	}
 	if !coreenv.IsEmitJobLabelsMetric() {
 		deny(metric.JobLabels)
 	}
