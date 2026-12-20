@@ -360,6 +360,12 @@ func (m *MockMetricsQuerier) QueryCPUUsageAvg(start, end time.Time) *Future[CPUU
 	})
 }
 
+func (m *MockMetricsQuerier) QueryCPUUsageRate(start, end time.Time) *Future[CPUUsageAvgResult] {
+	return getFutureFromOverride(m.overrides, QueryCPUUsageRate, func() *Future[CPUUsageAvgResult] {
+		return m.noop.QueryCPUUsageRate(start, end)
+	})
+}
+
 func (m *MockMetricsQuerier) QueryCPUUsageMax(start, end time.Time) *Future[CPUUsageMaxResult] {
 	return getFutureFromOverride(m.overrides, QueryCPUUsageMax, func() *Future[CPUUsageMaxResult] {
 		return m.noop.QueryCPUUsageMax(start, end)

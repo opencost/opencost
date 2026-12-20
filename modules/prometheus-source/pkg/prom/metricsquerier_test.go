@@ -132,6 +132,7 @@ func TestQueryLogs(t *testing.T) {
 		"QueryCPURequests":                              func(s, e time.Time) { querier.QueryCPURequests(s, e) },
 		"QueryCPULimits":                                func(s, e time.Time) { querier.QueryCPULimits(s, e) },
 		"QueryCPUUsageAvg":                              func(s, e time.Time) { querier.QueryCPUUsageAvg(s, e) },
+		"QueryCPUUsageRate":                             func(s, e time.Time) { querier.QueryCPUUsageRate(s, e) },
 		"QueryCPUUsageMax":                              func(s, e time.Time) { querier.QueryCPUUsageMax(s, e) },
 		"QueryNodeCPUPricePerHr":                        func(s, e time.Time) { querier.QueryNodeCPUPricePerHr(s, e) },
 		"QueryGPUsAllocated":                            func(s, e time.Time) { querier.QueryGPUsAllocated(s, e) },
