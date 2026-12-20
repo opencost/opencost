@@ -147,6 +147,14 @@ func TestRateAggregator_UpdateSeries(t *testing.T) {
 			},
 			want: 3,
 		},
+		"out of order sample does not widen the window": {
+			updates: []seriesUpdate{
+				{1, 10, 30 * time.Second},
+				{1, 5, 0},
+				{1, 20, 60 * time.Second},
+			},
+			want: 10.0 / 30.0,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

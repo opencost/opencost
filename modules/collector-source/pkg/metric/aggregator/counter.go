@@ -56,6 +56,12 @@ func newCounterState() counterState {
 // update records value for the series at timestamp. Samples older than the series'
 // current timestamp are ignored.
 func (c *counterState) update(seriesKey uint64, value float64, timestamp time.Time) {
+	s, ok := c.series[seriesKey]
+	if ok && timestamp.Before(s.currentTime) {
+		// Drop the sample before it widens the time range, so it can't lower Rate.
+		return
+	}
+
 	if c.firstTime.IsZero() || timestamp.Before(c.firstTime) {
 		c.firstTime = timestamp
 	}
@@ -63,7 +69,6 @@ func (c *counterState) update(seriesKey uint64, value float64, timestamp time.Ti
 		c.lastTime = timestamp
 	}
 
-	s, ok := c.series[seriesKey]
 	if !ok {
 		c.series[seriesKey] = &counterSeries{current: value, currentTime: timestamp}
 		return
