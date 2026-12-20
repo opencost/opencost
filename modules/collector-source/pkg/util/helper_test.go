@@ -30,3 +30,29 @@ func TestHashLabelValuesDoesNotAllocate(t *testing.T) {
 		t.Fatalf("HashLabelValues allocated %v times per call, want 0", allocs)
 	}
 }
+
+func TestHashLabels(t *testing.T) {
+	a := map[string]string{"pod": "p1", "interface": "eth0"}
+	b := map[string]string{"interface": "eth0", "pod": "p1"}
+	if HashLabels(a) != HashLabels(b) {
+		t.Error("same labels hashed differently")
+	}
+
+	distinct := []map[string]string{
+		{"pod": "p1", "interface": "eth0"},
+		{"pod": "p1", "interface": "eth1"},
+		{"pod": "p1"},
+		{"a": "bc"},
+		{"ab": "c"},
+		{"a": "", "b": "c"},
+		{},
+	}
+	seen := map[uint64]int{}
+	for i, labels := range distinct {
+		h := HashLabels(labels)
+		if j, ok := seen[h]; ok {
+			t.Errorf("labels %v and %v hashed to the same value", distinct[j], labels)
+		}
+		seen[h] = i
+	}
+}

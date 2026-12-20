@@ -212,6 +212,10 @@ func (mi *MetricCollector) Update(labels map[string]string, value float64, times
 		mi.metrics[key] = agg
 	}
 
+	if sa, ok := agg.(aggregator.SeriesMetricAggregator); ok {
+		sa.UpdateSeries(util.HashLabels(labels), value, timestamp, additionalInfo)
+		return
+	}
 	agg.Update(value, timestamp, additionalInfo)
 }
 
