@@ -2650,6 +2650,7 @@ func calculateStartAndEnd(result []*util.Vector, resolution time.Duration, windo
 	// 61 timestamps where the first is 00:00:00 and the last is 01:00:00.
 	s := time.Unix(int64(result[0].Timestamp), 0).UTC()
 	e := time.Unix(int64(result[len(result)-1].Timestamp), 0).UTC()
+	lastSample := e
 
 	// The only corner-case here is what to do if you only get one timestamp.
 	// This dilemma still requires the use of the resolution, and can be
@@ -2672,12 +2673,21 @@ func calculateStartAndEnd(result []*util.Vector, resolution time.Duration, windo
 	// straddles a grid boundary, is prorated to just its head (observed as
 	// low as ~12% of the true cost for a 60s collection cycle). The entity
 	// was present at the last sample, so carry it to the window end when the
-	// window ends inside the bucket that follows that sample. The extension
-	// is bounded by one resolution — the same granularity already accepted on
-	// the start side — and keeps adjacent windows additive: a window ending
-	// exactly on a grid boundary has its last sample at that boundary and is
-	// not extended.
-	if e.Before(*window.End()) && window.End().Sub(e) < resolution {
+	// window ends inside the bucket that follows that sample — the window
+	// cannot yet disprove its presence, because the next grid sample would.
+	//
+	// The bound is one resolution past the LAST SAMPLE, not past the
+	// single-sample rule's synthetic end: a lone sample keeps its
+	// one-resolution cap (a lone 11:00 sample in an 11:00–11:09 window still
+	// bills five minutes, not nine), and an entity already absent at the
+	// next grid point is not extended. The residual error is the deliberate
+	// trade-off: an entity that stops inside the window's final partial
+	// bucket is billed to the window end, an overcharge bounded by one
+	// resolution — the alternative undercharged the tail of every
+	// continuously present entity. Adjacent windows stay additive: a window
+	// ending exactly on a grid boundary has its last sample at that boundary
+	// and is not extended.
+	if e.Before(*window.End()) && window.End().Sub(lastSample) < resolution {
 		e = *window.End()
 	}
 	// prevent end times in the future

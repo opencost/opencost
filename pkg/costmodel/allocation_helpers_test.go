@@ -747,6 +747,16 @@ func TestCalculateStartAndEndPartialTailBucket(t *testing.T) {
 			expectedStart: at(0, 0),
 			expectedEnd:   at(5, 0),
 		},
+		// A lone sample keeps the single-sample rule's one-resolution cap:
+		// the tail extension must not stretch the synthetic end further
+		// (Copilot: a lone 11:00 sample in an 11:00-11:09 window bills five
+		// minutes, not nine).
+		"single sample, window longer than one resolution": {
+			window:        opencost.NewClosedWindow(at(0, 0), at(9, 0)),
+			samples:       []float64{grid(0, 0)},
+			expectedStart: at(0, 0),
+			expectedEnd:   at(5, 0),
+		},
 		// A single sample inside a sub-resolution window still covers the
 		// whole window via the single-sample rule plus clamping.
 		"single sample, sub-resolution window": {
