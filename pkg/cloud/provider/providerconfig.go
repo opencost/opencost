@@ -63,7 +63,7 @@ func (pc *ProviderConfig) onConfigFileUpdated(changeType config.ChangeType, data
 		customPricing := new(models.CustomPricing)
 		err := json.Unmarshal(data, customPricing)
 		if err != nil {
-			log.Warnf("Could not decode Custom Pricing file at path %s: %s. Using default pricing.", pc.configFile.Path(), err)
+			log.Warnf("Could not decode Custom Pricing file at path %s. Using default pricing.", pc.configFile.Path())
 			customPricing = DefaultPricing()
 		}
 
