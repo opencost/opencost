@@ -3,6 +3,7 @@ package opencost
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,4 +254,32 @@ func Test_NetworkInsightFilterNetworkDetails(t *testing.T) {
 		t.Fatalf("Test_NetworkIngressCombineAndAdd: NetworkIngressDetailSet:filterNetworkDetails failed with contains to filter")
 	}
 
+}
+
+func Test_NetworkInsight_SetWithNetworkInsightProperty_WrongTypeDoesNotPanic(t *testing.T) {
+	for _, prop := range []NetworkInsightProperty{NetworkInsightsCluster, NetworkInsightsNamespace, NetworkInsightsPod} {
+		ni := &NetworkInsight{}
+		err := ni.SetWithNetworkInsightProperty(prop, 42)
+		if err == nil || !strings.Contains(err.Error(), "requires a string value") {
+			t.Errorf("%s: expected a type error, got %v", prop, err)
+		}
+	}
+
+	ni := &NetworkInsight{}
+	for prop, value := range map[NetworkInsightProperty]string{
+		NetworkInsightsCluster:   "c1",
+		NetworkInsightsNamespace: "ns1",
+		NetworkInsightsPod:       "p1",
+	} {
+		if err := ni.SetWithNetworkInsightProperty(prop, value); err != nil {
+			t.Errorf("%s: setting a valid string value returned an error: %v", prop, err)
+		}
+	}
+	if ni.Cluster != "c1" || ni.Namespace != "ns1" || ni.Pod != "p1" {
+		t.Errorf("string values were not applied: %+v", ni)
+	}
+
+	if err := ni.SetWithNetworkInsightProperty("bogus", "x"); err == nil || !strings.Contains(err.Error(), "unsupported property") {
+		t.Errorf("expected an unsupported property error, got %v", err)
+	}
 }

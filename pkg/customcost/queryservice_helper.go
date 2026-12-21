@@ -21,6 +21,9 @@ func ParseCustomCostTotalRequest(qp mapper.PrimitiveMap) (*CostTotalRequest, err
 	if window.IsOpen() {
 		return nil, fmt.Errorf("invalid window parameter: %s", window.String())
 	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window parameter: %w", err)
+	}
 
 	aggregateByRaw := qp.GetList("aggregate", ",")
 	aggregateBy, err := ParseCustomCostProperties(aggregateByRaw)
@@ -107,6 +110,9 @@ func ParseCustomCostTimeseriesRequest(qp mapper.PrimitiveMap) (*CostTimeseriesRe
 	}
 	if window.IsOpen() {
 		return nil, fmt.Errorf("invalid window parameter: %s", window.String())
+	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window parameter: %w", err)
 	}
 
 	aggregateByRaw := qp.GetList("aggregate", ",")

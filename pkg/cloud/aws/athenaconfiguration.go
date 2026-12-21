@@ -57,6 +57,15 @@ func (ac *AthenaConfiguration) Validate() error {
 		return fmt.Errorf("AthenaConfiguration: missing account")
 	}
 
+	// Validate that names which end up in query text are well-formed
+	if err := cloud.ValidateIdentifier("database", ac.Database, athenaNameRx); err != nil {
+		return fmt.Errorf("AthenaConfiguration: %w", err)
+	}
+
+	if err := cloud.ValidateIdentifier("table", ac.Table, athenaNameRx); err != nil {
+		return fmt.Errorf("AthenaConfiguration: %w", err)
+	}
+
 	return nil
 }
 
@@ -140,7 +149,7 @@ func (ac *AthenaConfiguration) UnmarshalJSON(b []byte) error {
 	var f interface{}
 	err := json.Unmarshal(b, &f)
 	if err != nil {
-		return err
+		return cloud.RedactJSONError(err)
 	}
 
 	fmap := f.(map[string]interface{})

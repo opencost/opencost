@@ -507,13 +507,16 @@ func generateQueryID() string {
 }
 
 // QueryAllocations translates an MCP query into an allocation query and transforms the result.
-// The cost model does not accept a context yet, so ctx is checked before the
-// query starts and again before the result is transformed.
+// ctx is checked before the query starts, passed to the cost model, which stops computing further steps once it is
+// done, and checked again before the result is transformed.
 func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRequest) (*AllocationResponse, error) {
 	// 1. Parse Window
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0) // 0 offset for UTC
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse window '%s': %w", query.Window, err)
+	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window '%s': %w", query.Window, err)
 	}
 
 	// 2. Set default parameters
@@ -530,6 +533,9 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 			step = query.AllocationParams.Step
 		} else {
 			step = window.Duration()
+		}
+		if err := window.ValidateQueryBounds(step); err != nil {
+			return nil, fmt.Errorf("invalid step %s: %w", step, err)
 		}
 
 		// Parse aggregation properties
@@ -574,8 +580,9 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 		return nil, fmt.Errorf("allocation query aborted: %w", err)
 	}
 
-	// 4. Call the existing QueryAllocation function with all parameters
-	asr, err := s.costModel.QueryAllocation(
+	// 4. Call the cost model with all parameters. It stops between steps once ctx is done.
+	asr, err := s.costModel.QueryAllocationContext(
+		ctx,
 		window,
 		step,
 		aggregateBy,
@@ -682,7 +689,7 @@ func transformAllocationSet(allocSet *opencost.AllocationSet) *AllocationRespons
 			CPUCoreHours: alloc.CPUCoreHours,
 			RAMByteHours: alloc.RAMByteHours,
 			GPUHours:     alloc.GPUHours,
-			PVByteHours:  alloc.PVBytes(), // Use the method directly
+			PVByteHours:  alloc.PVByteHours(), // Call the method
 			Start:        alloc.Start,
 			End:          alloc.End,
 		}
@@ -704,6 +711,9 @@ func (s *MCPServer) QueryAssets(ctx context.Context, query *OpenCostQueryRequest
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0) // 0 offset for UTC
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse window '%s': %w", query.Window, err)
+	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window '%s': %w", query.Window, err)
 	}
 
 	// 2. Set Query Options
@@ -857,6 +867,9 @@ func (s *MCPServer) QueryCloudCosts(ctx context.Context, query *OpenCostQueryReq
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0) // 0 offset for UTC
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse window '%s': %w", query.Window, err)
+	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window '%s': %w", query.Window, err)
 	}
 
 	// 3. Build query request
@@ -1165,13 +1178,16 @@ func defaultEfficiencyStep(windowDuration time.Duration) time.Duration {
 }
 
 // QueryEfficiency queries allocation data and computes efficiency metrics with recommendations.
-// The cost model does not accept a context yet, so ctx is checked before the
-// query starts and again before metrics are computed.
+// ctx is checked before the query starts, passed to the cost model, which stops computing further steps once it is
+// done, and checked again before metrics are computed.
 func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryRequest) (*EfficiencyResponse, error) {
 	// 1. Parse Window
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse window '%s': %w", query.Window, err)
+	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window '%s': %w", query.Window, err)
 	}
 
 	// 2. Set default parameters
@@ -1229,6 +1245,9 @@ func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryReq
 	if step <= 0 {
 		return nil, fmt.Errorf("invalid query: window has zero or negative duration")
 	}
+	if err := window.ValidateQueryBounds(step); err != nil {
+		return nil, fmt.Errorf("invalid step %s: %w", step, err)
+	}
 
 	accumulateBy := opencost.AccumulateOptionNone
 	if step < window.Duration() {
@@ -1239,7 +1258,8 @@ func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryReq
 		return nil, fmt.Errorf("efficiency query aborted: %w", err)
 	}
 
-	asr, err := s.costModel.QueryAllocation(
+	asr, err := s.costModel.QueryAllocationContext(
+		ctx,
 		window,
 		step,
 		aggregateBy,
@@ -1359,10 +1379,12 @@ func computeEfficiencyMetric(alloc *opencost.Allocation, bufferMultiplier float6
 	resultingCPUEff := safeDiv(cpuCoresUsed, recommendedCPU)
 	resultingMemEff := safeDiv(ramBytesUsed, recommendedRAM)
 
-	// Calculate cost per unit based on REQUESTED amounts (not used amounts)
-	// This gives us the cost per core-hour or byte-hour that the cluster charges
-	cpuCostPerCoreHour := safeDiv(alloc.CPUCost, cpuCoresRequested*hours)
-	ramCostPerByteHour := safeDiv(alloc.RAMCost, ramBytesRequested*hours)
+	// Calculate cost per unit from the billed core-hours and byte-hours, which are
+	// max(request, usage) over the window. Dividing by the requested amount instead
+	// gives a zero price when nothing is requested and an inflated price when usage
+	// exceeds the request.
+	cpuCostPerCoreHour := safeDiv(alloc.CPUCost, alloc.CPUCoreHours)
+	ramCostPerByteHour := safeDiv(alloc.RAMCost, alloc.RAMByteHours)
 
 	// Current total cost
 	currentTotalCost := alloc.TotalCost()

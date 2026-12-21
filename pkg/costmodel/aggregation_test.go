@@ -1,6 +1,8 @@
 package costmodel
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,8 +11,10 @@ import (
 	"time"
 
 	"github.com/julienschmidt/httprouter"
+	sysenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util/httputil"
+	"github.com/opencost/opencost/pkg/util/httpserver"
 )
 
 func TestParseAggregationProperties_Default(t *testing.T) {
@@ -542,6 +546,193 @@ func TestAllocationHandlers_NonPositiveStep_Returns400(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A window or step count beyond the configured limits must be refused with a 400 before
+// any (here nil) Model is touched, since each step costs a full allocation computation.
+func TestAllocationHandlers_QueryLimits_Return400(t *testing.T) {
+	t.Setenv(sysenv.MaxQueryWindowEnvVar, "30d")
+	t.Setenv(sysenv.MaxQueryStepsEnvVar, "100")
+
+	a := &Accesses{}
+	handlers := map[string]func(http.ResponseWriter, *http.Request, httprouter.Params){
+		"/allocation":         a.ComputeAllocationHandler,
+		"/allocation/summary": a.ComputeAllocationHandlerSummary,
+	}
+
+	queries := map[string]string{
+		"window over the maximum":          "window=31d",
+		"explicit window over max":         "window=2020-01-01T00:00:00Z,2024-01-01T00:00:00Z",
+		"too many steps":                   "window=10d&step=1m",
+		"too many accumulate steps":        "window=30d&accumulate=hour",
+		"oversized step on a short window": "window=1h&step=24000h",
+	}
+	for path, handler := range handlers {
+		for name, query := range queries {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				r, _ := http.NewRequest(http.MethodGet, path+"?"+query, nil)
+				w := httptest.NewRecorder()
+				handler(w, r, httprouter.Params{})
+
+				if w.Code != http.StatusBadRequest {
+					t.Fatalf("expected status %d, got %d (body %q)", http.StatusBadRequest, w.Code, w.Body.String())
+				}
+			})
+		}
+	}
+}
+
+// Accumulating by calendar unit rounds the requested window out to calendar boundaries. The limits apply
+// to what was requested, so ordinary requests are not refused for the rounding.
+func TestValidateAllocationQueryWindow(t *testing.T) {
+	t.Setenv(sysenv.MaxQueryWindowEnvVar, "")
+	t.Setenv(sysenv.MaxQueryStepsEnvVar, "")
+
+	t.Run("a year of monthly accumulation ending mid-month is accepted", func(t *testing.T) {
+		end := time.Date(2024, 6, 20, 0, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(end.Add(-365*24*time.Hour), end)
+
+		qw, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionMonth)
+		if err != nil {
+			t.Fatalf("one-year monthly query was rejected: %v", err)
+		}
+		// 2023-06-21 .. 2024-06-20 rounds out to whole months: 2023-06-01 .. 2024-07-01.
+		if want := time.Date(2023, 6, 1, 0, 0, 0, 0, time.UTC); !qw.Start().Equal(want) {
+			t.Errorf("expanded start = %s, want %s", qw.Start(), want)
+		}
+		if want := time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC); !qw.End().Equal(want) {
+			t.Errorf("expanded end = %s, want %s", qw.End(), want)
+		}
+		if qw.Duration() <= sysenv.GetMaxQueryWindow() {
+			t.Errorf("test setup: the expanded window (%s) should exceed the maximum (%s)", qw.Duration(), sysenv.GetMaxQueryWindow())
+		}
+	})
+
+	t.Run("a year of quarterly accumulation is accepted", func(t *testing.T) {
+		end := time.Date(2024, 6, 20, 0, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(end.Add(-365*24*time.Hour), end)
+		if _, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionQuarter); err != nil {
+			t.Fatalf("one-year quarterly query was rejected: %v", err)
+		}
+	})
+
+	t.Run("no accumulation leaves the window alone", func(t *testing.T) {
+		start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(start, start.Add(time.Hour))
+		qw, err := validateAllocationQueryWindow(window, time.Hour, opencost.AccumulateOptionNone)
+		if err != nil || !qw.Equal(window) {
+			t.Errorf("expected the window back unchanged, got %s, %v", qw, err)
+		}
+	})
+
+	t.Run("the requested window is still limited", func(t *testing.T) {
+		start := time.Date(2022, 1, 1, 0, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(start, start.Add(400*24*time.Hour))
+		if _, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionMonth); err == nil {
+			t.Error("a 400 day window was accepted")
+		}
+	})
+
+	t.Run("the requested step count is still limited", func(t *testing.T) {
+		t.Setenv(sysenv.MaxQueryStepsEnvVar, "10")
+		start := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(start, start.Add(30*24*time.Hour))
+		if _, err := validateAllocationQueryWindow(window, 24*time.Hour, opencost.AccumulateOptionMonth); err == nil {
+			t.Error("30 daily steps were accepted with a limit of 10")
+		}
+	})
+
+	t.Run("an oversized step is limited", func(t *testing.T) {
+		start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
+		window := opencost.NewClosedWindow(start, start.Add(time.Hour))
+		if _, err := validateAllocationQueryWindow(window, 24000*time.Hour, opencost.AccumulateOptionNone); err == nil {
+			t.Error("a 24000h step on a 1h window was accepted")
+		}
+	})
+
+	t.Run("an open window is rejected", func(t *testing.T) {
+		start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
+		if _, err := validateAllocationQueryWindow(opencost.NewWindow(&start, nil), time.Hour, opencost.AccumulateOptionNone); err == nil {
+			t.Error("open window was accepted")
+		}
+	})
+}
+
+// QueryAllocation is also reached from MCP and autocomplete, so it enforces the limits itself, before
+// touching any data (here the CostModel is empty).
+func TestQueryAllocation_RejectsOversizedStep(t *testing.T) {
+	start := time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC)
+	window := opencost.NewClosedWindow(start, start.Add(time.Hour))
+
+	_, err := (&CostModel{}).QueryAllocation(window, 24000*time.Hour, nil, false, false, false, false, false, opencost.AccumulateOptionNone, false, "")
+	if !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("expected ErrBadRequest, got %v", err)
+	}
+}
+
+// Once the context is done (the write deadline passed, or the client left) no further step is computed. The
+// CostModel is empty here, so computing a step at all would panic.
+func TestQueryAllocationContext_StopsWhenContextIsDone(t *testing.T) {
+	start := time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)
+	window := opencost.NewClosedWindow(start, start.Add(48*time.Hour))
+
+	for name, cause := range map[string]func() (context.Context, context.CancelFunc){
+		"canceled": func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		},
+		"deadline passed": func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := cause()
+			defer cancel()
+
+			_, err := (&CostModel{}).QueryAllocationContext(ctx, window, 24*time.Hour, nil, false, false, false, false, false, opencost.AccumulateOptionNone, false, "")
+			if err == nil {
+				t.Fatal("expected an error once the context is done")
+			}
+			if !errors.Is(err, ctx.Err()) {
+				t.Errorf("error %v does not wrap the context error %v", err, ctx.Err())
+			}
+			if errors.Is(err, ErrBadRequest) {
+				t.Errorf("a stopped query is not a bad request: %v", err)
+			}
+		})
+	}
+}
+
+func TestComputeAllocationHandlerSummary_StopsWhenRequestContextIsDone(t *testing.T) {
+	a := &Accesses{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "/allocation/summary?window=2d&step=1d&aggregate=namespace", nil)
+	w := httptest.NewRecorder()
+	a.ComputeAllocationHandlerSummary(w, r, httprouter.Params{})
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusInternalServerError, w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "stopped") {
+		t.Errorf("expected the response to say the query was stopped, got %s", w.Body.String())
+	}
+}
+
+func TestAllocationRequestContext_EndsAtWriteDeadline(t *testing.T) {
+	r, _ := http.NewRequest(http.MethodGet, "/allocation", nil)
+	ctx, cancel := allocationRequestContext(r)
+	defer cancel()
+
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("request context has no deadline")
+	}
+	if remaining := time.Until(deadline); remaining > httpserver.WriteTimeout || remaining < httpserver.WriteTimeout-time.Minute {
+		t.Errorf("deadline is %s away, want about %s", remaining, httpserver.WriteTimeout)
 	}
 }
 
