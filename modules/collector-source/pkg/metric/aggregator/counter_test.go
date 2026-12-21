@@ -32,6 +32,16 @@ func TestIncreaseAggregator_UpdateSeries(t *testing.T) {
 			updates: []seriesUpdate{{1, 10, 0}},
 			want:    0,
 		},
+		"non-finite samples are ignored": {
+			updates: []seriesUpdate{
+				{1, 100, 0},
+				{1, math.NaN(), 30 * time.Second},
+				{1, 110, 60 * time.Second},
+				{1, math.Inf(1), 75 * time.Second},
+				{1, 120, 90 * time.Second},
+			},
+			want: 20,
+		},
 		"counter reset counts the value after the reset": {
 			updates: []seriesUpdate{
 				{1, 100, 0},
@@ -146,6 +156,16 @@ func TestRateAggregator_UpdateSeries(t *testing.T) {
 				{2, 60, 30 * time.Second},
 			},
 			want: 3,
+		},
+		"non-finite samples are ignored": {
+			updates: []seriesUpdate{
+				{1, 100, 0},
+				{1, math.NaN(), 30 * time.Second},
+				{1, 110, 60 * time.Second},
+				{1, math.Inf(1), 75 * time.Second},
+				{1, 120, 90 * time.Second},
+			},
+			want: 20.0 / 90.0,
 		},
 		"out of order sample does not widen the window": {
 			updates: []seriesUpdate{

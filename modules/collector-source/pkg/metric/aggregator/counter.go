@@ -1,6 +1,9 @@
 package aggregator
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // SeriesMetricAggregator is implemented by aggregators that need to tell apart the
 // source series that share one set of collected label values. Counter aggregators
@@ -56,6 +59,11 @@ func newCounterState() counterState {
 // update records value for the series at timestamp. Samples older than the series'
 // current timestamp are ignored.
 func (c *counterState) update(seriesKey uint64, value float64, timestamp time.Time) {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		// One non-finite sample would poison the running increase for good.
+		return
+	}
+
 	s, ok := c.series[seriesKey]
 	if ok && timestamp.Before(s.currentTime) {
 		// Drop the sample before it widens the time range, so it can't lower Rate.
