@@ -2,6 +2,7 @@ package currency
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -96,3 +97,32 @@ func TestExchangeRateClient_KeyAndCurrencyAreSingleSegments(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestExchangeRateClient_MalformedRedirectDoesNotExposeAPIKey(t *testing.T) {
+	const key = "secretkey123"
+	client := newExchangeRateClient(key, time.Second)
+	client.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		// A Location that cannot be parsed: the client repeats it, with the
+		// credential-bearing URL, in the text of the nested error.
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": []string{req.URL.String() + "%zz"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    req,
+		}, nil
+	})}
+
+	_, err := client.FetchRates("USD")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if strings.Contains(err.Error(), key) {
+		t.Errorf("error contains the API key: %v", err)
+	}
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		t.Errorf("the original *url.Error is no longer reachable: %v", err)
+	} else if strings.Contains(urlErr.URL, key) {
+		t.Errorf("the URL field of the wrapped error contains the API key: %q", urlErr.URL)
+	}
+}

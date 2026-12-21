@@ -109,17 +109,44 @@ func (c *exchangeRateClient) fetchRates(baseCurrency string) (*exchangeRateRespo
 }
 
 // redactKey removes the API key from a request error. The key is part of the
-// request path, and the error from http.Client names the whole URL, so
-// without this it would reach the logs of anything that logs the error.
+// request path, and the error from http.Client names the whole URL, and a
+// redirect that cannot be followed repeats it in the text of the nested error.
+// Without this the key would reach the logs of anything that logs the error.
+//
+// The message of the returned error is redacted as a whole, and its cause is
+// kept, so errors.Is and errors.As still work.
 func redactKey(err error, key string) error {
-	var urlErr *url.Error
-	if key == "" || !errors.As(err, &urlErr) {
+	if err == nil || key == "" {
 		return err
 	}
-	// The URL in the error holds the key in its escaped form, and which form
-	// depends on how the URL was written, so replace every one.
-	for _, form := range []string{url.PathEscape(key), url.QueryEscape(key), key} {
-		urlErr.URL = strings.ReplaceAll(urlErr.URL, form, "REDACTED")
+	forms := []string{url.PathEscape(key), url.QueryEscape(key), key}
+
+	// A *url.Error also carries the URL as a field.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		for _, form := range forms {
+			urlErr.URL = strings.ReplaceAll(urlErr.URL, form, "REDACTED")
+		}
 	}
-	return err
+
+	message := err.Error()
+	redacted := message
+	for _, form := range forms {
+		redacted = strings.ReplaceAll(redacted, form, "REDACTED")
+	}
+	if redacted == message {
+		return err
+	}
+	return &redactedError{message: redacted, cause: err}
 }
+
+// redactedError shows a message with the API key removed and unwraps to the
+// error it was made from.
+type redactedError struct {
+	message string
+	cause   error
+}
+
+func (e *redactedError) Error() string { return e.message }
+
+func (e *redactedError) Unwrap() error { return e.cause }
