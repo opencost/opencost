@@ -370,6 +370,11 @@ func NewCostModelMetricsEmitter(clusterCache clustercache.ClusterCache, provider
 		EmitDeprecatedMetrics:         coreenv.IsEmitDeprecatedMetrics(),
 		EmitDaemonSetAnnotations:      coreenv.IsEmitDaemonSetAnnotationsMetric(),
 		EmitDaemonSetArguments:        coreenv.IsEmitDaemonSetArgumentsMetric(),
+		EmitDeploymentAnnotations:     coreenv.IsEmitDeploymentAnnotationsMetric(),
+		EmitStatefulSetAnnotations:    coreenv.IsEmitStatefulSetAnnotationsMetric(),
+		EmitJobAnnotations:            coreenv.IsEmitJobAnnotationsMetric(),
+		EmitCronJobAnnotations:        coreenv.IsEmitCronJobAnnotationsMetric(),
+		EmitReplicaSetAnnotations:     coreenv.IsEmitReplicaSetAnnotationsMetric(),
 	})
 
 	metrics.InitOpencostTelemetry(metricsConfig)
