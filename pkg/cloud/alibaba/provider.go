@@ -792,6 +792,9 @@ func (alibaba *Alibaba) UpdateConfig(r io.Reader, updateType string) (*models.Cu
 }
 
 func (alibaba *Alibaba) UpdateConfigFromConfigMap(cm map[string]string) (*models.CustomPricing, error) {
+	if cm["alibabaServiceKeySecret"] != "" || cm["AlibabaServiceKeySecret"] != "" {
+		log.Warnf("alibabaServiceKeySecret in the pricing ConfigMap is deprecated and will no longer be read in a future minor release.")
+	}
 	return alibaba.Config.UpdateFromMap(cm)
 }
 

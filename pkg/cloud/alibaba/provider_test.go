@@ -1,6 +1,7 @@
 package alibaba
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,11 +10,32 @@ import (
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/signers"
 	"github.com/opencost/opencost/core/pkg/clustercache"
+	corelog "github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
+	"github.com/rs/zerolog"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
+
+func TestUpdateConfigFromConfigMapWarnsForServiceKeySecret(t *testing.T) {
+	var output bytes.Buffer
+	oldLogger := *corelog.GetLogger()
+	logger := zerolog.New(&output)
+	corelog.SetLogger(&logger)
+	defer corelog.SetLogger(&oldLogger)
+	alibaba := &Alibaba{Config: &fakeProviderConfig{}}
+	_, err := alibaba.UpdateConfigFromConfigMap(map[string]string{"alibabaServiceKeySecret": "test-secret"})
+	if err == nil {
+		t.Fatal("expected an error from the fake provider config")
+	}
+	if !strings.Contains(output.String(), "alibabaServiceKeySecret in the pricing ConfigMap is deprecated") {
+		t.Fatalf("expected deprecation warning, got %q", output.String())
+	}
+	if strings.Contains(output.String(), "test-secret") {
+		t.Fatal("warning must not include the secret value")
+	}
+}
 
 func TestCreateDescribePriceACSRequest(t *testing.T) {
 	node := &SlimK8sNode{

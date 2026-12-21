@@ -1911,6 +1911,9 @@ func (az *Azure) ClusterInfo() (map[string]string, error) {
 }
 
 func (az *Azure) UpdateConfigFromConfigMap(a map[string]string) (*models.CustomPricing, error) {
+	if a["azureClientSecret"] != "" || a["AzureClientSecret"] != "" {
+		log.Warnf("azureClientSecret in the pricing ConfigMap is deprecated and will no longer be read in a future minor release.")
+	}
 	return az.Config.UpdateFromMap(a)
 }
 
