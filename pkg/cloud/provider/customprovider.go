@@ -217,7 +217,15 @@ func (cp *CustomProvider) NodePricing(key models.Key) (*models.Node, models.Pric
 	// uses to pick spot custom prices.
 	var usageType string
 	if k == "default,spot" {
-		usageType = "spot"
+		// The pricing loaders always create a "default,spot" entry, even when
+		// spotCPU and spotRAM are not configured. Without spot rates there is
+		// nothing to bill at, so price the node at the default rates and do
+		// not report it as spot.
+		if spot := cp.Pricing[k]; spot == nil || (spot.CPU == "" && spot.RAM == "") {
+			k = "default"
+		} else {
+			usageType = "spot"
+		}
 	}
 	if key.GPUType() != "" {
 		k += ",gpu" // TODO: support multiple custom gpu types.
