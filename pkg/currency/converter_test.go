@@ -2,6 +2,7 @@ package currency
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
 )
@@ -287,5 +288,37 @@ func TestNewConverter_CustomProvider(t *testing.T) {
 	}
 	if rate != 0.85 {
 		t.Errorf("expected rate 0.85 from custom provider, got %f", rate)
+	}
+}
+
+func TestCurrencyConverter_IgnoresUnusableRates(t *testing.T) {
+	provider := &mockClient{rates: map[string]map[string]float64{
+		"USD": {"EUR": 0, "GBP": -0.8, "JPY": math.Inf(1), "CAD": math.NaN(), "CHF": 0.9},
+	}}
+	converter, err := NewConverter(Config{Provider: provider})
+	if err != nil {
+		t.Fatalf("NewConverter: %v", err)
+	}
+
+	for _, to := range []string{"EUR", "GBP", "JPY", "CAD"} {
+		if got, err := converter.Convert(100, "USD", to); err == nil {
+			t.Errorf("Convert to %s: expected an error for an unusable rate, got %v", to, got)
+		}
+	}
+	if got, err := converter.Convert(100, "USD", "CHF"); err != nil || got != 90 {
+		t.Errorf("Convert to CHF = %v, %v; want 90, nil", got, err)
+	}
+}
+
+func TestCurrencyConverter_AllRatesUnusableIsAnError(t *testing.T) {
+	provider := &mockClient{rates: map[string]map[string]float64{
+		"USD": {"EUR": 0, "GBP": -1},
+	}}
+	converter, err := NewConverter(Config{Provider: provider})
+	if err != nil {
+		t.Fatalf("NewConverter: %v", err)
+	}
+	if _, err := converter.GetRate("USD", "EUR"); err == nil {
+		t.Fatal("expected an error when no usable rate is returned")
 	}
 }
