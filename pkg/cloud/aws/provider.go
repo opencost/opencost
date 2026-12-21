@@ -549,6 +549,9 @@ func (aws *AWS) GetAWSAthenaInfo() (*AwsAthenaInfo, error) {
 }
 
 func (aws *AWS) UpdateConfigFromConfigMap(cm map[string]string) (*models.CustomPricing, error) {
+	if cm["awsServiceKeySecret"] != "" {
+		log.Warnf("awsServiceKeySecret in the pricing ConfigMap is deprecated and will no longer be read in a future minor release.")
+	}
 	return aws.Config.UpdateFromMap(cm)
 }
 
