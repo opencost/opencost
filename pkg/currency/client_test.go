@@ -3,6 +3,7 @@ package currency
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -26,8 +27,11 @@ func TestExchangeRateClient_ErrorDoesNotContainAPIKey(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected an error")
 			}
-			if strings.Contains(err.Error(), key) {
-				t.Errorf("error contains the API key: %v", err)
+			// Every way the key can be written in a URL, not only the raw one.
+			for _, form := range []string{key, url.PathEscape(key), url.QueryEscape(key), strings.ReplaceAll(key, " ", "%20")} {
+				if strings.Contains(err.Error(), form) {
+					t.Errorf("error contains the API key as %q: %v", form, err)
+				}
 			}
 			if !errors.Is(err, errTransport) {
 				t.Errorf("error no longer wraps the transport error: %v", err)
@@ -48,3 +52,47 @@ func TestRedactKey_LeavesOtherErrorsAlone(t *testing.T) {
 		t.Errorf("an empty key changed the error: %v", got)
 	}
 }
+
+func TestExchangeRateClient_MalformedBaseCurrencyDoesNotExposeAPIKey(t *testing.T) {
+	var seen *url.URL
+	client := newExchangeRateClient("secretkey123", time.Second)
+	client.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seen = req.URL
+		return nil, errTransport
+	})}
+
+	_, err := client.FetchRates("US%D")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if strings.Contains(err.Error(), "secretkey123") {
+		t.Errorf("error contains the API key: %v", err)
+	}
+	if seen == nil {
+		t.Fatal("the request was not built: a malformed currency code must not stop it")
+	}
+}
+
+func TestExchangeRateClient_KeyAndCurrencyAreSingleSegments(t *testing.T) {
+	var seen *url.URL
+	client := newExchangeRateClient("a/b?c", time.Second)
+	client.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seen = req.URL
+		return nil, errTransport
+	})}
+
+	_, _ = client.FetchRates("US/D")
+	if seen == nil {
+		t.Fatal("no request was made")
+	}
+	if got := strings.Count(seen.EscapedPath(), "/"); got != 4 {
+		t.Errorf("path %q has %d separators, want 4 (v6, key, latest, base)", seen.EscapedPath(), got)
+	}
+	if seen.RawQuery != "" {
+		t.Errorf("the key leaked into the query: %q", seen.RawQuery)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

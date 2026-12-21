@@ -64,11 +64,13 @@ func (c *exchangeRateClient) fetchRates(baseCurrency string) (*exchangeRateRespo
 		baseCurrency = "USD"
 	}
 
-	url := fmt.Sprintf("%s/%s/latest/%s", apiBaseURL, c.apiKey, baseCurrency)
+	// The key and the currency are each one path segment, so a character such
+	// as '/' or '%' in either cannot change the path or break the URL.
+	requestURL := fmt.Sprintf("%s/%s/latest/%s", apiBaseURL, url.PathEscape(c.apiKey), url.PathEscape(baseCurrency))
 
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", requestURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", redactKey(err, c.apiKey))
 	}
 
 	req.Header.Set("User-Agent", userAgent)
@@ -114,9 +116,10 @@ func redactKey(err error, key string) error {
 	if key == "" || !errors.As(err, &urlErr) {
 		return err
 	}
-	urlErr.URL = strings.ReplaceAll(urlErr.URL, key, "REDACTED")
-	if escaped := url.PathEscape(key); escaped != key {
-		urlErr.URL = strings.ReplaceAll(urlErr.URL, escaped, "REDACTED")
+	// The URL in the error holds the key in its escaped form, and which form
+	// depends on how the URL was written, so replace every one.
+	for _, form := range []string{url.PathEscape(key), url.QueryEscape(key), key} {
+		urlErr.URL = strings.ReplaceAll(urlErr.URL, form, "REDACTED")
 	}
 	return err
 }
