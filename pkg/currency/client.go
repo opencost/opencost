@@ -2,9 +2,12 @@ package currency
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -73,7 +76,7 @@ func (c *exchangeRateClient) fetchRates(baseCurrency string) (*exchangeRateRespo
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch exchange rates: %w", err)
+		return nil, fmt.Errorf("failed to fetch exchange rates: %w", redactKey(err, c.apiKey))
 	}
 	defer resp.Body.Close()
 
@@ -101,4 +104,19 @@ func (c *exchangeRateClient) fetchRates(baseCurrency string) (*exchangeRateRespo
 	}
 
 	return &response, nil
+}
+
+// redactKey removes the API key from a request error. The key is part of the
+// request path, and the error from http.Client names the whole URL, so
+// without this it would reach the logs of anything that logs the error.
+func redactKey(err error, key string) error {
+	var urlErr *url.Error
+	if key == "" || !errors.As(err, &urlErr) {
+		return err
+	}
+	urlErr.URL = strings.ReplaceAll(urlErr.URL, key, "REDACTED")
+	if escaped := url.PathEscape(key); escaped != key {
+		urlErr.URL = strings.ReplaceAll(urlErr.URL, escaped, "REDACTED")
+	}
+	return err
 }

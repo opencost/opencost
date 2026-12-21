@@ -2,6 +2,7 @@ package currency
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +114,7 @@ func (c *currencyConverter) fetchAndCacheRates(baseCurrency string) (map[string]
 		return nil, fmt.Errorf("failed to fetch rates from API: %w", err)
 	}
 
+	rates = usableRates(rates)
 	if len(rates) == 0 {
 		return nil, fmt.Errorf("no conversion rates returned for %s", baseCurrency)
 	}
@@ -125,4 +127,18 @@ func (c *currencyConverter) fetchAndCacheRates(baseCurrency string) (map[string]
 	c.cache.set(baseCurrency, cachedRates)
 
 	return rates, nil
+}
+
+// usableRates returns a copy of rates without the entries that cannot be a
+// conversion rate: a rate that is zero, negative or not a finite number would
+// turn every amount converted with it into zero, a credit or a non-number,
+// with no error. A currency left out is reported as not found instead.
+func usableRates(rates map[string]float64) map[string]float64 {
+	usable := make(map[string]float64, len(rates))
+	for code, rate := range rates {
+		if rate > 0 && !math.IsInf(rate, 0) && !math.IsNaN(rate) {
+			usable[code] = rate
+		}
+	}
+	return usable
 }
