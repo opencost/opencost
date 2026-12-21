@@ -62,13 +62,20 @@ func (l *lexer) next() token {
 				continue
 			}
 
-			if unicode.IsLetter(ch) {
+			if unicode.IsLetter(ch) || ch == '_' {
 				l.backup()
 
 				// special handling for NaN and Inf without leading sign
 				lit := l.literal()
 				if lit == "NaN" || lit == "Inf" {
 					return token{Type: Value, Value: lit}
+				}
+
+				// Preserve numeric parsing for underscore-prefixed numbers (e.g. "___123").
+				if ch == '_' && strings.IndexFunc(lit, unicode.IsLetter) < 0 {
+					if trimmed := strings.TrimLeft(lit, "_"); trimmed != "" {
+						return token{Type: Value, Value: trimmed}
+					}
 				}
 
 				return token{Type: Literal, Value: lit}
