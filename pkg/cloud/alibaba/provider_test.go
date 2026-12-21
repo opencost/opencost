@@ -24,8 +24,6 @@ func TestUpdateConfigFromConfigMapWarnsForServiceKeySecret(t *testing.T) {
 	logger := zerolog.New(&output)
 	corelog.SetLogger(&logger)
 	defer corelog.SetLogger(&oldLogger)
-
-	// Test alibaba 
 	alibaba := &Alibaba{Config: &fakeProviderConfig{}}
 	_, err := alibaba.UpdateConfigFromConfigMap(map[string]string{"alibabaServiceKeySecret": "test-secret"})
 	if err == nil {
@@ -37,12 +35,6 @@ func TestUpdateConfigFromConfigMapWarnsForServiceKeySecret(t *testing.T) {
 	if strings.Contains(output.String(), "test-secret") {
 		t.Fatal("warning must not include the secret value")
 	}
-
-	// Test aws
-
-	
-	// Test azure
-
 }
 
 func TestCreateDescribePriceACSRequest(t *testing.T) {
