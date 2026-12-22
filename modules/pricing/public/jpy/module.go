@@ -1,6 +1,7 @@
 package jpy
 
 import (
+	"compress/gzip"
 	"context"
 	"embed"
 	"fmt"
@@ -14,44 +15,59 @@ import (
 // PricingModule must satisfy the pricing.PricingModule interface
 var _ pricing.PricingModule = (*PricingModule)(nil)
 
-//go:embed *.jsonl
+//go:embed *.jsonl.gz
 var embeddedFS embed.FS
+
+// openEmbedded opens a gzipped JSONL file from embeddedFS. The files are gzipped
+// because raw, the five currency modules added ~165 MB to every binary that imports
+// them; gzipped they add ~8 MB.
+func openEmbedded(name string) (*gzip.Reader, error) {
+	f, err := embeddedFS.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("opening embedded %s: %w", name, err)
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, fmt.Errorf("decompressing embedded %s: %w", name, err)
+	}
+	return gz, nil
+}
 
 type PricingModule struct{}
 
-// NewPricingModule creates a new JPY pricing module backed by embedded JSONL files.
+// NewPricingModule creates a new JPY pricing module backed by embedded, gzipped JSONL files.
 func NewPricingModule() (*PricingModule, error) {
 	return &PricingModule{}, nil
 }
 
 func (pm *PricingModule) newClusterReader() (reader.Reader[*pricing.ClusterPricing], error) {
-	f, err := embeddedFS.Open("clusters.jsonl")
+	f, err := openEmbedded("clusters.jsonl.gz")
 	if err != nil {
-		return nil, fmt.Errorf("opening embedded clusters.jsonl: %w", err)
+		return nil, err
 	}
 	return reader.NewJSONLinesReader[*pricing.ClusterPricing](f), nil
 }
 
 func (pm *PricingModule) newNodeReader() (reader.Reader[*pricing.NodePricing], error) {
-	f, err := embeddedFS.Open("nodes.jsonl")
+	f, err := openEmbedded("nodes.jsonl.gz")
 	if err != nil {
-		return nil, fmt.Errorf("opening embedded nodes.jsonl: %w", err)
+		return nil, err
 	}
 	return reader.NewJSONLinesReader[*pricing.NodePricing](f), nil
 }
 
 func (pm *PricingModule) newPVReader() (reader.Reader[*pricing.PersistentVolumePricing], error) {
-	f, err := embeddedFS.Open("persistentvolumes.jsonl")
+	f, err := openEmbedded("persistentvolumes.jsonl.gz")
 	if err != nil {
-		return nil, fmt.Errorf("opening embedded persistentvolumes.jsonl: %w", err)
+		return nil, err
 	}
 	return reader.NewJSONLinesReader[*pricing.PersistentVolumePricing](f), nil
 }
 
 func (pm *PricingModule) newServiceReader() (reader.Reader[*pricing.ServicePricing], error) {
-	f, err := embeddedFS.Open("services.jsonl")
+	f, err := openEmbedded("services.jsonl.gz")
 	if err != nil {
-		return nil, fmt.Errorf("opening embedded services.jsonl: %w", err)
+		return nil, err
 	}
 	return reader.NewJSONLinesReader[*pricing.ServicePricing](f), nil
 }
