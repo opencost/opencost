@@ -673,7 +673,91 @@ func tenantTotalBasis(t *testing.T, qs *QueryService, start, end time.Time, basi
 	if err != nil {
 		t.Fatalf("query error: %v", err)
 	}
-	return accumulate(setRange.InferenceCostSets)
+	// Finish the way the /total handler does: query() returns natural-keyed
+	// sets so the netting can be keyed by model and namespace; the requested
+	// aggregation is applied after the net.
+	total := accumulate(setRange.InferenceCostSets)
+	applyTokenOverageNet(total)
+	if err := total.aggregate(req.AggregateBy); err != nil {
+		t.Fatalf("aggregate error: %v", err)
+	}
+	return total
+}
+
+// TestApplyTokenOverageNet_AcrossAccumulationSteps covers the /total finishing
+// sequence: the per-step sets keep their raw remainders and overages, so a
+// request whose engine tokens landed in hour 1 and producer tokens in hour 2
+// cancels when the steps are accumulated — the cancellation is not lost at the
+// step boundary (the per-step /timeseries view legitimately shows the hour-1
+// remainder alone).
+func TestApplyTokenOverageNet_AcrossAccumulationSteps(t *testing.T) {
+	win := opencost.NewClosedWindow(time.Now().Add(-2*time.Hour), time.Now())
+	step1 := newInferenceCostSet(win)
+	step1Rem := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
+		PromptTokens: 100, GenerationTokens: 10, TotalTokens: 110,
+		TotalCost: 0.001, InputCost: 0.0008, OutputCost: 0.0002,
+	}
+	step1Tenant := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "acme-corp"},
+		PromptTokens: 500, GenerationTokens: 50, TotalTokens: 550,
+		TotalCost: 0.005, InputCost: 0.004, OutputCost: 0.001,
+	}
+	step1.InferenceCosts["gemma/llm-a/__unmetered__"] = step1Rem
+	step1.InferenceCosts["gemma/llm-a/acme-corp"] = step1Tenant
+
+	// step 2: the producer counters for the same request are scraped here —
+	// over-attribution with no engine remainder of its own
+	step2 := newInferenceCostSet(win)
+	step2Rem := &InferenceCostResponse{
+		Properties:         InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
+		promptTokenOverage: 100, generationTokenOverage: 10,
+	}
+	step2.InferenceCosts["gemma/llm-a/__unmetered__"] = step2Rem
+
+	total := accumulate([]*InferenceCostSet{step1, step2})
+	applyTokenOverageNet(total)
+
+	rem := total.InferenceCosts["gemma/llm-a/__unmetered__"]
+	if rem.PromptTokens != 0 || rem.GenerationTokens != 0 {
+		t.Errorf("cross-step cancellation must net the remainder to 0, got prompt=%f gen=%f",
+			rem.PromptTokens, rem.GenerationTokens)
+	}
+	if rem.InputCost != 0 || rem.OutputCost != 0 {
+		t.Errorf("cross-step cancellation must move the remainder's cost, got in=%f out=%f",
+			rem.InputCost, rem.OutputCost)
+	}
+	tenant := total.InferenceCosts["gemma/llm-a/acme-corp"]
+	if math.Abs(tenant.InputCost-(0.004+0.0008)) > 1e-9 {
+		t.Errorf("tenant must receive the cross-step cancelled cost, got in=%f", tenant.InputCost)
+	}
+}
+
+// TestApplyTokenOverageNet_NoAttributedRowsKeepsCost covers the filter shape:
+// when every attributed row of a deployment has been filtered out (e.g. a
+// tenant_id:"__unmetered__" filter) the net still cancels the remainder's
+// tokens, but its cost has no destination and must stay on the row — the cost
+// was real and must not vanish from the response.
+func TestApplyTokenOverageNet_NoAttributedRowsKeepsCost(t *testing.T) {
+	win := opencost.NewClosedWindow(time.Now().Add(-time.Hour), time.Now())
+	set := newInferenceCostSet(win)
+	rem := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
+		PromptTokens: 100, GenerationTokens: 10, TotalTokens: 110,
+		TotalCost: 0.001, InputCost: 0.0008, OutputCost: 0.0002,
+		promptTokenOverage: 100, generationTokenOverage: 10,
+	}
+	set.InferenceCosts["gemma/llm-a/__unmetered__"] = rem
+
+	applyTokenOverageNet(set)
+
+	if rem.PromptTokens != 0 || rem.GenerationTokens != 0 {
+		t.Errorf("tokens must still cancel, got prompt=%f gen=%f", rem.PromptTokens, rem.GenerationTokens)
+	}
+	if rem.InputCost != 0.0008 || rem.OutputCost != 0.0002 || rem.TotalCost != 0.001 {
+		t.Errorf("cost with no destination must stay on the remainder, got in=%f out=%f total=%f",
+			rem.InputCost, rem.OutputCost, rem.TotalCost)
+	}
 }
 
 // TestQuery_AttributionSubSteps_NoRetroactiveGrowth is the end-to-end
@@ -1184,34 +1268,43 @@ func TestApplyTokenOverageNet(t *testing.T) {
 	set := newInferenceCostSet(win)
 
 	// Sub-window 1: the engine counter saw a request the producer counter had
-	// not been scraped for yet -> remainder 136/8, no overage.
+	// not been scraped for yet -> remainder 136/8 with its cost.
 	sub1 := &InferenceCostResponse{
-		Properties:   InferenceCostAPIProperties{ModelName: "gemma", TenantID: "__unmetered__"},
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
 		PromptTokens: 136, GenerationTokens: 8, TotalTokens: 144,
 		TotalCost: 0.001, InputCost: 0.0008, OutputCost: 0.0002,
 	}
 	// Sub-window 2: the producer counter scrape of the same request landed
 	// here -> over-attribution 136/8, no remainder.
 	sub2 := &InferenceCostResponse{
-		Properties:         InferenceCostAPIProperties{ModelName: "gemma", TenantID: "__unmetered__"},
+		Properties:         InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
 		promptTokenOverage: 136, generationTokenOverage: 8,
 	}
-	// A tenant row must pass through untouched.
+	// The tenant row of the same deployment: it receives the cancelled
+	// remainder's cost, prorated by token share (it is the only attributed row).
 	tenant := &InferenceCostResponse{
-		Properties:   InferenceCostAPIProperties{ModelName: "gemma", TenantID: "acme-corp"},
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "acme-corp"},
 		PromptTokens: 272, GenerationTokens: 16, TotalTokens: 288,
 		TotalCost: 0.002, InputCost: 0.0016, OutputCost: 0.0004,
+	}
+	// A different model's genuine remainder: model gemma's overage must not
+	// cancel it (the net is keyed by model and namespace).
+	otherRem := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "llama", Namespace: "llm-a", TenantID: "__unmetered__"},
+		PromptTokens: 50, GenerationTokens: 5, TotalTokens: 55,
+		TotalCost: 0.0005, InputCost: 0.0004, OutputCost: 0.0001,
 	}
 
 	// mergeSets merges same-key responses with addResponse, exactly as
 	// computeStepWindow does across sub-windows.
-	set.InferenceCosts["gemma/__unmetered__"] = sub1
+	set.InferenceCosts["gemma/llm-a/__unmetered__"] = sub1
 	addResponse(sub1, sub2)
-	set.InferenceCosts["gemma/acme-corp"] = tenant
+	set.InferenceCosts["gemma/llm-a/acme-corp"] = tenant
+	set.InferenceCosts["llama/llm-a/__unmetered__"] = otherRem
 
 	applyTokenOverageNet(set)
 
-	rem := set.InferenceCosts["gemma/__unmetered__"]
+	rem := set.InferenceCosts["gemma/llm-a/__unmetered__"]
 	if rem.PromptTokens != 0 || rem.GenerationTokens != 0 || rem.TotalTokens != 0 {
 		t.Errorf("remainder tokens must cancel to 0, got prompt=%f gen=%f total=%f",
 			rem.PromptTokens, rem.GenerationTokens, rem.TotalTokens)
@@ -1220,26 +1313,60 @@ func TestApplyTokenOverageNet(t *testing.T) {
 		t.Errorf("overage fields must be cleared, got prompt=%f gen=%f",
 			rem.promptTokenOverage, rem.generationTokenOverage)
 	}
-	if rem.PromptTokens == 0 && rem.InputCostPerMillionTokens != 0 {
+	if rem.InputCost != 0 || rem.OutputCost != 0 || rem.TotalCost != 0 {
+		t.Errorf("fully cancelled remainder must give up its cost, got in=%f out=%f total=%f",
+			rem.InputCost, rem.OutputCost, rem.TotalCost)
+	}
+	if rem.InputCostPerMillionTokens != 0 {
 		t.Errorf("input rate must be 0 with zero prompt tokens, got %f", rem.InputCostPerMillionTokens)
 	}
 
-	// A partial overage clamps at zero rather than going negative.
+	// The cancelled cost moved to the same deployment's tenant row.
+	if math.Abs(tenant.InputCost-(0.0016+0.0008)) > 1e-9 ||
+		math.Abs(tenant.OutputCost-(0.0004+0.0002)) > 1e-9 {
+		t.Errorf("tenant must receive the cancelled remainder's cost, got in=%f out=%f",
+			tenant.InputCost, tenant.OutputCost)
+	}
+	if !tenant.Properties.Approximate {
+		t.Errorf("a row that received redistributed cost must be marked approximate")
+	}
+	if tenant.PromptTokens != 272 || tenant.GenerationTokens != 16 {
+		t.Errorf("tenant tokens must be untouched, got prompt=%f gen=%f",
+			tenant.PromptTokens, tenant.GenerationTokens)
+	}
+
+	// The other model's remainder is untouched.
+	if otherRem.PromptTokens != 50 || otherRem.TotalCost != 0.0005 {
+		t.Errorf("a different deployment's remainder must not be netted, got prompt=%f cost=%f",
+			otherRem.PromptTokens, otherRem.TotalCost)
+	}
+
+	// A partial overage keeps its proportional share of the tokens and cost.
 	set2 := newInferenceCostSet(win)
 	part := &InferenceCostResponse{
-		Properties:   InferenceCostAPIProperties{ModelName: "gemma", TenantID: "__unmetered__"},
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
 		PromptTokens: 200, GenerationTokens: 20, TotalTokens: 220,
+		TotalCost: 0.002, InputCost: 0.0016, OutputCost: 0.0004,
 		promptTokenOverage: 50, generationTokenOverage: 5,
 	}
-	set2.InferenceCosts["gemma/__unmetered__"] = part
+	otherTenant := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "acme-corp"},
+		PromptTokens: 200, GenerationTokens: 20, TotalTokens: 220,
+		TotalCost: 0.002, InputCost: 0.0016, OutputCost: 0.0004,
+	}
+	set2.InferenceCosts["gemma/llm-a/__unmetered__"] = part
+	set2.InferenceCosts["gemma/llm-a/acme-corp"] = otherTenant
 	applyTokenOverageNet(set2)
 	if part.PromptTokens != 150 || part.GenerationTokens != 15 || part.TotalTokens != 165 {
 		t.Errorf("partial overage want 150/15/165, got %f/%f/%f",
 			part.PromptTokens, part.GenerationTokens, part.TotalTokens)
 	}
-
-	// The tenant row is untouched.
-	if tenant.PromptTokens != 272 || tenant.TotalCost != 0.002 {
-		t.Errorf("tenant row must be untouched, got prompt=%f cost=%f", tenant.PromptTokens, tenant.TotalCost)
+	// a quarter of the remainder's tokens were cancelled; a quarter of its cost moves
+	if math.Abs(part.InputCost-0.0016*0.75) > 1e-9 || math.Abs(part.OutputCost-0.0004*0.75) > 1e-9 {
+		t.Errorf("partial net must keep the proportional cost, got in=%f out=%f",
+			part.InputCost, part.OutputCost)
+	}
+	if math.Abs(otherTenant.InputCost-(0.0016+0.0016*0.25)) > 1e-9 {
+		t.Errorf("tenant must receive the cancelled quarter's cost, got in=%f", otherTenant.InputCost)
 	}
 }

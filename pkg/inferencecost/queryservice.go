@@ -83,8 +83,18 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 			setRange.mergeAcrossUsers()
 		}
 
-		// Accumulate all step-windows into a single total set.
+		// Accumulate all step-windows into a single total set, net the sub-window
+		// token remainders against their overages over the whole requested window
+		// (the steps' raw remainders and overages have merged by natural key, so a
+		// boundary-straddling request cancels across step boundaries too), and only
+		// then aggregate into the requested dimensions — the net is keyed by model
+		// and namespace, which the aggregation may clear from the row properties.
 		total := accumulate(setRange.InferenceCostSets)
+		applyTokenOverageNet(total)
+		if err := total.aggregate(req.AggregateBy); err != nil {
+			protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
+			return
+		}
 		if !exposeUserRows(isAdmin) {
 			total.mergeAcrossUsers()
 		}
@@ -155,6 +165,19 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 
 		if !exposeUserRows(isAdmin) {
 			setRange.mergeAcrossUsers()
+		}
+
+		// Each displayed step nets and aggregates on its own: the step is the
+		// window it reports, so its remainder/overage cancellation is scoped to
+		// it. (Under boundary skew a straddling request can therefore appear in
+		// one step's remainder without its overage — the /total over the same
+		// span nets the two together; see applyTokenOverageNet.)
+		for _, set := range setRange.InferenceCostSets {
+			applyTokenOverageNet(set)
+			if err := set.aggregate(req.AggregateBy); err != nil {
+				protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
+				return
+			}
 		}
 
 		protocol.WriteData(w, setRange)
@@ -350,13 +373,15 @@ func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest
 		subStart = subEnd
 	}
 
-	applyTokenOverageNet(merged)
-
+	// No netting here: the sub-windows' raw remainders and overages stay on the
+	// rows so the boundary that decides the net (whole window for /total, step
+	// for /timeseries) can cancel them together. See applyTokenOverageNet.
 	return merged, nil
 }
 
 // applyTokenOverageNet cancels the sub-window token remainders against the
-// sub-window over-attributions once every sub-window has been merged.
+// sub-window over-attributions once every sub-window (and, for /total, every
+// accumulation step) has been merged.
 //
 // Per sub-window the __unmetered__ remainder is real: engine tokens the
 // producer counters had not attributed yet. But a request whose producer
@@ -366,38 +391,131 @@ func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest
 // summed token remainders would keep tokens that the merged window attributes
 // in full. The overage travels with the remainder row precisely so this net
 // can restore the whole-window invariant: attributed + __unmetered__ equals
-// the model's engine tokens. Rows without an overage are untouched, so a
-// single-step window (or a merge of sub-windows with no boundary artifact)
-// behaves exactly as before.
+// the model's engine tokens.
+//
+// The net is keyed by model and namespace, so it must run BEFORE the requested
+// aggregation re-keys the rows: aggregating by tenant alone would otherwise
+// let one model's overage cancel another model's genuine remainder. The cost
+// of the cancelled tokens moves from the remainder row to the same
+// deployment's attributed rows, prorated by their token shares — those rows
+// were cost-clamped in the over-attributing sub-window, and this restores the
+// split the clamp distorted. The remainder's own cost for tokens it keeps
+// stays with it.
+//
+// Because the artifact is window-relative (a boundary-straddling request is a
+// remainder in one window and an over-attribution in the next), the net is
+// applied over the window the response reports: once over the whole requested
+// window for /total, and per displayed step for /timeseries. Under boundary
+// skew the two can legitimately differ by the straddling request.
 func applyTokenOverageNet(set *InferenceCostSet) {
+	type deployment struct {
+		remainder  *InferenceCostResponse
+		attributed []*InferenceCostResponse
+	}
+	// Cluster is part of the key: with multi-cluster aggregation the cancelled
+	// cost must stay on the cluster that ran the request, not blend onto rows
+	// of a cluster that never saw it. Workload and user rows of one deployment
+	// are pooled on purpose — the remainder row cannot attribute below the
+	// deployment, so the redistribution cannot be finer than that.
+	key := func(p InferenceCostAPIProperties) string {
+		return p.Cluster + "\x00" + p.ModelName + "\x00" + p.Namespace
+	}
+	byDeployment := make(map[string]*deployment)
 	for _, resp := range set.InferenceCosts {
-		if resp.promptTokenOverage <= 0 && resp.generationTokenOverage <= 0 {
+		k := key(resp.Properties)
+		d := byDeployment[k]
+		if d == nil {
+			d = &deployment{}
+			byDeployment[k] = d
+		}
+		if resp.Properties.TenantID == "__unmetered__" {
+			d.remainder = resp
+		} else {
+			d.attributed = append(d.attributed, resp)
+		}
+	}
+	for _, d := range byDeployment {
+		rem := d.remainder
+		if rem == nil || (rem.promptTokenOverage <= 0 && rem.generationTokenOverage <= 0) {
 			continue
 		}
-		resp.PromptTokens = math.Max(0, resp.PromptTokens-resp.promptTokenOverage)
-		resp.GenerationTokens = math.Max(0, resp.GenerationTokens-resp.generationTokenOverage)
-		resp.TotalTokens = resp.PromptTokens + resp.GenerationTokens
-		resp.promptTokenOverage, resp.generationTokenOverage = 0, 0
+		cancelPrompt := math.Min(rem.PromptTokens, rem.promptTokenOverage)
+		cancelGen := math.Min(rem.GenerationTokens, rem.generationTokenOverage)
+		rem.PromptTokens -= cancelPrompt
+		rem.GenerationTokens -= cancelGen
+		rem.TotalTokens = rem.PromptTokens + rem.GenerationTokens
+		rem.promptTokenOverage, rem.generationTokenOverage = 0, 0
 
-		// The per-token rates were computed from the pre-net token counts;
-		// recompute them the same way addResponse does.
-		if resp.TotalTokens > 0 {
-			resp.CostPerMillionTokens = resp.TotalCost / resp.TotalTokens * 1_000_000
-		} else {
-			resp.CostPerMillionTokens = 0
+		// Move the cost of the cancelled tokens to the attributed rows of the
+		// same deployment, prorated by token share per direction. The clamped
+		// rows under-charged the tenants for exactly these tokens. Cost can
+		// only leave the remainder when a row can receive it: a filter may
+		// have dropped every attributed row (e.g. tenant_id:"__unmetered__"),
+		// or all of them may carry zero tokens in one direction — in those
+		// cases the cost stays on the remainder row rather than vanishing.
+		moveIn, moveOut := 0.0, 0.0
+		if rem.PromptTokens+cancelPrompt > 0 {
+			moveIn = rem.InputCost * cancelPrompt / (rem.PromptTokens + cancelPrompt)
 		}
-		if resp.PromptTokens > 0 {
-			resp.InputCostPerMillionTokens = resp.InputCost / resp.PromptTokens * 1_000_000
-			resp.CacheSavingsFraction = min(resp.cachedTokens/resp.PromptTokens, 1.0)
-		} else {
-			resp.InputCostPerMillionTokens = 0
-			resp.CacheSavingsFraction = 0
+		if rem.GenerationTokens+cancelGen > 0 {
+			moveOut = rem.OutputCost * cancelGen / (rem.GenerationTokens + cancelGen)
 		}
-		if resp.GenerationTokens > 0 {
-			resp.OutputCostPerMillionTokens = resp.OutputCost / resp.GenerationTokens * 1_000_000
-		} else {
-			resp.OutputCostPerMillionTokens = 0
+		var shareIn, shareOut float64
+		for _, row := range d.attributed {
+			shareIn += row.PromptTokens
+			shareOut += row.GenerationTokens
 		}
+		if shareIn <= 0 {
+			moveIn = 0
+		}
+		if shareOut <= 0 {
+			moveOut = 0
+		}
+		rem.InputCost -= moveIn
+		rem.OutputCost -= moveOut
+		rem.TotalCost = rem.InputCost + rem.OutputCost
+		for _, row := range d.attributed {
+			received := false
+			if moveIn > 0 {
+				row.InputCost += moveIn * row.PromptTokens / shareIn
+				received = true
+			}
+			if moveOut > 0 {
+				row.OutputCost += moveOut * row.GenerationTokens / shareOut
+				received = true
+			}
+			if received {
+				// only rows that actually received redistributed cost are estimates
+				row.TotalCost = row.InputCost + row.OutputCost
+				row.Properties.Approximate = true
+				recomputePerTokenRates(row)
+			}
+		}
+		recomputePerTokenRates(rem)
+	}
+}
+
+// recomputePerTokenRates derives the per-token rates and the cache-savings
+// fraction from a response's current token counts and cost split, the same
+// way addResponse does. Shared by the query service's and the runner's
+// overage netting so the two paths cannot drift.
+func recomputePerTokenRates(resp *InferenceCostResponse) {
+	if resp.TotalTokens > 0 {
+		resp.CostPerMillionTokens = resp.TotalCost / resp.TotalTokens * 1_000_000
+	} else {
+		resp.CostPerMillionTokens = 0
+	}
+	if resp.PromptTokens > 0 {
+		resp.InputCostPerMillionTokens = resp.InputCost / resp.PromptTokens * 1_000_000
+		resp.CacheSavingsFraction = min(resp.cachedTokens/resp.PromptTokens, 1.0)
+	} else {
+		resp.InputCostPerMillionTokens = 0
+		resp.CacheSavingsFraction = 0
+	}
+	if resp.GenerationTokens > 0 {
+		resp.OutputCostPerMillionTokens = resp.OutputCost / resp.GenerationTokens * 1_000_000
+	} else {
+		resp.OutputCostPerMillionTokens = 0
 	}
 }
 
@@ -438,7 +556,7 @@ func (qs *QueryService) computeStep(ctx context.Context, req *QueryRequest, win 
 }
 
 // buildStepSet runs the calculator and dimension attribution over collected
-// metrics and assembles the aggregated InferenceCostSet for one window.
+// metrics and assembles the natural-keyed InferenceCostSet for one window.
 func (qs *QueryService) buildStepSet(ctx context.Context, req *QueryRequest, win opencost.Window, modelCosts []*InferenceCost, dimTokens *source.InferenceDimensionResult) (*InferenceCostSet, error) {
 
 	// Compute derived costs (per-million rates, input/output split).
@@ -473,11 +591,10 @@ func (qs *QueryService) buildStepSet(ctx context.Context, req *QueryRequest, win
 		}
 	}
 
-	// Aggregate into the requested dimensions.
-	if err := set.aggregate(req.AggregateBy); err != nil {
-		return nil, fmt.Errorf("aggregating results: %w", err)
-	}
-
+	// No aggregation here: the set is returned under its natural keys so the
+	// caller can net the sub-window token remainders against their overages
+	// while the rows still carry the model and namespace they belong to (see
+	// applyTokenOverageNet), and only then re-key to the requested dimensions.
 	return set, nil
 }
 

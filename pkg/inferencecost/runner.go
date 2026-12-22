@@ -141,21 +141,19 @@ func (r *Runner) runOnce(ctx context.Context) {
 	for _, dc := range mergedDimCosts {
 		dc.Window.Start = start
 		dc.Window.End = end
-		// Same cancellation the query service applies to merged sub-windows
-		// (see applyTokenOverageNet): the per-sub-window __unmetered__
-		// remainders must not keep tokens that another sub-window attributed.
+		// The token half of the query service's overage net (see
+		// applyTokenOverageNet): the per-sub-window __unmetered__ remainders
+		// must not keep tokens that another sub-window attributed. The cost
+		// half — moving the cancelled tokens' cost onto the attributed rows —
+		// is deliberately API-path only: the per-cycle gauges export each
+		// 60s window's own decomposition, and the API remains the
+		// authoritative reconciled view.
 		if dc.PromptTokenOverage > 0 || dc.GenerationTokenOverage > 0 {
 			dc.PromptTokens = math.Max(0, dc.PromptTokens-dc.PromptTokenOverage)
 			dc.GenerationTokens = math.Max(0, dc.GenerationTokens-dc.GenerationTokenOverage)
 			dc.TotalTokens = dc.PromptTokens + dc.GenerationTokens
 			dc.PromptTokenOverage, dc.GenerationTokenOverage = 0, 0
-			if dc.TotalTokens > 0 {
-				dc.CostPerMillionTokens[CostBasisAllocation] = dc.AllocationTotalCost / dc.TotalTokens * 1_000_000
-				dc.CostPerMillionTokens[CostBasisUsage] = dc.UsageTotalCost / dc.TotalTokens * 1_000_000
-			} else {
-				dc.CostPerMillionTokens[CostBasisAllocation] = 0
-				dc.CostPerMillionTokens[CostBasisUsage] = 0
-			}
+			recomputeInferenceCostRates(dc)
 		}
 		dimCosts = append(dimCosts, dc)
 	}
@@ -182,4 +180,43 @@ func (r *Runner) runSingleStep(ctx context.Context, start, end time.Time) {
 	r.exporter.Export(modelCosts, dimCosts)
 	r.exporter.ExportUnmatchedKeys(unmatched)
 	log.Debugf("InferenceCost: exported metrics for %d models and %d dimension entries", len(modelCosts), len(dimCosts))
+}
+
+// recomputeInferenceCostRates derives the per-million rates from an
+// InferenceCost's current token counts and cost totals, mirroring
+// recomputePerTokenRates on the API response type (the two live on different
+// types, so the math is spelled out twice; keep them in sync).
+func recomputeInferenceCostRates(ic *InferenceCost) {
+	if ic.CostPerMillionTokens == nil {
+		ic.CostPerMillionTokens = make(map[CostBasis]float64)
+	}
+	if ic.InputCostPerMillionTokens == nil {
+		ic.InputCostPerMillionTokens = make(map[CostBasis]float64)
+	}
+	if ic.OutputCostPerMillionTokens == nil {
+		ic.OutputCostPerMillionTokens = make(map[CostBasis]float64)
+	}
+	for _, basis := range []CostBasis{CostBasisAllocation, CostBasisUsage} {
+		total, in, out := totalCostForBasis(ic, basis), ic.InputCost[basis], ic.OutputCost[basis]
+		if ic.TotalTokens > 0 {
+			ic.CostPerMillionTokens[basis] = total / ic.TotalTokens * 1_000_000
+		} else {
+			ic.CostPerMillionTokens[basis] = 0
+		}
+		if ic.PromptTokens > 0 {
+			ic.InputCostPerMillionTokens[basis] = in / ic.PromptTokens * 1_000_000
+		} else {
+			ic.InputCostPerMillionTokens[basis] = 0
+		}
+		if ic.GenerationTokens > 0 {
+			ic.OutputCostPerMillionTokens[basis] = out / ic.GenerationTokens * 1_000_000
+		} else {
+			ic.OutputCostPerMillionTokens[basis] = 0
+		}
+	}
+	if ic.PromptTokens > 0 {
+		ic.CacheSavingsFraction = min(ic.CachedTokens/ic.PromptTokens, 1.0)
+	} else {
+		ic.CacheSavingsFraction = 0
+	}
 }
