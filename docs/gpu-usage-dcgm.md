@@ -8,7 +8,7 @@ OpenCost queries two DCGM exporter series:
 
 | Metric | Role in OpenCost |
 |--------|------------------|
-| `DCGM_FI_PROF_GR_ENGINE_ACTIVE` | Container GPU utilization, as a 0–1 ratio. Source of `gpuUsageAverage` and `gpuUsageMax`. |
+| `DCGM_FI_PROF_GR_ENGINE_ACTIVE` | Per-device GPU utilization, as a 0–1 ratio. Source of `gpuUsageAverage` and `gpuUsageMax`. |
 | `DCGM_FI_DEV_DEC_UTIL` | Device identity, container-to-GPU mapping, and device uptime. OpenCost uses the labels and timestamps. The decoder-utilization value is unused. |
 
 Prometheus queries (`modules/prometheus-source/pkg/prom/metricsquerier.go`):
@@ -28,6 +28,8 @@ avg(avg_over_time(DCGM_FI_DEV_DEC_UTIL{container!="", <clusterFilter>}[<window>]
 ```
 
 KubeModel device queries use the same two series, grouped by `UUID` (and by `UUID`, `pod_uid`, `container` for per-device usage). The collector data source (`COLLECTOR_DATA_SOURCE_ENABLED=true`) scrapes the same names from DCGM exporter pods on port `9400`. Discovery matches pod labels `app`, `app.kubernetes.io/name`, or `app.kubernetes.io/component` against `dcgm-exporter`.
+
+Prometheus `avg(...) by (container, pod, namespace, pod_uid, cluster_id)` averages devices, so two GPUs at `0.8` yield `gpuUsageAverage` `0.8`. The collector groups only `namespace`, `pod`, `pod_uid`, and `container` (`NewGPUsUsageAverageMetricCollector`). `averageOverTimeAggregator` adds every sample and divides by the count of unique timestamps, so the same two GPUs yield `1.6`. `gpuUsageMax` still keeps the highest device sample (`0.8` here), because both Prometheus `max` and the collector max aggregator take a maximum.
 
 `<window>` is the allocation query duration. `cluster_id` is the default `PROM_CLUSTER_ID_LABEL`. `<clusterFilter>` is empty unless `CURRENT_CLUSTER_ID_FILTER_ENABLED=true`.
 
@@ -49,8 +51,8 @@ If the `container_gpu_allocation` query returns any results for the window, Open
 
 | JSON field | Location on `/allocation` | Meaning |
 |------------|---------------------------|---------|
-| `gpuUsageAverage` | `gpuAllocation.gpuUsageAverage` | Window average of `DCGM_FI_PROF_GR_ENGINE_ACTIVE` for the container. `null` when the series is missing. |
-| `gpuUsageMax` | `rawAllocationOnly.gpuUsageMax` | Window maximum of the same series. Present on unaggregated allocations only. |
+| `gpuUsageAverage` | `gpuAllocation.gpuUsageAverage` | Window usage of `DCGM_FI_PROF_GR_ENGINE_ACTIVE` for the container. Prometheus averages devices (0–1). The collector can exceed 1 when a container uses more than one GPU. `null` when the series is missing. |
+| `gpuUsageMax` | `rawAllocationOnly.gpuUsageMax` | Highest `DCGM_FI_PROF_GR_ENGINE_ACTIVE` sample in the window. Present on a single-batch unaggregated allocation. See multi-batch stitching below. |
 | `gpuRequestAverage` | `gpuAllocation.gpuRequestAverage` | Average GPU request (or `container_gpu_allocation`) over the window. |
 | `gpuEfficiency` | top-level | Usage-to-request ratio. See formula below. |
 | `gpuHours` | top-level | `gpuRequestAverage × (minutes / 60)`. |
@@ -58,15 +60,18 @@ If the `container_gpu_allocation` query returns any results for the window, Open
 | `gpuCost` | top-level | `gpuHours ×` node GPU hourly price (`node_gpu_hourly_cost`). |
 | `gpuDevice`, `gpuModel`, `gpuUUID` | `gpuAllocation` | From `DCGM_FI_DEV_DEC_UTIL` labels. Device names containing `nvidia` are stored as `nvidia`. |
 
-`gpuCost` follows reserved GPU time and the node price. `gpuUsageAverage` does not scale `gpuCost` on the Allocation API. Inference cost tracking can scale GPU cost by `gpuUsageAverage` when `cost_basis=usage`; see [AI Inference Cost Tracking](inference-cost-tracking.md).
+`gpuCost` follows reserved GPU time and the node price. `gpuUsageAverage` does not scale `gpuCost` on the Allocation API. Inference cost tracking can scale GPU cost by `gpuUsageAverage` when `cost_basis=usage`, and clamps that value to `[0, 1]`; see [AI Inference Cost Tracking](inference-cost-tracking.md).
 
 ### Formulas
 
 From `core/pkg/opencost/allocation.go` and `pkg/costmodel/allocation_helpers.go`:
 
 ```
-gpuUsageAverage = avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE)   # 0–1
-gpuUsageMax     = max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE)   # 0–1
+# Prometheus: average across devices, each sample 0–1
+gpuUsageAverage = avg(avg_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE))
+# Collector: sum of device samples at each timestamp, divided by unique timestamps
+# two GPUs at 0.8 -> 1.6
+gpuUsageMax     = max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE)   # highest device sample
 gpuHours        = gpuRequestAverage × hours
 gpuCost         = gpuHours × nodeGpuHourlyCost
 ```
@@ -74,13 +79,15 @@ gpuCost         = gpuHours × nodeGpuHourlyCost
 `gpuEfficiency` (`Allocation.GPUEfficiency()`):
 
 1. If `GPUAllocation`, `gpuRequestAverage`, or `gpuUsageAverage` is missing, efficiency is `0`.
-2. If `gpuRequestAverage > 0` and `gpuUsageAverage > 0`, efficiency is `gpuUsageAverage / gpuRequestAverage`.
+2. If `gpuRequestAverage > 0` and `gpuUsageAverage > 0`, efficiency is `gpuUsageAverage / gpuRequestAverage`. A collector multi-GPU sum therefore raises `gpuEfficiency` relative to the Prometheus device average.
 3. Else if `gpuUsageAverage == 0` or total GPU cost (`gpuCost + gpuCostAdjustment`) is `0`, efficiency is `0`.
 4. Otherwise efficiency is `1`.
 
 Without DCGM usage metrics, `gpuUsageAverage` stays `null` and `gpuEfficiency` stays `0`. GPU hours and `gpuCost` can still be present from the request/allocation queries.
 
-When allocations are accumulated, `gpuUsageAverage` is a minutes-weighted average. `rawAllocationOnly` (and therefore `gpuUsageMax`) is cleared, because a max cannot be reconstructed from summed allocations. When OpenCost stitches query windows, `gpuUsageMax` keeps the larger of the two window maxima.
+When allocations are accumulated, `gpuUsageAverage` is a minutes-weighted average. `Allocation.add` clears `rawAllocationOnly`, so aggregated responses have no `gpuUsageMax`.
+
+Prometheus splits a window longer than `PROMETHEUS_MAX_QUERY_DURATION_MINUTES` (default 1440) into batches, then `ComputeAllocation` accumulates those batches. If a container appears in more than one batch, `add` clears `RawAllocationOnly`. The later restore loop copies `GPUUsageMax` only when the destination pointer is already non-nil (`pkg/costmodel/allocation.go`), so `gpuUsageMax` stays `null`. CPU and RAM maxima are plain numbers and are restored. A container present in only one batch keeps that batch's `gpuUsageMax`. The collector data source does not split allocation windows, so this stitching path does not apply there.
 
 ## Prerequisites
 
@@ -123,9 +130,10 @@ The graphics-engine field stays a 0–1 ratio under both names. With the 4.9.0 s
 - **Cost vs usage.** `gpuCost` follows reserved GPU hours and node price. Idle reserved GPUs still accrue `gpuCost`. Use `gpuUsageAverage` and `gpuEfficiency` to see utilization.
 - **NVIDIA / DCGM only.** The usage path is implemented for the NVIDIA DCGM exporter. Other GPU vendors have no equivalent usage series in OpenCost today.
 - **MIG.** Queries group by `UUID`, `device`, `container`, `pod`, and `namespace`. They do not group by MIG instance labels (`GPU_I_ID`, `GPU_I_PROFILE`). Treat MIG usage as best-effort until those labels are part of the query.
-- **Shared GPUs.** `isGPUShared` comes from `nvidia_com_gpu_shared` requests. Usage is still the container’s `GR_ENGINE_ACTIVE` average.
+- **Shared GPUs.** `isGPUShared` comes from `nvidia_com_gpu_shared` requests. Usage is still taken from `GR_ENGINE_ACTIVE` for that container.
+- **Multi-GPU containers.** Prometheus averages device samples. The collector sums them, so `gpuUsageAverage` and `gpuEfficiency` depend on the data source.
 - **Cluster filter.** GPU usage average/max queries group by the cluster label and currently omit the cluster filter used by most other allocation queries. Multi-cluster Prometheus installs should confirm series carry the expected cluster label.
-- **Aggregation.** `gpuUsageMax` is available on raw container allocations. Aggregated `/allocation` responses drop `rawAllocationOnly`.
+- **Aggregation and batch stitching.** Aggregated `/allocation` responses drop `rawAllocationOnly`. A Prometheus window that spans multiple query batches also leaves `gpuUsageMax` null when the container appears in more than one batch.
 
 ## Related
 
