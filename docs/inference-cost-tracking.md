@@ -99,10 +99,10 @@ OpenCost computes costs under two distinct bases, surfaced on every metric and A
 
 | Cost Basis | Label / Value | Description |
 |------------|---------------|-------------|
-| **Allocation** | `cost_basis=allocation` | `max(request, usage) × price` + idle share + shared infra share. **Reconciles to the infrastructure bill.** |
+| **Allocation** | `cost_basis=allocation` | `max(request, usage) × price` + idle share + shared infra share. Reconciles to the infrastructure bill **in aggregate** — per-entity accuracy is bounded by the metrics resolution (see [Limitations and Testing Status](#limitations-and-testing-status)). |
 | **Usage** | `cost_basis=usage` | Actual resource consumption only. Does **not** reconcile to the bill; idle and shared infrastructure costs are excluded. |
 
-Use `allocation` for chargeback/showback and bill reconciliation. Use `usage` for pure workload efficiency analysis.
+Use `allocation` for showback and FinOps. Use `usage` for pure workload efficiency analysis. Neither basis is a billing system; see [Limitations and Testing Status](#limitations-and-testing-status) before using the numbers for chargeback.
 
 ## Prometheus Metrics
 
@@ -516,6 +516,68 @@ All metrics must carry `model_name` and `namespace` labels. Verify availability:
 ```bash
 kubectl exec -n <namespace> <vllm-pod> -- curl -s localhost:8000/metrics | grep -E "prompt_tokens|generation_tokens|prefill_time|decode_time"
 ```
+
+## Limitations and Testing Status
+
+Read this before using the numbers for chargeback. Inference attribution is
+built for showback and FinOps: accurate in aggregate, with per-entity error
+bounded by the metrics resolution — not a billing or metering system.
+
+### Per-cycle gauge values are noisy; the API is authoritative
+
+`llm_dimension_hourly_cost` and the coverage gauges reflect a single
+collection cycle, and the engine duty cycle within one cycle is measured
+from a gauge scraped at the scrape interval. With bursty traffic the
+tenant/idle decomposition of an individual cycle can swing widely; the
+`/inferenceCost` API, which reconciles remainders and over-attributions
+across the whole requested window, is the authoritative view. Do not alert
+on single-cycle gauge deltas.
+
+### Entities that stop mid-window bill to the window end
+
+Allocation data lives in resolution buckets (default 5 minutes,
+`PROMETHEUS_QUERY_RESOLUTION_SECONDS`). An entity that stops inside the
+window's final partial bucket is billed to the window end — an overcharge
+bounded by one resolution. The alternative (truncating every entity to its
+last sample) undercharges the tail of every continuously running entity by
+the same bound.
+
+### The background runner nets tokens only
+
+Sub-window token reconciliation (keeping `attributed + __unmetered__`
+equal to the engine total) runs in both the background runner and the
+API. The cost-side restoration — returning the over-attribution clamp's
+recorded deficit to the attributed rows — runs in the API path only. The
+per-cycle `/metrics` export therefore shows each cycle's own clamp state,
+while the API shows the reconciled window. Use the API for cost numbers.
+
+### SGLang support is implemented but not exercised end to end
+
+The Prometheus queries read SGLang's vLLM-compatible counters, so an
+SGLang deployment is expected to work. The integration testing runs its
+traffic through vLLM engines; no test sends traffic through SGLang, and
+SGLang-specific attribution behavior (decode exclusion in disaggregated
+serving) is untested. Treat SGLang support as provisional.
+
+### Requests that time out after prefill are under-counted
+
+When a request times out after the backend processed the prompt, LiteLLM
+does not report its usage (upstream
+[BerriAI/litellm#51221](https://github.com/BerriAI/litellm/issues/51221);
+missing usage is not distinguished from prompt estimates, BerriAI/litellm#51443).
+The engine's tokens for such requests appear in `__unmetered__` rather
+than on a tenant. If coverage is persistently below 1.0, check for
+gateway timeouts first.
+
+### User IDs are exposed on `/metrics` when user aggregation is enabled
+
+With `INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED=true`, per-user cost
+series appear on the unauthenticated `/metrics` endpoint (the same
+information the API gates behind admin authentication). Enable the flag
+only if your metrics endpoint is access-controlled.
+
+Known issues and follow-up work are tracked in
+[#4520](https://github.com/opencost/opencost/issues/4520).
 
 ## Troubleshooting
 
