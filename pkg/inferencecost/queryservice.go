@@ -86,11 +86,15 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 		// Accumulate all step-windows into a single total set, net the sub-window
 		// token remainders against their overages over the whole requested window
 		// (the steps' raw remainders and overages have merged by natural key, so a
-		// boundary-straddling request cancels across step boundaries too), and only
-		// then aggregate into the requested dimensions — the net is keyed by model
-		// and namespace, which the aggregation may clear from the row properties.
+		// boundary-straddling request cancels across step boundaries too), apply
+		// the Phase-1 filter, and only then aggregate into the requested
+		// dimensions — the net is keyed by model and namespace, which the
+		// aggregation may clear from the row properties, and the filter must
+		// follow the net so a filtered response reconciles the same rows the
+		// unfiltered one does.
 		total := accumulate(setRange.InferenceCostSets)
 		applyTokenOverageNet(total)
+		filterSet(total, req)
 		if err := total.aggregate(req.AggregateBy); err != nil {
 			protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
 			return
@@ -167,13 +171,14 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 			setRange.mergeAcrossUsers()
 		}
 
-		// Each displayed step nets and aggregates on its own: the step is the
-		// window it reports, so its remainder/overage cancellation is scoped to
-		// it. (Under boundary skew a straddling request can therefore appear in
-		// one step's remainder without its overage — the /total over the same
-		// span nets the two together; see applyTokenOverageNet.)
+		// Each displayed step nets, filters and aggregates on its own: the step
+		// is the window it reports, so its remainder/overage cancellation is
+		// scoped to it. (Under boundary skew a straddling request can therefore
+		// appear in one step's remainder without its overage — the /total over
+		// the same span nets the two together; see applyTokenOverageNet.)
 		for _, set := range setRange.InferenceCostSets {
 			applyTokenOverageNet(set)
+			filterSet(set, req)
 			if err := set.aggregate(req.AggregateBy); err != nil {
 				protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
 				return
@@ -453,6 +458,13 @@ func applyTokenOverageNet(set *InferenceCostSet) {
 		// have dropped every attributed row (e.g. tenant_id:"__unmetered__"),
 		// or all of them may carry zero tokens in one direction — in those
 		// cases the cost stays on the remainder row rather than vanishing.
+		//
+		// Known approximation: the proration assumes the remainder's cost is
+		// proportional to its tokens, but a tokenless sub-window's persistent
+		// cost (PV, reserved capacity) also flows into this row. When tokens
+		// cancel completely, that persistent share is moved along with the
+		// token-bound cost instead of staying unmetered. Distinguishing the
+		// two would require carrying cost provenance through the merge.
 		moveIn, moveOut := 0.0, 0.0
 		if rem.PromptTokens+cancelPrompt > 0 {
 			moveIn = rem.InputCost * cancelPrompt / (rem.PromptTokens + cancelPrompt)
@@ -495,6 +507,19 @@ func applyTokenOverageNet(set *InferenceCostSet) {
 	}
 }
 
+// filterSet applies the request's Phase-1 filter (AND semantics over the
+// supported properties) to every row of the set. It runs after the overage net
+// and before the requested aggregation: filtering earlier would drop the rows
+// the net reconciles against, so a tenant-filtered response would keep the
+// sub-window clamp's undercharge while the unfiltered response nets it away.
+func filterSet(set *InferenceCostSet, req *QueryRequest) {
+	for key, resp := range set.InferenceCosts {
+		if !matchesFilter(resp, req.Filter) {
+			delete(set.InferenceCosts, key)
+		}
+	}
+}
+
 // recomputePerTokenRates derives the per-token rates and the cache-savings
 // fraction from a response's current token counts and cost split, the same
 // way addResponse does. Shared by the query service's and the runner's
@@ -534,8 +559,9 @@ func mergeSets(dst, src *InferenceCostSet) {
 	}
 }
 
-// computeStep computes inference costs for a single window, projects to
-// the requested cost basis, applies filters, and aggregates.
+// computeStep computes inference costs for a single window and projects to
+// the requested cost basis. Filtering and aggregation happen later, at the
+// response boundary (see the handlers).
 func (qs *QueryService) computeStep(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
 	// Collect raw metrics for this window. Model-only requests skip the
 	// attribution-dimension query entirely: its results are discarded, and
@@ -573,10 +599,12 @@ func (qs *QueryService) buildStepSet(ctx context.Context, req *QueryRequest, win
 	for _, ic := range entriesToProcess {
 		resp := newInferenceCostResponse(ic, req.CostBasis, win)
 
-		// Apply Phase-1 filter (AND semantics over supported properties).
-		if !matchesFilter(resp, req.Filter) {
-			continue
-		}
+		// No filtering here: the Phase-1 filter is applied by the handlers
+		// after the overage net. Filtering earlier would drop the rows the
+		// net reconciles against — a tenant-filtered response would keep the
+		// sub-window clamp's undercharge while the unfiltered response nets
+		// it away, so the same window would report different costs depending
+		// on the filter.
 
 		// Derive the natural key for this entry; aggregate() will re-key if
 		// aggregateBy is set, but we still need a unique key here.

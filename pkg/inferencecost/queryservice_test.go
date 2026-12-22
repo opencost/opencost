@@ -211,6 +211,8 @@ func TestQuery_Filter_ExcludesNonMatchingNamespace(t *testing.T) {
 		t.Fatalf("query error: %v", err)
 	}
 	total := accumulate(setRange.InferenceCostSets)
+	applyTokenOverageNet(total)
+	filterSet(total, req)
 	if len(total.InferenceCosts) != 0 {
 		t.Errorf("expected 0 entries after filtering to non-matching namespace, got %d", len(total.InferenceCosts))
 	}
@@ -235,6 +237,8 @@ func TestQuery_Filter_MatchingNamespace(t *testing.T) {
 		t.Fatalf("query error: %v", err)
 	}
 	total := accumulate(setRange.InferenceCostSets)
+	applyTokenOverageNet(total)
+	filterSet(total, req)
 	if len(total.InferenceCosts) == 0 {
 		t.Error("expected at least one entry after filtering to matching namespace, got 0")
 	}
@@ -757,6 +761,53 @@ func TestApplyTokenOverageNet_NoAttributedRowsKeepsCost(t *testing.T) {
 	if rem.InputCost != 0.0008 || rem.OutputCost != 0.0002 || rem.TotalCost != 0.001 {
 		t.Errorf("cost with no destination must stay on the remainder, got in=%f out=%f total=%f",
 			rem.InputCost, rem.OutputCost, rem.TotalCost)
+	}
+}
+
+// TestFilterAfterNet_MatchesUnfilteredCost pins the ordering the handlers rely
+// on: the Phase-1 filter runs after the overage net, so a tenant-filtered
+// response reconciles the same rows the unfiltered one does. Filtering before
+// the net dropped the remainder row (and the other tenants), so the filtered
+// tenant kept the sub-window clamp's undercharge while the unfiltered response
+// netted it away.
+func TestFilterAfterNet_MatchesUnfilteredCost(t *testing.T) {
+	win := opencost.NewClosedWindow(time.Now().Add(-time.Hour), time.Now())
+	build := func() *InferenceCostSet {
+		set := newInferenceCostSet(win)
+		set.InferenceCosts["gemma/llm-a/tenant-a"] = &InferenceCostResponse{
+			Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "tenant-a"},
+			PromptTokens: 100, TotalTokens: 100, TotalCost: 1.0, InputCost: 1.0,
+		}
+		set.InferenceCosts["gemma/llm-a/tenant-b"] = &InferenceCostResponse{
+			Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "tenant-b"},
+			PromptTokens: 100, TotalTokens: 100, TotalCost: 1.0, InputCost: 1.0,
+		}
+		set.InferenceCosts["gemma/llm-a/__unmetered__"] = &InferenceCostResponse{
+			Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
+			PromptTokens: 200, TotalTokens: 200, TotalCost: 2.0, InputCost: 2.0,
+			promptTokenOverage: 200,
+		}
+		return set
+	}
+
+	// Unfiltered: the net moves the cancelled remainder cost to both tenants.
+	unfiltered := build()
+	applyTokenOverageNet(unfiltered)
+	want := unfiltered.InferenceCosts["gemma/llm-a/tenant-a"].TotalCost
+	if math.Abs(want-2.0) > 1e-9 {
+		t.Fatalf("unfiltered tenant-a cost want 2.0 (its clamped $1 plus half the cancelled $2), got %f", want)
+	}
+
+	// The handler sequence with a tenant-a filter: net first, filter second.
+	// The filtered tenant must see the same cost as in the unfiltered response.
+	filtered := build()
+	filterSpecs, _ := parseFilter(`tenant_id:"tenant-a"`)
+	req := &QueryRequest{Filter: filterSpecs}
+	applyTokenOverageNet(filtered)
+	filterSet(filtered, req)
+	got := filtered.InferenceCosts["gemma/llm-a/tenant-a"].TotalCost
+	if math.Abs(got-want) > 1e-9 {
+		t.Errorf("filtered tenant-a cost must equal the unfiltered cost %f, got %f", want, got)
 	}
 }
 
