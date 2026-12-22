@@ -126,6 +126,8 @@ func addResponse(dst, src *InferenceCostResponse) {
 	dst.cachedTokens += src.cachedTokens
 	dst.promptTokenOverage += src.promptTokenOverage
 	dst.generationTokenOverage += src.generationTokenOverage
+	dst.clampDeficitIn += src.clampDeficitIn
+	dst.clampDeficitOut += src.clampDeficitOut
 
 	// Recompute blended rate from accumulated totals.
 	if dst.TotalTokens > 0 {

@@ -62,6 +62,13 @@ type InferenceCostResponse struct {
 	promptTokenOverage     float64
 	generationTokenOverage float64
 
+	// clampDeficitIn and clampDeficitOut are the projection, onto this
+	// response's cost basis, of the over-attribution clamp's cost deficit
+	// (see InferenceCost.ClampDeficitIn): the amount the merge's cost
+	// redistribution returns to the attributed rows. Not in the JSON output.
+	clampDeficitIn  float64
+	clampDeficitOut float64
+
 	// AllocationMethod records which input/output cost-split path was used.
 	// Informational; omitted when empty.
 	AllocationMethod AllocationMethod `json:"allocationMethod,omitempty"`
@@ -147,6 +154,8 @@ func newInferenceCostResponse(ic *InferenceCost, basis CostBasis, win opencost.W
 		cachedTokens:               ic.CachedTokens,
 		promptTokenOverage:         ic.PromptTokenOverage,
 		generationTokenOverage:     ic.GenerationTokenOverage,
+		clampDeficitIn:             ic.ClampDeficitIn[basis],
+		clampDeficitOut:            ic.ClampDeficitOut[basis],
 		AllocationMethod:           ic.AllocationMethod,
 	}
 }

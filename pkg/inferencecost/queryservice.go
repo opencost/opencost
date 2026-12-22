@@ -384,29 +384,23 @@ func (qs *QueryService) computeStepWindow(ctx context.Context, req *QueryRequest
 
 	sub := qs.attributionSubStep(stepDur)
 	merged := newInferenceCostSet(win)
-	subStart := *win.Start()
-	for subStart.Before(*win.End()) {
+	// planSubWindows drops the sub-second slivers a window starting or ending
+	// a fraction of a second from a grid boundary would otherwise produce —
+	// the allocation layer rejects sub-second durations and aborts an
+	// otherwise valid request (the same guard the runner's collection uses).
+	for _, w := range planSubWindows(*win.Start(), *win.End(), sub) {
 		// Check cancellation before every sub-window: this loop can issue
 		// thousands of allocation and metric queries, and a disconnected or
 		// timed-out client must not leave them running.
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("request cancelled at sub-window [%s, %s]: %w", subStart.Format(time.RFC3339), win.End().Format(time.RFC3339), err)
+			return nil, fmt.Errorf("request cancelled at sub-window [%s, %s]: %w", w[0].Format(time.RFC3339), win.End().Format(time.RFC3339), err)
 		}
 
-		// End at the next grid boundary, or at the window end, whichever
-		// comes first: sub-windows are resolution buckets plus at most a
-		// short partial at each end of the window.
-		subEnd := nextSubStepBoundary(subStart, sub)
-		if subEnd.After(*win.End()) {
-			subEnd = *win.End()
-		}
-
-		subSet, err := qs.computeStep(ctx, req, opencost.NewClosedWindow(subStart, subEnd))
+		subSet, err := qs.computeStep(ctx, req, opencost.NewClosedWindow(w[0], w[1]))
 		if err != nil {
-			return nil, fmt.Errorf("computing sub-window [%s, %s]: %w", subStart.Format(time.RFC3339), subEnd.Format(time.RFC3339), err)
+			return nil, fmt.Errorf("computing sub-window [%s, %s]: %w", w[0].Format(time.RFC3339), w[1].Format(time.RFC3339), err)
 		}
 		mergeSets(merged, subSet)
-		subStart = subEnd
 	}
 
 	// No netting here: the sub-windows' raw remainders and overages stay on the
@@ -465,6 +459,17 @@ func applyTokenOverageNet(set *InferenceCostSet) {
 		foldOrder = append(foldOrder, k)
 	}
 	sort.Strings(foldOrder)
+	// remainder rows stay property-distinct unless the deployment actually
+	// nets: the internal merge keys carry the full property set, so a
+	// deployment can hold several remainder rows (their representative pods
+	// differ between sub-windows), and folding them unconditionally would
+	// assign all their cost to the first pod even when no overage exists to
+	// reconcile — aggregate=pod and pod filters would then misreport.
+	type remainderRow struct {
+		key  string
+		resp *InferenceCostResponse
+	}
+	remainders := make(map[string][]remainderRow)
 	for _, keyStr := range foldOrder {
 		resp := set.InferenceCosts[keyStr]
 		k := key(resp.Properties)
@@ -474,19 +479,25 @@ func applyTokenOverageNet(set *InferenceCostSet) {
 			byDeployment[k] = d
 		}
 		if resp.Properties.TenantID == "__unmetered__" {
-			if d.remainder == nil {
-				d.remainder = resp
-			} else {
-				// The internal merge keys carry the full property set, so one
-				// deployment can hold several remainder rows (their
-				// representative pod differs between sub-windows). Fold them
-				// into one before netting; the lexicographically first row
-				// survives, so the fold is deterministic.
-				addResponse(d.remainder, resp)
-				delete(set.InferenceCosts, keyStr)
-			}
+			remainders[k] = append(remainders[k], remainderRow{key: keyStr, resp: resp})
 		} else {
 			d.attributed = append(d.attributed, resp)
+		}
+	}
+	for k, rows := range remainders {
+		var overage float64
+		for _, r := range rows {
+			overage += r.resp.promptTokenOverage + r.resp.generationTokenOverage
+		}
+		if overage <= 0 {
+			continue // nothing to net: leave the rows property-distinct
+		}
+		// fold into the lexicographically first row, deterministically
+		d := byDeployment[k]
+		d.remainder = rows[0].resp
+		for _, r := range rows[1:] {
+			addResponse(d.remainder, r.resp)
+			delete(set.InferenceCosts, r.key)
 		}
 	}
 	for _, d := range byDeployment {
@@ -501,26 +512,29 @@ func applyTokenOverageNet(set *InferenceCostSet) {
 		rem.TotalTokens = rem.PromptTokens + rem.GenerationTokens
 		rem.promptTokenOverage, rem.generationTokenOverage = 0, 0
 
-		// Move the cost of the cancelled tokens to the attributed rows of the
-		// same deployment, prorated by token share per direction. The clamped
-		// rows under-charged the tenants for exactly these tokens. Cost can
-		// only leave the remainder when a row can receive it: a filter may
-		// have dropped every attributed row (e.g. tenant_id:"__unmetered__"),
-		// or all of them may carry zero tokens in one direction — in those
-		// cases the cost stays on the remainder row rather than vanishing.
-		//
-		// Known approximation: the proration assumes the remainder's cost is
-		// proportional to its tokens, but a tokenless sub-window's persistent
-		// cost (PV, reserved capacity) also flows into this row. When tokens
-		// cancel completely, that persistent share is moved along with the
-		// token-bound cost instead of staying unmetered. Distinguishing the
-		// two would require carrying cost provenance through the merge.
-		moveIn, moveOut := 0.0, 0.0
-		if rem.PromptTokens+cancelPrompt > 0 {
-			moveIn = rem.InputCost * cancelPrompt / (rem.PromptTokens + cancelPrompt)
+		// Return the clamp's cost deficit to the attributed rows of the same
+		// deployment, prorated by token share per direction: the clamped rows
+		// under-charged the tenants for exactly this much. The deficit is
+		// recorded where the clamp ran (see InferenceCost.ClampDeficitIn), so
+		// this moves a fact, not an inference — cost moves only when a clamp
+		// actually took it, and a tokenless sub-window's persistent cost,
+		// which the clamp never touched, stays on the remainder. Two bounds
+		// keep the merged row honest: the move never exceeds the deficit, and
+		// never exceeds the cancelled tokens' share of the remainder's cost —
+		// the remainder's still-unattributed tokens keep theirs. A deficit in
+		// a direction the merged remainder carries no cost for is discarded
+		// (cleared): the clamp's undercharge on that side cannot be returned
+		// without a carrier. Cost can also only leave when a row can receive
+		// it: a filter may have dropped every attributed row, or all of them
+		// may carry zero tokens in one direction — in those cases it stays on
+		// the remainder row.
+		moveIn := math.Min(rem.clampDeficitIn, rem.InputCost*cancelPrompt/(rem.PromptTokens+cancelPrompt))
+		moveOut := math.Min(rem.clampDeficitOut, rem.OutputCost*cancelGen/(rem.GenerationTokens+cancelGen))
+		if moveIn < 0 || math.IsNaN(moveIn) {
+			moveIn = 0
 		}
-		if rem.GenerationTokens+cancelGen > 0 {
-			moveOut = rem.OutputCost * cancelGen / (rem.GenerationTokens + cancelGen)
+		if moveOut < 0 || math.IsNaN(moveOut) {
+			moveOut = 0
 		}
 		var shareIn, shareOut float64
 		for _, row := range d.attributed {
@@ -533,6 +547,7 @@ func applyTokenOverageNet(set *InferenceCostSet) {
 		if shareOut <= 0 {
 			moveOut = 0
 		}
+		rem.clampDeficitIn, rem.clampDeficitOut = 0, 0
 		rem.InputCost -= moveIn
 		rem.OutputCost -= moveOut
 		rem.TotalCost = rem.InputCost + rem.OutputCost

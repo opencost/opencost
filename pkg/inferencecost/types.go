@@ -99,6 +99,19 @@ type InferenceCost struct {
 	PromptTokenOverage     float64
 	GenerationTokenOverage float64
 
+	// ClampDeficitIn and ClampDeficitOut are set only on the __unmetered__
+	// remainder row, per cost basis: the input and output cost the
+	// over-attribution clamp took from the attributed rows of THIS window
+	// (zero when no clamp ran). They are the provenance for the net's cost
+	// redistribution: the merge returns exactly this amount to the
+	// attributed rows, bounded by the remainder's own cost. Without them the
+	// redistribution can only infer from token counts, which both moves cost
+	// when no clamp happened (directional skew without total excess) and
+	// moves persistent cost from tokenless sub-windows that was never
+	// clamped.
+	ClampDeficitIn  map[CostBasis]float64
+	ClampDeficitOut map[CostBasis]float64
+
 	// Processing times from vLLM Prometheus metrics (seconds in collection window).
 	InputProcessingTime  float64
 	OutputProcessingTime float64

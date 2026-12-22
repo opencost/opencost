@@ -711,11 +711,13 @@ func TestApplyTokenOverageNet_AcrossAccumulationSteps(t *testing.T) {
 	step1.InferenceCosts["gemma/llm-a/acme-corp"] = step1Tenant
 
 	// step 2: the producer counters for the same request are scraped here —
-	// over-attribution with no engine remainder of its own
+	// over-attribution with no engine remainder of its own, and the clamp
+	// recorded the deficit matching step 1's remainder cost
 	step2 := newInferenceCostSet(win)
 	step2Rem := &InferenceCostResponse{
 		Properties:         InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
 		promptTokenOverage: 100, generationTokenOverage: 10,
+		clampDeficitIn: 0.0008, clampDeficitOut: 0.0002,
 	}
 	step2.InferenceCosts["gemma/llm-a/__unmetered__"] = step2Rem
 
@@ -786,6 +788,7 @@ func TestFilterAfterNet_MatchesUnfilteredCost(t *testing.T) {
 			Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
 			PromptTokens: 200, TotalTokens: 200, TotalCost: 2.0, InputCost: 2.0,
 			promptTokenOverage: 200,
+			clampDeficitIn:     2.0,
 		}
 		return set
 	}
@@ -1424,10 +1427,13 @@ func TestApplyTokenOverageNet(t *testing.T) {
 		TotalCost: 0.001, InputCost: 0.0008, OutputCost: 0.0002,
 	}
 	// Sub-window 2: the producer counter scrape of the same request landed
-	// here -> over-attribution 136/8, no remainder.
+	// here -> over-attribution 136/8, no remainder. Its rows were clamped by
+	// exactly the cost sub-window 1's remainder carries, and the clamp
+	// recorded that deficit.
 	sub2 := &InferenceCostResponse{
 		Properties:         InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
 		promptTokenOverage: 136, generationTokenOverage: 8,
+		clampDeficitIn: 0.0008, clampDeficitOut: 0.0002,
 	}
 	// The tenant row of the same deployment: it receives the cancelled
 	// remainder's cost, prorated by token share (it is the only attributed row).
@@ -1490,7 +1496,9 @@ func TestApplyTokenOverageNet(t *testing.T) {
 			otherRem.PromptTokens, otherRem.TotalCost)
 	}
 
-	// A partial overage keeps its proportional share of the tokens and cost.
+	// A partial overage with NO clamp deficit: the tokens net but no cost
+	// moves — over-attribution without a clamp (directional skew under the
+	// total) must not redistribute cost it never took.
 	set2 := newInferenceCostSet(win)
 	part := &InferenceCostResponse{
 		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
@@ -1510,12 +1518,70 @@ func TestApplyTokenOverageNet(t *testing.T) {
 		t.Errorf("partial overage want 150/15/165, got %f/%f/%f",
 			part.PromptTokens, part.GenerationTokens, part.TotalTokens)
 	}
-	// a quarter of the remainder's tokens were cancelled; a quarter of its cost moves
-	if math.Abs(part.InputCost-0.0016*0.75) > 1e-9 || math.Abs(part.OutputCost-0.0004*0.75) > 1e-9 {
-		t.Errorf("partial net must keep the proportional cost, got in=%f out=%f",
-			part.InputCost, part.OutputCost)
+	if part.InputCost != 0.0016 || part.OutputCost != 0.0004 || part.TotalCost != 0.002 {
+		t.Errorf("no clamp deficit: cost must not move, got in=%f out=%f", part.InputCost, part.OutputCost)
 	}
-	if math.Abs(otherTenant.InputCost-(0.0016+0.0016*0.25)) > 1e-9 {
-		t.Errorf("tenant must receive the cancelled quarter's cost, got in=%f", otherTenant.InputCost)
+	if otherTenant.InputCost != 0.0016 || otherTenant.Properties.Approximate {
+		t.Errorf("no clamp deficit: the tenant must be untouched and unmarked, got in=%f approximate=%v",
+			otherTenant.InputCost, otherTenant.Properties.Approximate)
+	}
+
+	// The same shape WITH a recorded deficit: exactly the deficit moves,
+	// prorated by token share, and the receiving row is marked approximate.
+	set3 := newInferenceCostSet(win)
+	part3 := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
+		PromptTokens: 200, GenerationTokens: 20, TotalTokens: 220,
+		TotalCost: 0.002, InputCost: 0.0016, OutputCost: 0.0004,
+		promptTokenOverage: 50, generationTokenOverage: 5,
+		clampDeficitIn: 0.0008, clampDeficitOut: 0.0002,
+	}
+	tenant3 := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "acme-corp"},
+		PromptTokens: 200, GenerationTokens: 20, TotalTokens: 220,
+		TotalCost: 0.002, InputCost: 0.0016, OutputCost: 0.0004,
+	}
+	set3.InferenceCosts["gemma/llm-a/__unmetered__"] = part3
+	set3.InferenceCosts["gemma/llm-a/acme-corp"] = tenant3
+	applyTokenOverageNet(set3)
+	// the move is bounded by the cancelled tokens' share of the remainder's
+	// cost: 50 of the 200 pre-cancel prompt tokens -> a quarter of the input
+	// cost, and never more than the recorded deficit
+	wantMoveIn := math.Min(0.0008, 0.0016*50.0/200.0)
+	wantMoveOut := math.Min(0.0002, 0.0004*5.0/20.0)
+	if math.Abs(part3.InputCost-(0.0016-wantMoveIn)) > 1e-9 || math.Abs(part3.OutputCost-(0.0004-wantMoveOut)) > 1e-9 {
+		t.Errorf("bounded deficit move want (%f, %f) kept, got in=%f out=%f",
+			0.0016-wantMoveIn, 0.0004-wantMoveOut, part3.InputCost, part3.OutputCost)
+	}
+	if math.Abs(tenant3.InputCost-(0.0016+wantMoveIn)) > 1e-9 || !tenant3.Properties.Approximate {
+		t.Errorf("tenant must receive the bounded deficit and be marked approximate, got in=%f approximate=%v",
+			tenant3.InputCost, tenant3.Properties.Approximate)
+	}
+
+	// The over-drain shape the review caught: a deficit as large as the
+	// whole remainder's cost must not take the uncancelled tokens' cost —
+	// only the cancelled share moves.
+	set4 := newInferenceCostSet(win)
+	big := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "__unmetered__"},
+		PromptTokens: 200, GenerationTokens: 0, TotalTokens: 200,
+		TotalCost: 0.0016, InputCost: 0.0016,
+		promptTokenOverage: 50,
+		clampDeficitIn:     0.0016,
+	}
+	bigTenant := &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", TenantID: "acme-corp"},
+		PromptTokens: 200, GenerationTokens: 0, TotalTokens: 200,
+		TotalCost: 0.002, InputCost: 0.002,
+	}
+	set4.InferenceCosts["gemma/llm-a/__unmetered__"] = big
+	set4.InferenceCosts["gemma/llm-a/acme-corp"] = bigTenant
+	applyTokenOverageNet(set4)
+	// 50 of 200 pre-cancel tokens: a quarter of the remainder's input cost
+	if math.Abs(big.InputCost-0.0016*0.75) > 1e-9 {
+		t.Errorf("uncancelled tokens must keep their cost: want 0.0012, got %f", big.InputCost)
+	}
+	if math.Abs(bigTenant.InputCost-(0.002+0.0004)) > 1e-9 {
+		t.Errorf("tenant must receive only the cancelled share, got %f", bigTenant.InputCost)
 	}
 }

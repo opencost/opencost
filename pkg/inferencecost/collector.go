@@ -1352,9 +1352,16 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 		}
 
 		var remainderAlloc, remainderUsage float64
+		// clampDeficitIn/Out record, per basis, the cost the clamp below took
+		// from the attributed rows: the merge's cost redistribution returns
+		// exactly this amount (see the field docs on InferenceCost).
+		clampDeficitIn := make(map[CostBasis]float64)
+		clampDeficitOut := make(map[CostBasis]float64)
 		if sumAllocCost > attributableAlloc && sumAllocCost > 0 {
 			scaleAlloc := attributableAlloc / sumAllocCost
 			for _, row := range rows {
+				clampDeficitIn[CostBasisAllocation] += row.InputCost[CostBasisAllocation] * (1 - scaleAlloc)
+				clampDeficitOut[CostBasisAllocation] += row.OutputCost[CostBasisAllocation] * (1 - scaleAlloc)
 				row.InputCost[CostBasisAllocation] *= scaleAlloc
 				row.OutputCost[CostBasisAllocation] *= scaleAlloc
 				row.AllocationTotalCost = row.InputCost[CostBasisAllocation] + row.OutputCost[CostBasisAllocation]
@@ -1368,6 +1375,8 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 		if sumUsageCost > attributableUsage && sumUsageCost > 0 {
 			scaleUsage := attributableUsage / sumUsageCost
 			for _, row := range rows {
+				clampDeficitIn[CostBasisUsage] += row.InputCost[CostBasisUsage] * (1 - scaleUsage)
+				clampDeficitOut[CostBasisUsage] += row.OutputCost[CostBasisUsage] * (1 - scaleUsage)
 				row.InputCost[CostBasisUsage] *= scaleUsage
 				row.OutputCost[CostBasisUsage] *= scaleUsage
 				row.UsageTotalCost = row.InputCost[CostBasisUsage] + row.OutputCost[CostBasisUsage]
@@ -1447,6 +1456,8 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 			TotalTokens:                remTotalTokens,
 			PromptTokenOverage:         overPromptTokens,
 			GenerationTokenOverage:     overCompTokens,
+			ClampDeficitIn:             clampDeficitIn,
+			ClampDeficitOut:            clampDeficitOut,
 			InputCost:                  map[CostBasis]float64{CostBasisAllocation: remAllocIn, CostBasisUsage: remUsageIn},
 			OutputCost:                 map[CostBasis]float64{CostBasisAllocation: remAllocOut, CostBasisUsage: remUsageOut},
 			CostPerMillionTokens:       make(map[CostBasis]float64),
