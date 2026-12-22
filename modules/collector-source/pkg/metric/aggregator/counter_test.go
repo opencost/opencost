@@ -181,7 +181,7 @@ func TestRateAggregator_UpdateSeries(t *testing.T) {
 			agg := Rate(nil).(SeriesMetricAggregator)
 			applySeries(agg, start, tt.updates)
 			got := agg.Value()
-			if len(got) != 1 || math.Abs(got[0].Value-tt.want) > 1e-9 {
+			if len(got) != 1 || math.IsNaN(got[0].Value) || math.Abs(got[0].Value-tt.want) > 1e-9 {
 				t.Errorf("Value() = %v, want %v", got, tt.want)
 			}
 		})
