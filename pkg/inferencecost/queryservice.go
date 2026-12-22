@@ -56,6 +56,13 @@ func NewQueryService(c *Collector, calc *Calculator) *QueryService {
 //   - filter: prop:value[+prop:value] (optional; Phase-1 minimal, AND semantics)
 func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter, *http.Request, httprouter.Params) {
 	return func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
+		// Set before any outcome is written: with user aggregation enabled an
+		// admin's response carries user identities while the same URL returns
+		// collapsed rows without credentials, and no outcome of this handler —
+		// including its errors — may survive in a private browser cache.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+
 		if qs == nil || qs.collector == nil || qs.calculator == nil {
 			http.Error(w, "InferenceCost query service not available", http.StatusNotImplemented)
 			return
@@ -108,12 +115,6 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 			total.mergeAcrossUsers()
 		}
 
-		// With user aggregation enabled an admin's response carries user
-		// identities while the same URL returns collapsed rows without
-		// credentials: a private browser cache must not reuse the privileged
-		// answer. The query responses are dynamic either way.
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
 		protocol.WriteData(w, total)
 	}
 }
@@ -160,6 +161,13 @@ func exposeUserRows(isAdmin bool) bool {
 // time-series step size). All other parameters are the same as /total.
 func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWriter, *http.Request, httprouter.Params) {
 	return func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
+		// Same cache reasoning as the /total handler, set before any outcome
+		// is written: an admin's per-user rows must not survive in a private
+		// browser cache after credentials drop, and no outcome of this
+		// handler may be cached.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+
 		if qs == nil || qs.collector == nil || qs.calculator == nil {
 			http.Error(w, "InferenceCost query service not available", http.StatusNotImplemented)
 			return
@@ -206,10 +214,6 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 			}
 		}
 
-		// Same cache reasoning as the /total handler: an admin's per-user rows
-		// must not survive in a private browser cache after credentials drop.
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
 		protocol.WriteData(w, setRange)
 	}
 }

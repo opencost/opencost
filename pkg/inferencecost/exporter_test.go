@@ -765,3 +765,33 @@ func TestCollapseUsers_DoesNotMutateSourceMaps(t *testing.T) {
 		t.Errorf("alice OutputCost[allocation] was mutated; want 1.0, got %f", alice.OutputCost[CostBasisAllocation])
 	}
 }
+
+// TestMergeInferenceCost_ClearsAllocationMethodOnMismatch mirrors the API's
+// addResponse: a merged row spanning sub-windows with different allocation
+// methods is not purely any one of them, so the method must clear rather
+// than label the combined rates with the first sub-window's method.
+func TestMergeInferenceCost_ClearsAllocationMethodOnMismatch(t *testing.T) {
+	dst := &InferenceCost{AllocationMethod: AllocationMethodComputeTime}
+	src := &InferenceCost{AllocationMethod: AllocationMethodMultiplier}
+	mergeInferenceCost(dst, src)
+	if dst.AllocationMethod != "" {
+		t.Errorf("mismatched methods: AllocationMethod = %q, want empty", dst.AllocationMethod)
+	}
+
+	// once cleared (the row is a blend), merging another same-method row
+	// does not make it pure again — the multiplier row is still in the mix
+	same := &InferenceCost{AllocationMethod: AllocationMethodComputeTime}
+	mergeInferenceCost(dst, same)
+	if dst.AllocationMethod != "" {
+		t.Errorf("blend stays cleared: AllocationMethod = %q, want empty", dst.AllocationMethod)
+	}
+
+	// matching methods on a fresh row keep the method
+	a := &InferenceCost{AllocationMethod: AllocationMethodComputeTime}
+	b := &InferenceCost{AllocationMethod: AllocationMethodComputeTime}
+	mergeInferenceCost(a, b)
+	if a.AllocationMethod != AllocationMethodComputeTime {
+		t.Errorf("matching methods: AllocationMethod = %q, want %q",
+			a.AllocationMethod, AllocationMethodComputeTime)
+	}
+}

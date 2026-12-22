@@ -207,3 +207,34 @@ func TestSnapMaxAttributionStep(t *testing.T) {
 		})
 	}
 }
+
+// TestSnappedMaxAttributionStep_DefaultBeforeSnap pins the default handling:
+// an unset (or non-positive) INFERENCE_COST_MAX_STEP is replaced by the 5m
+// default BEFORE snapping, so a coarse allocation resolution gets snapped
+// sub-steps instead of the raw 5m cutting across its buckets.
+func TestSnappedMaxAttributionStep_DefaultBeforeSnap(t *testing.T) {
+	// resolution 10m, no max step configured: the default 5m must snap to 10m
+	t.Setenv("PROMETHEUS_QUERY_RESOLUTION_SECONDS", "600")
+	t.Setenv("INFERENCE_COST_MAX_STEP", "")
+	if got := snappedMaxAttributionStep(); got != 10*time.Minute {
+		t.Errorf("unset max step with 10m resolution: snapped step = %v, want 10m", got)
+	}
+
+	t.Setenv("INFERENCE_COST_MAX_STEP", "0")
+	if got := snappedMaxAttributionStep(); got != 10*time.Minute {
+		t.Errorf("zero max step with 10m resolution: snapped step = %v, want 10m", got)
+	}
+
+	// an explicit 7m step snaps up to 10m as before
+	t.Setenv("INFERENCE_COST_MAX_STEP", "420")
+	if got := snappedMaxAttributionStep(); got != 10*time.Minute {
+		t.Errorf("7m max step with 10m resolution: snapped step = %v, want 10m", got)
+	}
+
+	// a multiple of the resolution passes through unchanged (the value is a
+	// Go duration string, not seconds)
+	t.Setenv("INFERENCE_COST_MAX_STEP", "20m")
+	if got := snappedMaxAttributionStep(); got != 20*time.Minute {
+		t.Errorf("20m max step with 10m resolution: snapped step = %v, want 20m", got)
+	}
+}

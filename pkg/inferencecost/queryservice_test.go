@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/julienschmidt/httprouter"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
 )
@@ -1583,5 +1584,81 @@ func TestApplyTokenOverageNet(t *testing.T) {
 	}
 	if math.Abs(bigTenant.InputCost-(0.002+0.0004)) > 1e-9 {
 		t.Errorf("tenant must receive only the cancelled share, got %f", bigTenant.InputCost)
+	}
+}
+
+// TestCheckAdminAuthorized_CaseInsensitiveScheme pins the RFC 9110 behavior:
+// the Bearer scheme is matched case-insensitively, like the core admin
+// authenticator, while the token comparison stays exact.
+func TestCheckAdminAuthorized_CaseInsensitiveScheme(t *testing.T) {
+	t.Setenv("ADMIN_TOKEN", "sekret")
+	cases := []struct {
+		header string
+		want   bool
+	}{
+		{"Bearer sekret", true},
+		{"bearer sekret", true},
+		{"BEARER sekret", true},
+		{"BeArEr sekret", true},
+		{"bearer wrong", false},
+		{"Bearer  sekret", false}, // double space: the token is " sekret"
+		{"Basic sekret", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		r, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total", nil)
+		if c.header != "" {
+			r.Header.Set("Authorization", c.header)
+		}
+		if got := checkAdminAuthorized(r); got != c.want {
+			t.Errorf("checkAdminAuthorized(%q) = %v, want %v", c.header, got, c.want)
+		}
+	}
+}
+
+// TestUserDimensionGate_UnsetTokenReturns503 pins the documented contract:
+// an unset ADMIN_TOKEN is a server-side misconfiguration the caller cannot
+// fix by authenticating, so the gate answers 503, not 403.
+func TestUserDimensionGate_UnsetTokenReturns503(t *testing.T) {
+	t.Setenv("ADMIN_TOKEN", "")
+	t.Setenv("INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED", "true")
+	req := &QueryRequest{AggregateBy: []string{"user_id"}}
+
+	gateErr, denied := userDimensionGate(req, false)
+	if !denied {
+		t.Fatal("gate must deny a non-admin user_id request")
+	}
+	if gateErr.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("unset ADMIN_TOKEN: status = %d, want 503", gateErr.StatusCode)
+	}
+
+	t.Setenv("ADMIN_TOKEN", "sekret")
+	gateErr, denied = userDimensionGate(req, false)
+	if !denied || gateErr.StatusCode != http.StatusForbidden {
+		t.Errorf("set ADMIN_TOKEN, non-admin: denied=%v status=%d, want 403", denied, gateErr.StatusCode)
+	}
+}
+
+// TestHandlers_SetNoStoreCacheHeaders pins the cache reasoning: with user
+// aggregation enabled an admin's response carries user identities while the
+// same URL returns collapsed rows without credentials, so a private browser
+// cache must not be able to reuse the privileged answer. Both handlers set
+// the headers before the body is written, on every outcome they produce.
+func TestHandlers_SetNoStoreCacheHeaders(t *testing.T) {
+	qs := &QueryService{collector: nil, calculator: nil}
+	req, _ := http.NewRequest(http.MethodGet, "/inferenceCost/total?window=2024-01-01T00:00:00Z,2024-01-02T00:00:00Z", nil)
+
+	for name, handler := range map[string]func(http.ResponseWriter, *http.Request, httprouter.Params){
+		"total":      qs.GetInferenceCostTotalHandler(),
+		"timeseries": qs.GetInferenceCostTimeseriesHandler(),
+	} {
+		rr := httptest.NewRecorder()
+		handler(rr, req, nil)
+		if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s handler: Cache-Control = %q, want no-store", name, got)
+		}
+		if got := rr.Header().Get("Pragma"); got != "no-cache" {
+			t.Errorf("%s handler: Pragma = %q, want no-cache", name, got)
+		}
 	}
 }
