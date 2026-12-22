@@ -3,9 +3,11 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/core/pkg/util/json"
@@ -31,6 +33,7 @@ func NewController(providerConfig models.ProviderConfig) *Controller {
 	watchers := GetCloudBillingWatchers(providerConfig)
 
 	storage := &FileControllerStorage{
+		dir:  coreenv.GetConfigPath(),
 		path: env.GetCloudCostConfigControllerStateFile(),
 	}
 
@@ -504,6 +507,8 @@ type controllerStorage interface {
 }
 
 type FileControllerStorage struct {
+	// dir is the directory that saves are confined to. When empty, the directory of path is used.
+	dir  string
 	path string
 }
 
@@ -529,7 +534,11 @@ func (fcs *FileControllerStorage) save(statuses Statuses) error {
 		return fmt.Errorf("failed to marshal config statuses: %s", err)
 	}
 
-	err = fileutil.WriteFilePrivate(fcs.path, raw)
+	dir := fcs.dir
+	if dir == "" {
+		dir = filepath.Dir(fcs.path)
+	}
+	err = fileutil.WriteFilePrivateIn(dir, fcs.path, raw)
 	if err != nil {
 		return fmt.Errorf("failed to save config statuses to file: %s", err)
 	}

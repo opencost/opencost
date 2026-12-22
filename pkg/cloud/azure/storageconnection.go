@@ -134,14 +134,29 @@ func (sc *StorageConnection) StreamBlob(blobName string, client *azblob.Client) 
 	return NewStreamReader(client, sc.Container, blobName)
 }
 
-// DownloadBlobToFile downloads the Azure Billing CSV to a local file
-func (sc *StorageConnection) DownloadBlobToFile(localFilePath string, blob container.BlobItem, client *azblob.Client, ctx context.Context) error {
+// DownloadBlobToFile downloads the Azure Billing CSV to localFilePath, which must be inside localDir. The file is
+// written through an os.Root opened at localDir, so the download cannot land outside that directory.
+func (sc *StorageConnection) DownloadBlobToFile(localDir, localFilePath string, blob container.BlobItem, client *azblob.Client, ctx context.Context) error {
 	// Lock to prevent accessing a file which may not be fully downloaded
 	sc.lock.Lock()
 	defer sc.lock.Unlock()
 	blobName := *blob.Name
+
+	name, err := fileutil.NameInRoot(localDir, localFilePath)
+	if err != nil {
+		return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to resolve %s in %s: %w", localFilePath, localDir, err)
+	}
+	if err := os.MkdirAll(localDir, os.ModePerm); err != nil {
+		return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to create directory %w", err)
+	}
+	root, err := os.OpenRoot(localDir)
+	if err != nil {
+		return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to open directory %w", err)
+	}
+	defer root.Close()
+
 	// Check if file already exists
-	if fileInfo, err := os.Stat(localFilePath); err == nil {
+	if fileInfo, err := root.Stat(name); err == nil {
 		blobModTime := *blob.Properties.LastModified
 		// Check if the blob was last modified before the file was modified, indicating that the
 		// file is the most recent version of the blob
@@ -149,9 +164,9 @@ func (sc *StorageConnection) DownloadBlobToFile(localFilePath string, blob conta
 			log.Debugf("CloudCost: Azure: DownloadBlobToFile: file %s is more recent than correspondig blob %s", localFilePath, blobName)
 			// Files written by earlier versions may be world-readable; they are kept as the
 			// current copy, so tighten them here rather than leaving billing data exposed.
-			// A file that belongs to another user cannot be chmod'ed; RestrictPath tolerates that, so the
+			// A file that belongs to another user cannot be chmod'ed; RestrictInRoot tolerates that, so the
 			// ingestion that only reads the file keeps working.
-			if err := fileutil.RestrictPath(localFilePath); err != nil {
+			if err := fileutil.RestrictInRoot(root, name); err != nil {
 				return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: %w", err)
 			}
 			return nil
@@ -160,13 +175,14 @@ func (sc *StorageConnection) DownloadBlobToFile(localFilePath string, blob conta
 	}
 
 	// Create filepath
-	dir := filepath.Dir(localFilePath)
-	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
-		return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to create directory %w", err)
+	if dir := filepath.Dir(name); dir != "." {
+		if err := root.MkdirAll(dir, os.ModePerm); err != nil {
+			return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to create directory %w", err)
+		}
 	}
-	// CreatePrivate also tightens the mode of a file that already exists (for example one
+	// CreatePrivateInRoot also tightens the mode of a file that already exists (for example one
 	// written world-readable by an earlier version); the open flag alone only applies to new files.
-	fp, err := fileutil.CreatePrivate(localFilePath)
+	fp, err := fileutil.CreatePrivateInRoot(root, name)
 	if err != nil {
 		return fmt.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to create file %w", err)
 	}
@@ -182,7 +198,7 @@ func (sc *StorageConnection) DownloadBlobToFile(localFilePath string, blob conta
 	filesize, err := client.DownloadFile(timeoutCtx, sc.Container, blobName, fp, nil)
 	if err != nil {
 		// Clean up file from failed download
-		err2 := os.Remove(localFilePath)
+		err2 := root.Remove(name)
 		if err2 != nil {
 			log.Errorf("CloudCost: Azure: DownloadBlobToFile: failed to remove file %s after failed download %s", localFilePath, err2.Error())
 		}

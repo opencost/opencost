@@ -3,6 +3,7 @@ package config
 import (
 	"sync"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/storage"
 )
 
@@ -18,12 +19,14 @@ type ConfigFileManager struct {
 	files map[string]*ConfigFile
 }
 
-// NewConfigFileManager creates a new backing storage and configuration file manager
+// NewConfigFileManager creates a new backing storage and configuration file manager. With a nil
+// configStore, files are addressed by absolute path and writes are confined to the config
+// directory (CONFIG_PATH).
 func NewConfigFileManager(configStore storage.Storage) *ConfigFileManager {
 	if configStore == nil {
 		// Configuration files can carry cloud credentials (custom pricing service keys, client secrets), so they
 		// are written readable by their owner only.
-		configStore = storage.NewPrivateFileStorage("/")
+		configStore = storage.NewPrivateFileStorageWithin("/", coreenv.GetConfigPath())
 	}
 
 	return &ConfigFileManager{
