@@ -76,26 +76,13 @@ func (r *Runner) runOnce(ctx context.Context) {
 	mergedDimCosts := make(map[dimKey]*InferenceCost)
 	mergedUnmatched := make(map[string]float64)
 
-	subStart := start
-	for subStart.Before(end) {
+	for _, w := range planSubWindows(start, end, sub) {
 		if err := ctx.Err(); err != nil {
 			log.Warnf("InferenceCost: collection loop cancelled: %v", err)
 			return
 		}
 
-		subEnd := nextSubStepBoundary(subStart, sub)
-		if subEnd.After(end) {
-			// A cycle whose end lands a fraction of a second past a grid
-			// boundary would create a sub-second final sub-window, which the
-			// allocation layer rejects and panics on. Skip the sliver: under
-			// one second of a cycle that is at least a minute long, and the
-			// alternative (extending the sub-window past the cycle end) would
-			// attribute the next cycle's first samples to this export.
-			if end.Sub(subStart) < time.Second {
-				break
-			}
-			subEnd = end
-		}
+		subStart, subEnd := w[0], w[1]
 
 		stepModelCosts, stepDimTokens, err := r.collector.CollectMetrics(ctx, subStart, subEnd)
 		if err != nil {
@@ -228,4 +215,35 @@ func recomputeInferenceCostRates(ic *InferenceCost) {
 	} else {
 		ic.CacheSavingsFraction = 0
 	}
+}
+
+// planSubWindows divides [start, end] into grid-aligned sub-windows of at
+// most `sub`, with the sub-second slivers at both ends dropped: the cycle's
+// start and end are wall-clock times, so a cycle beginning a fraction of a
+// second before a grid boundary would otherwise open with a sub-second
+// sub-window, and one ending a fraction past a boundary would close with one.
+// The allocation layer rejects sub-second durations and panics — in the
+// runner goroutine that panic terminates the process. Under a second of a
+// cycle that runs at least a minute is noise next to that.
+func planSubWindows(start, end time.Time, sub time.Duration) [][2]time.Time {
+	var out [][2]time.Time
+	subStart := start
+	for subStart.Before(end) {
+		subEnd := nextSubStepBoundary(subStart, sub)
+		if subEnd.Sub(subStart) < time.Second {
+			// leading (or degenerate) sliver: skip to the boundary
+			subStart = subEnd
+			continue
+		}
+		if subEnd.After(end) {
+			if end.Sub(subStart) < time.Second {
+				// trailing sliver: drop it
+				break
+			}
+			subEnd = end
+		}
+		out = append(out, [2]time.Time{subStart, subEnd})
+		subStart = subEnd
+	}
+	return out
 }

@@ -132,3 +132,39 @@ func TestRunner_RunOnce_ContextCancellation(t *testing.T) {
 		t.Errorf("expected no series exported on cancelled context, got %v", series)
 	}
 }
+
+// TestPlanSubWindows_DropsSubSecondSlivers covers the panic guard at both
+// ends of a collection cycle: a cycle starting 0.5s before a grid boundary
+// and ending 0.5s after one must not produce a sub-second sub-window — the
+// allocation layer rejects them and the panic would kill the process.
+func TestPlanSubWindows_DropsSubSecondSlivers(t *testing.T) {
+	// 5-minute grid; the cycle starts at 12:04:59.5 and ends at 12:19:00.5
+	start := time.Date(2026, 12, 22, 12, 4, 59, 500_000_000, time.UTC)
+	end := time.Date(2026, 12, 22, 12, 19, 0, 500_000_000, time.UTC)
+	windows := planSubWindows(start, end, 5*time.Minute)
+
+	if len(windows) == 0 {
+		t.Fatal("expected sub-windows, got none")
+	}
+	for _, w := range windows {
+		if w[1].Sub(w[0]) < time.Second {
+			t.Fatalf("sub-second sub-window [%s, %s] must never be planned", w[0], w[1])
+		}
+		if w[0].Before(start) || w[1].After(end) {
+			t.Fatalf("sub-window [%s, %s] escapes the cycle [%s, %s]", w[0], w[1], start, end)
+		}
+	}
+	// the leading sliver is skipped: the first sub-window starts on the grid
+	first := windows[0][0]
+	if first.Sub(start) < time.Second && !first.Equal(time.Date(2026, 12, 22, 12, 5, 0, 0, time.UTC)) {
+		t.Errorf("leading sliver must be skipped, first window starts at %s", first)
+	}
+	// the plan still covers the cycle's interior
+	var covered time.Duration
+	for _, w := range windows {
+		covered += w[1].Sub(w[0])
+	}
+	if covered > end.Sub(start) || covered < end.Sub(start)-2*time.Second {
+		t.Errorf("planned coverage %s outside the expected range for a %s cycle", covered, end.Sub(start))
+	}
+}
