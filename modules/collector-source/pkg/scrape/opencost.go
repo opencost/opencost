@@ -1,14 +1,24 @@
 package scrape
 
 import (
+	"fmt"
+
+	"github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/modules/collector-source/pkg/event"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
 	"github.com/opencost/opencost/modules/collector-source/pkg/scrape/target"
 )
 
-func newOpenCostTargetProvider() target.TargetProvider {
+// defaultOpenCostAPIPort matches DefaultAPIPort in pkg/env, which this module cannot import.
+const defaultOpenCostAPIPort = 9003
+
+func openCostMetricsURL() string {
 	// localhost is used here because we are hitting an endpoint of this container
-	return target.NewDefaultTargetProvider(target.NewUrlTarget("http://localhost:9003/metrics"))
+	return fmt.Sprintf("http://localhost:%d/metrics", env.GetAPIPortWithDefault(defaultOpenCostAPIPort))
+}
+
+func newOpenCostTargetProvider() target.TargetProvider {
+	return target.NewDefaultTargetProvider(target.NewUrlTarget(openCostMetricsURL()))
 }
 
 func newOpenCostScraper() Scraper {

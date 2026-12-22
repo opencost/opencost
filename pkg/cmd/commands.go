@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/pkg/cmd/agent"
 	"github.com/opencost/opencost/pkg/cmd/costmodel"
@@ -110,9 +111,8 @@ func newCostModelCommand() *cobra.Command {
 			log.InitLogging(true)
 
 			// Update config with command-line flag values if they were explicitly set
-			if cmd.Flags().Changed("port") {
-				port, _ := cmd.Flags().GetInt("port")
-				config.Port = port
+			if err := applyPortFlag(cmd, config); err != nil {
+				return err
 			}
 			if cmd.Flags().Changed("kubernetes-enabled") {
 				kubernetesEnabled, _ := cmd.Flags().GetBool("kubernetes-enabled")
@@ -143,6 +143,21 @@ func newCostModelCommand() *cobra.Command {
 	cmCmd.Flags().Bool("custom-cost-enabled", config.CustomCostEnabled, "Enable Custom Costs")
 
 	return cmCmd
+}
+
+// applyPortFlag copies an explicitly set --port flag into the config and the environment.
+func applyPortFlag(cmd *cobra.Command, config *costmodel.Config) error {
+	if !cmd.Flags().Changed("port") {
+		return nil
+	}
+	port, _ := cmd.Flags().GetInt("port")
+	config.Port = port
+
+	// The collector data source reads API_PORT to find our own metrics endpoint.
+	if err := coreenv.SetInt(coreenv.APIPortEnvVar, port); err != nil {
+		return fmt.Errorf("setting %s from --port flag: %w", coreenv.APIPortEnvVar, err)
+	}
+	return nil
 }
 
 func newAgentCommand() *cobra.Command {
