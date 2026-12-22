@@ -66,3 +66,71 @@ func TestGetCloudCostPvRetention(t *testing.T) {
 		})
 	}
 }
+
+func TestGetCustomCostQueryWindows(t *testing.T) {
+	tests := []struct {
+		name      string
+		days      string
+		hours     string
+		wantDays  int
+		wantHours int
+	}{
+		{
+			name:      "Ensure the defaults are 7 days and 1 hour",
+			wantDays:  7,
+			wantHours: 1,
+		},
+		{
+			name:      "Ensure CUSTOM_COST_QUERY_WINDOW_DAYS does not change the hourly window",
+			days:      "14",
+			wantDays:  14,
+			wantHours: 1,
+		},
+		{
+			name:      "Ensure CUSTOM_COST_QUERY_WINDOW_HOURS does not change the daily window",
+			hours:     "6",
+			wantDays:  7,
+			wantHours: 6,
+		},
+		{
+			name:      "Ensure each window reads its own value when both are set",
+			days:      "14",
+			hours:     "6",
+			wantDays:  14,
+			wantHours: 6,
+		},
+		{
+			name:      "Ensure an invalid CUSTOM_COST_QUERY_WINDOW_HOURS falls back to 1",
+			days:      "14",
+			hours:     "six",
+			wantDays:  14,
+			wantHours: 1,
+		},
+		{
+			name:      "Ensure a zero CUSTOM_COST_QUERY_WINDOW_HOURS falls back to 1",
+			hours:     "0",
+			wantDays:  7,
+			wantHours: 1,
+		},
+		{
+			name:      "Ensure a negative CUSTOM_COST_QUERY_WINDOW_HOURS falls back to 1",
+			hours:     "-1",
+			wantDays:  7,
+			wantHours: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// An empty value reads the same as an unset one.
+			t.Setenv(CustomCostQueryWindowDaysEnvVar, tt.days)
+			t.Setenv(CustomCostQueryWindowHoursEnvVar, tt.hours)
+
+			if got := GetCustomCostQueryWindowDays(); got != tt.wantDays {
+				t.Errorf("GetCustomCostQueryWindowDays() = %v, want %v", got, tt.wantDays)
+			}
+			if got := GetCustomCostQueryWindowHours(); got != tt.wantHours {
+				t.Errorf("GetCustomCostQueryWindowHours() = %v, want %v", got, tt.wantHours)
+			}
+		})
+	}
+}
