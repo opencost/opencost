@@ -131,6 +131,10 @@ func (otc *OTC) DownloadPricingData() error {
 	c, err := otc.Config.GetCustomPricingData()
 	if err != nil {
 		log.Errorf("Error downloading default pricing data: %s", err.Error())
+		return err
+	}
+	if c == nil {
+		return fmt.Errorf("custom pricing data is nil")
 	}
 
 	otc.BaseCPUPrice = c.CPU
@@ -321,6 +325,9 @@ func (otc *OTC) createNode(pricing *OTCPricing, key models.Key) (*models.Node, m
 
 	// so just return the pricing node constructed directly from the internal struct
 	meta := models.PricingMetadata{}
+	if pricing == nil || pricing.NodeAttributes == nil {
+		return nil, meta, fmt.Errorf("missing node pricing attributes for key \"%s\"", key.Features())
+	}
 	return &models.Node{
 		Cost:         pricing.NodeAttributes.Price,
 		VCPU:         pricing.NodeAttributes.VCPU,
@@ -385,13 +392,16 @@ func (otc *OTC) getClusterName(cfg *models.CustomPricing) string {
 // search for pricing data matching the given persistent volume key
 // in the provider's pricing list and return it
 func (otc *OTC) PVPricing(pvk models.PVKey) (*models.PV, error) {
+	otc.DownloadPricingDataLock.RLock()
+	defer otc.DownloadPricingDataLock.RUnlock()
+
 	pricing, ok := otc.Pricing[pvk.Features()]
 	log.Info("looking for persistent volume pricing for features \"" + pvk.Features() + "\"")
-	if !ok {
+	if !ok || pricing == nil || pricing.PVAttributes == nil {
 		log.Info("Persistent Volume pricing not found for features \"" + pvk.Features() + "\"")
 		log.Info("continuing with pricing for \"eu-de,vss.ssd\"")
 		pricing, ok = otc.Pricing["eu-de,vss.ssd"]
-		if !ok {
+		if !ok || pricing == nil || pricing.PVAttributes == nil {
 			log.Errorf("something went wrong, the DownloadPricing method probably didn't execute correctly")
 			return &models.PV{}, nil
 		}
@@ -511,6 +521,14 @@ func (otc *OTC) Regions() []string {
 // The summary represents what was _parsed_ from the pricing source, not what
 // was returned from the relevant API.
 func (otc *OTC) PricingSourceSummary() interface{} {
-	// encode the pricing source summary as a JSON string
-	return otc.Pricing
+	otc.DownloadPricingDataLock.RLock()
+	defer otc.DownloadPricingDataLock.RUnlock()
+
+	// Return a shallow copy so callers (e.g. JSON encoders) do not race with
+	// concurrent DownloadPricingData map mutations.
+	summary := make(map[string]*OTCPricing, len(otc.Pricing))
+	for k, v := range otc.Pricing {
+		summary[k] = v
+	}
+	return summary
 }
