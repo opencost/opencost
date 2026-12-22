@@ -98,26 +98,37 @@ func TestAggregate_ByModelAndTenant_ClearsNamespaceAcrossNamespaces(t *testing.T
 // --- aggKey ---
 
 func TestAggKey_NoAggregation(t *testing.T) {
-	props := InferenceCostAPIProperties{ModelName: "llama", Namespace: "prod"}
+	// With no aggregate the key is the full property set: intermediate merges
+	// key on it and must not collapse rows that differ by pod, controller or
+	// cluster. Empty properties fall back to the unallocated sentinel.
+	props := InferenceCostAPIProperties{ModelName: "llama", Namespace: "prod", Pod: "pod-a"}
 	key, err := aggKey(props, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if key != "llama:prod" {
-		t.Errorf("key = %q, want %q", key, "llama:prod")
+	want := "llama/__unallocated__/prod/__unallocated__/pod-a/__unallocated__/" +
+		"__unallocated__/__unallocated__/__unallocated__/__unallocated__/__unallocated__/__unallocated__"
+	if key != want {
+		t.Errorf("key = %q, want %q", key, want)
+	}
+	// rows that differ only by pod keep distinct keys
+	other, _ := aggKey(InferenceCostAPIProperties{ModelName: "llama", Namespace: "prod", Pod: "pod-b"}, nil)
+	if other == key {
+		t.Errorf("rows differing by pod must not share a natural key")
 	}
 }
 
 func TestAggKey_NoAggregation_SlashInModelName(t *testing.T) {
-	// Model names like "org/model" must not produce an ambiguous key.
-	// ":" is the separator because it cannot appear in K8s label values or namespaces.
+	// Model names like "org/model" must not produce an ambiguous key: the
+	// separator cannot appear unescaped in a component.
 	props := InferenceCostAPIProperties{ModelName: "Qwen/Qwen3-VL-2B-Instruct", Namespace: "test-epd-ec"}
 	key, err := aggKey(props, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if key != "Qwen/Qwen3-VL-2B-Instruct:test-epd-ec" {
-		t.Errorf("key = %q, want %q", key, "Qwen/Qwen3-VL-2B-Instruct:test-epd-ec")
+	other, _ := aggKey(InferenceCostAPIProperties{ModelName: "Qwen", Namespace: "Qwen3-VL-2B-Instruct/test-epd-ec"}, nil)
+	if key == other {
+		t.Errorf("a slash inside a component must not make keys ambiguous")
 	}
 }
 

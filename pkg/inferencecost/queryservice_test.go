@@ -811,6 +811,104 @@ func TestFilterAfterNet_MatchesUnfilteredCost(t *testing.T) {
 	}
 }
 
+// TestAggregate_PodDistinctRowsSurviveMerges covers the property-preservation
+// requirement of the natural merge keys: a workload that moves from pod-a to
+// pod-b between steps must bill each pod its own cost under aggregate=pod, and
+// a pod filter must find the new pod. With identity-only merge keys the rows
+// collapsed and the first row's pod won, assigning the whole cost to pod-a.
+func TestAggregate_PodDistinctRowsSurviveMerges(t *testing.T) {
+	win := opencost.NewClosedWindow(time.Now().Add(-2*time.Hour), time.Now())
+
+	// step 1: the tenant's row carries pod-a; step 2: the same identity on pod-b
+	step1 := newInferenceCostSet(win)
+	step1.InferenceCosts["s1"] = &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", Pod: "pod-a", TenantID: "acme", WorkloadID: "rag"},
+		PromptTokens: 100, TotalTokens: 100, TotalCost: 10.0, InputCost: 10.0,
+	}
+	step2 := newInferenceCostSet(win)
+	step2.InferenceCosts["s2"] = &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", Pod: "pod-b", TenantID: "acme", WorkloadID: "rag"},
+		PromptTokens: 100, TotalTokens: 100, TotalCost: 20.0, InputCost: 20.0,
+	}
+
+	total := accumulate([]*InferenceCostSet{step1, step2})
+	applyTokenOverageNet(total)
+	if err := total.aggregate([]string{"pod"}); err != nil {
+		t.Fatalf("aggregate error: %v", err)
+	}
+
+	podA, podB := total.InferenceCosts["pod-a"], total.InferenceCosts["pod-b"]
+	if podA == nil || podB == nil {
+		t.Fatalf("expected separate pod-a and pod-b rows, got keys %v", keysOf(total))
+	}
+	if math.Abs(podA.TotalCost-10.0) > 1e-9 {
+		t.Errorf("pod-a cost want $10, got %f", podA.TotalCost)
+	}
+	if math.Abs(podB.TotalCost-20.0) > 1e-9 {
+		t.Errorf("pod-b cost want $20, got %f", podB.TotalCost)
+	}
+
+	// a pod filter must find the pod the workload moved to
+	filterSpecs, err := parseFilter(`pod:"pod-b"`)
+	if err != nil {
+		t.Fatalf("parseFilter: %v", err)
+	}
+	filtered := accumulate([]*InferenceCostSet{step1, step2})
+	filterSet(filtered, &QueryRequest{Filter: filterSpecs})
+	if len(filtered.InferenceCosts) != 1 {
+		t.Fatalf("pod-b filter want exactly one row, got %v", keysOf(filtered))
+	}
+	for _, row := range filtered.InferenceCosts {
+		if row.Properties.Pod != "pod-b" {
+			t.Errorf("pod-b filter kept row with pod %q", row.Properties.Pod)
+		}
+	}
+}
+
+// TestFinishNaturalKey_HistoricalFormat pins the response format of a request
+// with no aggregate: the historical "model:namespace[:tenant:workload:user]"
+// colon-joined keys, with the surviving row's representative properties kept
+// (not cleared, as an aggregation would). The internal merge keys carry the
+// full property set; this finisher folds them back deterministically.
+func TestFinishNaturalKey_HistoricalFormat(t *testing.T) {
+	win := opencost.NewClosedWindow(time.Now().Add(-time.Hour), time.Now())
+	set := newInferenceCostSet(win)
+	// two property-distinct rows of the same identity: pod-a and pod-b
+	set.InferenceCosts["k1"] = &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", Pod: "pod-b", TenantID: "acme", WorkloadID: "rag"},
+		PromptTokens: 100, TotalTokens: 100, TotalCost: 10.0, InputCost: 10.0,
+	}
+	set.InferenceCosts["k2"] = &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "gemma", Namespace: "llm-a", Pod: "pod-a", TenantID: "acme", WorkloadID: "rag"},
+		PromptTokens: 100, TotalTokens: 100, TotalCost: 20.0, InputCost: 20.0,
+	}
+	// a tenant-less model row keeps the short key form
+	set.InferenceCosts["k3"] = &InferenceCostResponse{
+		Properties:   InferenceCostAPIProperties{ModelName: "llama", Namespace: "llm-prod"},
+		PromptTokens: 50, TotalTokens: 50, TotalCost: 5.0, InputCost: 5.0,
+	}
+
+	finishNaturalKey(set)
+
+	if len(set.InferenceCosts) != 2 {
+		t.Fatalf("want one folded identity row and one model row, got %v", keysOf(set))
+	}
+	identity := set.InferenceCosts["gemma:llm-a:acme:rag:"]
+	if identity == nil {
+		t.Fatalf("want the historical colon-joined identity key, got %v", keysOf(set))
+	}
+	if identity.PromptTokens != 200 || identity.TotalCost != 30.0 {
+		t.Errorf("folded row must sum, got tokens=%f cost=%f", identity.PromptTokens, identity.TotalCost)
+	}
+	if identity.Properties.Pod == "" {
+		t.Errorf("representative properties must be kept, not cleared")
+	}
+	model := set.InferenceCosts["llama:llm-prod"]
+	if model == nil {
+		t.Fatalf("want the short model:namespace key form, got %v", keysOf(set))
+	}
+}
+
 // TestQuery_AttributionSubSteps_NoRetroactiveGrowth is the end-to-end
 // regression test for the smearing bug: tenant-a sends traffic for the first
 // half hour, then the engine idles on keep-alive. The tenant's cost for the

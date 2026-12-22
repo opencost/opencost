@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -95,9 +96,13 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 		total := accumulate(setRange.InferenceCostSets)
 		applyTokenOverageNet(total)
 		filterSet(total, req)
-		if err := total.aggregate(req.AggregateBy); err != nil {
-			protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
-			return
+		if dims := aggregateDims(req); len(dims) > 0 {
+			if err := total.aggregate(dims); err != nil {
+				protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
+				return
+			}
+		} else {
+			finishNaturalKey(total)
 		}
 		if !exposeUserRows(isAdmin) {
 			total.mergeAcrossUsers()
@@ -191,9 +196,13 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 		for _, set := range setRange.InferenceCostSets {
 			applyTokenOverageNet(set)
 			filterSet(set, req)
-			if err := set.aggregate(req.AggregateBy); err != nil {
-				protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
-				return
+			if dims := aggregateDims(req); len(dims) > 0 {
+				if err := set.aggregate(dims); err != nil {
+					protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
+					return
+				}
+			} else {
+				finishNaturalKey(set)
 			}
 		}
 
@@ -448,7 +457,16 @@ func applyTokenOverageNet(set *InferenceCostSet) {
 		return p.Cluster + "\x00" + p.ModelName + "\x00" + p.Namespace
 	}
 	byDeployment := make(map[string]*deployment)
-	for _, resp := range set.InferenceCosts {
+	// deterministic fold order: the surviving remainder row (and, for natural
+	// keys, the surviving representative properties) must not depend on Go's
+	// randomized map iteration
+	foldOrder := make([]string, 0, len(set.InferenceCosts))
+	for k := range set.InferenceCosts {
+		foldOrder = append(foldOrder, k)
+	}
+	sort.Strings(foldOrder)
+	for _, keyStr := range foldOrder {
+		resp := set.InferenceCosts[keyStr]
 		k := key(resp.Properties)
 		d := byDeployment[k]
 		if d == nil {
@@ -456,7 +474,17 @@ func applyTokenOverageNet(set *InferenceCostSet) {
 			byDeployment[k] = d
 		}
 		if resp.Properties.TenantID == "__unmetered__" {
-			d.remainder = resp
+			if d.remainder == nil {
+				d.remainder = resp
+			} else {
+				// The internal merge keys carry the full property set, so one
+				// deployment can hold several remainder rows (their
+				// representative pod differs between sub-windows). Fold them
+				// into one before netting; the lexicographically first row
+				// survives, so the fold is deterministic.
+				addResponse(d.remainder, resp)
+				delete(set.InferenceCosts, keyStr)
+			}
 		} else {
 			d.attributed = append(d.attributed, resp)
 		}
@@ -527,6 +555,59 @@ func applyTokenOverageNet(set *InferenceCostSet) {
 		}
 		recomputePerTokenRates(rem)
 	}
+}
+
+// aggregateDims returns the dimensions a response is aggregated over: the
+// requested ones, or nil for a request with no aggregate — those are finished
+// by finishNaturalKey instead, which reproduces the historical natural-key
+// response format (see there).
+func aggregateDims(req *QueryRequest) []string {
+	return req.AggregateBy
+}
+
+// naturalKey is the historical response key for a request with no aggregate:
+// "model:namespace", plus ":tenant:workload:user" when any identity dimension
+// is populated. The internal merge keys carry the full property set (see
+// aggKey) so property-distinct rows survive the merges; this finisher folds
+// them back into the historical format, keeping the first row's
+// representative properties (pod, controller, ...) like the pre-merge-order
+// behavior did. Rows are folded in sorted-key order, so the surviving
+// properties are deterministic.
+func naturalKey(p InferenceCostAPIProperties) string {
+	ns := p.Namespace
+	if ns == "" {
+		ns = opencost.UnallocatedSuffix
+	}
+	base := escapeColonComponent(p.ModelName) + ":" + escapeColonComponent(ns)
+	if p.TenantID != "" || p.WorkloadID != "" || p.UserID != "" {
+		return base + ":" + escapeColonComponent(p.TenantID) + ":" +
+			escapeColonComponent(p.WorkloadID) + ":" + escapeColonComponent(p.UserID)
+	}
+	return base
+}
+
+// finishNaturalKey folds a netted, filtered natural-keyed set into the
+// historical response format for a request with no aggregate.
+func finishNaturalKey(set *InferenceCostSet) {
+	if len(set.InferenceCosts) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(set.InferenceCosts))
+	for k := range set.InferenceCosts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make(map[string]*InferenceCostResponse, len(keys))
+	for _, k := range keys {
+		resp := set.InferenceCosts[k]
+		nk := naturalKey(resp.Properties)
+		if existing, ok := out[nk]; ok {
+			addResponse(existing, resp)
+		} else {
+			out[nk] = resp
+		}
+	}
+	set.InferenceCosts = out
 }
 
 // filterSet applies the request's Phase-1 filter (AND semantics over the

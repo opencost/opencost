@@ -39,14 +39,28 @@ func escapeColonComponent(s string) string {
 // not in supportedAggregateProperties.
 func aggKey(props InferenceCostAPIProperties, aggregateBy []string) (string, error) {
 	if len(aggregateBy) == 0 {
-		ns := props.Namespace
-		if ns == "" {
-			ns = opencost.UnallocatedSuffix
+		// The natural key is the FULL property set, not just the identity
+		// dimensions: intermediate merges (sub-windows, accumulation steps)
+		// key on it, and collapsing rows that differ only by pod, controller
+		// or cluster would lose those distinctions before the requested
+		// aggregation can group by them — a workload that moved between pods
+		// would bill entirely to whichever pod the first merged row carried.
+		// A request with no aggregate is finished by aggregating over the
+		// natural-key dimensions (see aggregateDims), so the response format
+		// is unchanged; these full keys are internal.
+		parts := []string{
+			props.ModelName, props.ModelVersion, props.Namespace, props.Cluster,
+			props.Pod, props.Controller, props.ControllerKind, props.Container,
+			props.WorkloadType, props.TenantID, props.WorkloadID, props.UserID,
 		}
-		if props.TenantID != "" || props.WorkloadID != "" || props.UserID != "" {
-			return escapeColonComponent(props.ModelName) + ":" + escapeColonComponent(ns) + ":" + escapeColonComponent(props.TenantID) + ":" + escapeColonComponent(props.WorkloadID) + ":" + escapeColonComponent(props.UserID), nil
+		escaped := make([]string, len(parts))
+		for i, p := range parts {
+			if p == "" {
+				p = opencost.UnallocatedSuffix
+			}
+			escaped[i] = escapeKeyComponent(p)
 		}
-		return escapeColonComponent(props.ModelName) + ":" + escapeColonComponent(ns), nil
+		return strings.Join(escaped, "/"), nil
 	}
 
 	parts := make([]string, 0, len(aggregateBy))
