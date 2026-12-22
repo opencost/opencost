@@ -1629,10 +1629,16 @@ func getLoadBalancerCosts(lbMap map[serviceKey]*lbCost, resLBCost []*source.LBPr
 			continue
 		}
 
-		// load balancers have interpolation for costs, we don't need to offset the resolution
-		lbStart, lbEnd := calculateStartAndEnd(res.Data, resolution, window)
+		// load balancers have interpolation for costs, we don't need to offset the
+		// resolution; the raw variant also skips the partial-tail extension, which the
+		// interpolation below would otherwise bill a second time
+		lbStart, lbEnd := calculateStartAndEndRaw(res.Data, resolution, window)
 		if lbStart.IsZero() || lbEnd.IsZero() {
-			log.Warnf("CostModel.ComputeAllocation: pvc %s has no running time", serviceKey)
+			// A zero interval must not reach the cost loop: it divides by the span when
+			// interpolating, so a stored zero entry would turn into an infinite scale
+			// factor and a NaN cost in the allocation totals.
+			log.Warnf("CostModel.ComputeAllocation: load balancer %s has no running time", serviceKey)
+			continue
 		}
 
 		lbMap[serviceKey] = &lbCost{
@@ -2637,7 +2643,22 @@ func getUnmountedPodForNamespace(window opencost.Window, podMap map[podKey]*pod,
 	return thisPod
 }
 
+// calculateStartAndEnd resolves an entity's alive span from the range-query samples,
+// extending the end into the window's final partial resolution bucket (see the comment
+// on the extension below).
 func calculateStartAndEnd(result []*util.Vector, resolution time.Duration, window opencost.Window) (time.Time, time.Time) {
+	return calculateStartAndEndImpl(result, resolution, window, true)
+}
+
+// calculateStartAndEndRaw is calculateStartAndEnd without the partial-tail extension,
+// for callers that interpolate the missing tail themselves: load-balancer costs add a
+// full resolution to the end and scale the billed duration by it, so extending here as
+// well would bill the tail twice.
+func calculateStartAndEndRaw(result []*util.Vector, resolution time.Duration, window opencost.Window) (time.Time, time.Time) {
+	return calculateStartAndEndImpl(result, resolution, window, false)
+}
+
+func calculateStartAndEndImpl(result []*util.Vector, resolution time.Duration, window opencost.Window, extendPartialTail bool) (time.Time, time.Time) {
 	// Start and end for a range vector are pulled from the timestamps of the
 	// first and final values in the range. There is no "offsetting" required
 	// of the start or the end, as we used to do. If you query for a duration
@@ -2687,7 +2708,7 @@ func calculateStartAndEnd(result []*util.Vector, resolution time.Duration, windo
 	// continuously present entity. Adjacent windows stay additive: a window
 	// ending exactly on a grid boundary has its last sample at that boundary
 	// and is not extended.
-	if e.Before(*window.End()) && window.End().Sub(lastSample) < resolution {
+	if extendPartialTail && e.Before(*window.End()) && window.End().Sub(lastSample) < resolution {
 		e = *window.End()
 	}
 	// prevent end times in the future

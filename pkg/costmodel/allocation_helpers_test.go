@@ -783,3 +783,39 @@ func TestCalculateStartAndEndPartialTailBucket(t *testing.T) {
 		})
 	}
 }
+
+// TestCalculateStartAndEndRawForInterpolatingCallers pins the contract behind
+// calculateStartAndEndRaw: the load-balancer cost path interpolates the missing tail
+// itself (it adds a full resolution to the end and scales the billed duration by it),
+// so the shared span resolution must hand it the raw last-sample end. With the
+// extension applied there too, an 11:00-11:07 window over samples at 11:00 and 11:05
+// billed 12 minutes instead of 10 (the tail counted twice).
+func TestCalculateStartAndEndRawForInterpolatingCallers(t *testing.T) {
+	grid := func(min, sec int) float64 {
+		return float64(time.Date(2020, 6, 16, 11, min, sec, 0, time.UTC).Unix())
+	}
+	at := func(min, sec int) time.Time {
+		return time.Date(2020, 6, 16, 11, min, sec, 0, time.UTC)
+	}
+	res := 5 * time.Minute
+	window := opencost.NewClosedWindow(at(0, 0), at(7, 0))
+	values := []*util.Vector{{Timestamp: grid(0, 0)}, {Timestamp: grid(5, 0)}}
+
+	sExt, eExt := calculateStartAndEnd(values, res, window)
+	if !sExt.Equal(at(0, 0)) || !eExt.Equal(at(7, 0)) {
+		t.Errorf("extending variant want [11:00, 11:07], got [%v, %v]", sExt, eExt)
+	}
+
+	sRaw, eRaw := calculateStartAndEndRaw(values, res, window)
+	if !sRaw.Equal(at(0, 0)) || !eRaw.Equal(at(5, 0)) {
+		t.Errorf("raw variant want [11:00, 11:05] (the last sample, unextended), got [%v, %v]",
+			sRaw, eRaw)
+	}
+
+	// the LB interpolation on top of the raw end bills resolution + span = 10 minutes,
+	// not the 12 the double-counted tail produced
+	billed := eRaw.Sub(sRaw) + res
+	if billed != 10*time.Minute {
+		t.Errorf("interpolated LB duration want 10m, got %v", billed)
+	}
+}
