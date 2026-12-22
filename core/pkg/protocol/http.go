@@ -65,6 +65,19 @@ func (hp HTTPProtocol) NotImplemented(message string) HTTPError {
 	}
 }
 
+// ServiceUnavailable creates a Service Unavailable HTTPError, for endpoints
+// whose server-side configuration is missing (e.g. an unset admin token): the
+// request is well-formed and the caller cannot fix it by authenticating.
+func (hp HTTPProtocol) ServiceUnavailable(message string) HTTPError {
+	if message == "" {
+		message = "Service Unavailable"
+	}
+	return HTTPError{
+		StatusCode: http.StatusServiceUnavailable,
+		Body:       message,
+	}
+}
+
 func (hp HTTPProtocol) Forbidden(message string) HTTPError {
 	if message == "" {
 		message = "Forbidden"

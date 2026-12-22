@@ -366,6 +366,14 @@ func mergeInferenceCost(dst, src *InferenceCost) {
 	dst.EstimatedPromptTokens += src.EstimatedPromptTokens
 	dst.EstimatedCompletionTokens += src.EstimatedCompletionTokens
 
+	// Mirror the API's addResponse: a merged row spanning sub-windows with
+	// different allocation methods is not purely any one of them — exporting
+	// the first sub-window's method would label the combined rates entirely
+	// compute_time or multiplier.
+	if dst.AllocationMethod != src.AllocationMethod {
+		dst.AllocationMethod = ""
+	}
+
 	for _, basis := range []CostBasis{CostBasisAllocation, CostBasisUsage} {
 		if dst.InputCost == nil {
 			dst.InputCost = make(map[CostBasis]float64)

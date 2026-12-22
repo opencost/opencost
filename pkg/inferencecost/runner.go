@@ -85,6 +85,15 @@ func (r *Runner) runOnce(ctx context.Context) {
 
 		subEnd := nextSubStepBoundary(subStart, sub)
 		if subEnd.After(end) {
+			// A cycle whose end lands a fraction of a second past a grid
+			// boundary would create a sub-second final sub-window, which the
+			// allocation layer rejects and panics on. Skip the sliver: under
+			// one second of a cycle that is at least a minute long, and the
+			// alternative (extending the sub-window past the cycle end) would
+			// attribute the next cycle's first samples to this export.
+			if end.Sub(subStart) < time.Second {
+				break
+			}
 			subEnd = end
 		}
 

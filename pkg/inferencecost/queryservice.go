@@ -103,6 +103,12 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 			total.mergeAcrossUsers()
 		}
 
+		// With user aggregation enabled an admin's response carries user
+		// identities while the same URL returns collapsed rows without
+		// credentials: a private browser cache must not reuse the privileged
+		// answer. The query responses are dynamic either way.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
 		protocol.WriteData(w, total)
 	}
 }
@@ -121,6 +127,12 @@ func userDimensionGate(req *QueryRequest, isAdmin bool) (proto.HTTPError, bool) 
 		return protocol.BadRequest("user_id aggregation and filtering requires INFERENCE_ATTRIBUTION_USER_AGGREGATION_ENABLED to be enabled"), true
 	}
 	if !isAdmin {
+		// Mirror the admin endpoints' documented contract: an unset
+		// ADMIN_TOKEN is a server-side misconfiguration the caller cannot
+		// fix by authenticating, so it is 503, not 403.
+		if env.Get(env.AdminTokenEnvVar, "") == "" {
+			return protocol.ServiceUnavailable("user_id aggregation and filtering requires the server to configure ADMIN_TOKEN"), true
+		}
 		return protocol.Forbidden("user_id aggregation and filtering requires admin authentication"), true
 	}
 	return proto.HTTPError{}, false
@@ -185,6 +197,10 @@ func (qs *QueryService) GetInferenceCostTimeseriesHandler() func(http.ResponseWr
 			}
 		}
 
+		// Same cache reasoning as the /total handler: an admin's per-user rows
+		// must not survive in a private browser cache after credentials drop.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
 		protocol.WriteData(w, setRange)
 	}
 }
@@ -273,6 +289,12 @@ func attributionSubStep(stepDur time.Duration, maxStep time.Duration) time.Durat
 	if maxStep > 0 {
 		sub = maxStep
 	}
+	// Snap at the point of consumption too, not only in DefaultConfig: a
+	// Config built any other way (tests, future constructors) with a step
+	// that is not a whole multiple of the allocation resolution would cut
+	// sub-windows across resolution buckets, silently breaking the
+	// per-sub-window cost additivity the snapping exists to protect.
+	sub = snapMaxAttributionStep(sub, getPrometheusQueryResolution())
 	if stepDur > sub {
 		if n := math.Ceil(stepDur.Seconds() / sub.Seconds()); n > maxAttributionSubSteps {
 			k := math.Ceil(n / maxAttributionSubSteps)
@@ -660,11 +682,13 @@ func checkAdminAuthorized(r *http.Request) bool {
 		return false
 	}
 	authHeader := r.Header.Get("Authorization")
+	// The scheme name is case-insensitive (RFC 9110); the core admin
+	// authenticator accepts "bearer <token>", so this gate must too.
 	const prefix = "Bearer "
-	if !strings.HasPrefix(authHeader, prefix) {
+	if len(authHeader) < len(prefix) || !strings.EqualFold(authHeader[:len(prefix)], prefix) {
 		return false
 	}
-	bearerToken := strings.TrimPrefix(authHeader, prefix)
+	bearerToken := authHeader[len(prefix):]
 	return subtle.ConstantTimeCompare([]byte(bearerToken), []byte(adminToken)) == 1
 }
 
