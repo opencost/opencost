@@ -1104,20 +1104,39 @@ func (c *Collector) BuildDimensionCosts(modelCosts []*InferenceCost, dimTokens *
 						continue
 					}
 				} else {
-					totalEngineTokens := 0.0
+					// Split the tokens across the candidate namespaces in proportion to
+					// where the engine served them, PER DIRECTION: the prompt split follows
+					// the engines' prompt tokens and the generation split their generation
+					// tokens. A single combined share misattributes whenever the
+					// namespaces' prompt/generation mixes differ — a 462/32 key over
+					// engines 272/16 and 190/16 split as 269/19 and 193/13 instead of the
+					// exact 272/16 and 190/16, and with opposite mixes (all-prompt in one
+					// namespace, all-generation in the other) every token lands in the
+					// wrong namespace. When a direction has no engine tokens in any
+					// candidate there is no signal for it, and that direction falls back
+					// to the combined share.
+					var totalEnginePrompt, totalEngineGen, totalEngineTokens float64
 					for _, mc := range candidates {
-						totalEngineTokens += (mc.PromptTokens + mc.GenerationTokens)
+						totalEnginePrompt += mc.PromptTokens
+						totalEngineGen += mc.GenerationTokens
+						totalEngineTokens += mc.PromptTokens + mc.GenerationTokens
 					}
 					if totalEngineTokens > 0 {
 						for _, mc := range candidates {
 							engTokens := mc.PromptTokens + mc.GenerationTokens
 							if engTokens > 0 {
-								share := engTokens / totalEngineTokens
+								sharePrompt, shareGen := engTokens/totalEngineTokens, engTokens/totalEngineTokens
+								if totalEnginePrompt > 0 {
+									sharePrompt = mc.PromptTokens / totalEnginePrompt
+								}
+								if totalEngineGen > 0 {
+									shareGen = mc.GenerationTokens / totalEngineGen
+								}
 								splitTokens := source.InferenceDimensionTokens{
-									PromptTokens:              tokens.PromptTokens * share,
-									CompletionTokens:          tokens.CompletionTokens * share,
-									EstimatedPromptTokens:     tokens.EstimatedPromptTokens * share,
-									EstimatedCompletionTokens: tokens.EstimatedCompletionTokens * share,
+									PromptTokens:              tokens.PromptTokens * sharePrompt,
+									CompletionTokens:          tokens.CompletionTokens * shareGen,
+									EstimatedPromptTokens:     tokens.EstimatedPromptTokens * sharePrompt,
+									EstimatedCompletionTokens: tokens.EstimatedCompletionTokens * shareGen,
 								}
 								splitKey := source.InferenceDimensionKey{
 									Producer:     dimKey.Producer,

@@ -1741,7 +1741,9 @@ func TestBuildDimensionCosts_ProportionalSplitAcrossNamespaces(t *testing.T) {
 	// Model deployed in 2 namespaces:
 	// ns-a: 600k prompt, 400k gen (1M total engine tokens). $20 alloc cost ($10/M in, $20/M out)
 	// ns-b: 1500k prompt, 1500k gen (3M total engine tokens). $60 alloc cost ($10/M in, $20/M out)
-	// Total engine tokens = 4M. ns-a share = 25%, ns-b share = 75%.
+	// The split is per direction: prompt shares 600k/210k0 = 2/7 and 5/7, generation
+	// shares 400k/190k0 = 4/19 and 15/19 (the namespaces' mixes differ, so the
+	// combined 25%/75% share would misattribute both directions).
 	mcA := makeTestModelCost("llama-3-70b", "ns-a", 600000, 400000, 20.0, 10.0, 10.0, 20.0, 5.0, 10.0)
 	mcB := makeTestModelCost("llama-3-70b", "ns-b", 1500000, 1500000, 60.0, 30.0, 10.0, 20.0, 5.0, 10.0)
 
@@ -1762,8 +1764,8 @@ func TestBuildDimensionCosts_ProportionalSplitAcrossNamespaces(t *testing.T) {
 	}
 
 	results, _ := c.BuildDimensionCosts([]*InferenceCost{mcA, mcB}, dimTokens)
-	// Expect: tenant-a in ns-a (100k in, 100k out), remainder in ns-a
-	//         tenant-a in ns-b (300k in, 300k out), remainder in ns-b
+	// Expect per-direction: tenant-a in ns-a (400k*2/7 in, 400k*4/19 out)
+	//                       tenant-a in ns-b (400k*5/7 in, 400k*15/19 out)
 	if len(results) != 4 {
 		t.Fatalf("expected 4 results, got %d", len(results))
 	}
@@ -1787,11 +1789,15 @@ func TestBuildDimensionCosts_ProportionalSplitAcrossNamespaces(t *testing.T) {
 		t.Errorf("expected split rows to be marked Approximate: true")
 	}
 
-	if math.Abs(rowNsA.PromptTokens-100000) > 1e-6 || math.Abs(rowNsA.GenerationTokens-100000) > 1e-6 {
-		t.Errorf("rowNsA tokens want 100k, got prompt=%f gen=%f", rowNsA.PromptTokens, rowNsA.GenerationTokens)
+	wantAPrompt, wantAGen := 400000.0*600000.0/2100000.0, 400000.0*400000.0/1900000.0
+	wantBPrompt, wantBGen := 400000.0*1500000.0/2100000.0, 400000.0*1500000.0/1900000.0
+	if math.Abs(rowNsA.PromptTokens-wantAPrompt) > 1e-6 || math.Abs(rowNsA.GenerationTokens-wantAGen) > 1e-6 {
+		t.Errorf("rowNsA tokens want (%f, %f), got prompt=%f gen=%f", wantAPrompt, wantAGen,
+			rowNsA.PromptTokens, rowNsA.GenerationTokens)
 	}
-	if math.Abs(rowNsB.PromptTokens-300000) > 1e-6 || math.Abs(rowNsB.GenerationTokens-300000) > 1e-6 {
-		t.Errorf("rowNsB tokens want 300k, got prompt=%f gen=%f", rowNsB.PromptTokens, rowNsB.GenerationTokens)
+	if math.Abs(rowNsB.PromptTokens-wantBPrompt) > 1e-6 || math.Abs(rowNsB.GenerationTokens-wantBGen) > 1e-6 {
+		t.Errorf("rowNsB tokens want (%f, %f), got prompt=%f gen=%f", wantBPrompt, wantBGen,
+			rowNsB.PromptTokens, rowNsB.GenerationTokens)
 	}
 }
 
@@ -2511,4 +2517,97 @@ func TestBuildDimensionCosts_TokenOverageOnRemainderRow(t *testing.T) {
 			t.Errorf("under-attributed remainder PromptTokenOverage want 0, got %f", r.PromptTokenOverage)
 		}
 	}
+}
+
+// TestBuildDimensionCosts_NamespacelessSplitPerDirection covers the proportional
+// split of a namespace-less key across two deployments of the same model. The
+// split must be per direction — prompt tokens by the engines' prompt shares,
+// generation tokens by their generation shares — so that when the producer's
+// totals equal the engine totals the split recovers each namespace's exact
+// counts. A combined share misattributes whenever the namespaces' mixes differ.
+func TestBuildDimensionCosts_NamespacelessSplitPerDirection(t *testing.T) {
+	run := func(mcA, mcB *InferenceCost, keyPrompt, keyGen float64) map[string]*InferenceCost {
+		cfg := baseConfig()
+		cfg.AttributionEnabled = true
+		c := &Collector{config: cfg}
+		dimTokens := &source.InferenceDimensionResult{
+			Values: map[source.InferenceDimensionKey]*source.InferenceDimensionTokens{
+				{
+					Producer:     "default",
+					TenantID:     "tenant-a",
+					WorkloadID:   "workload-1",
+					ServingModel: "llama-3-70b",
+					Namespace:    "", // namespace-less: forces the split
+				}: {
+					PromptTokens:     keyPrompt,
+					CompletionTokens: keyGen,
+				},
+			},
+		}
+		results, _ := c.BuildDimensionCosts([]*InferenceCost{mcA, mcB}, dimTokens)
+		out := make(map[string]*InferenceCost)
+		for _, r := range results {
+			if r.Properties.TenantID == "tenant-a" {
+				out[r.Properties.Namespace] = r
+			}
+		}
+		return out
+	}
+
+	// The lab's O-08c shape: engines 272/16 and 190/16, key 462/32. The per-direction
+	// split recovers both namespaces exactly (the combined share gave 269.34/18.66).
+	mcA := makeTestModelCost("llama-3-70b", "llm-a", 272, 16, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+	mcB := makeTestModelCost("llama-3-70b", "llm-b", 190, 16, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+	rows := run(mcA, mcB, 462, 32)
+	if len(rows) != 2 {
+		t.Fatalf("expected one row per namespace, got %d: %v", len(rows), rows)
+	}
+	for ns, want := range map[string][2]float64{"llm-a": {272, 16}, "llm-b": {190, 16}} {
+		r := rows[ns]
+		if r == nil {
+			t.Fatalf("no row for %s", ns)
+		}
+		if !nearly(r.PromptTokens, want[0]) || !nearly(r.GenerationTokens, want[1]) {
+			t.Errorf("%s: split tokens want (%v, %v), got (%v, %v)", ns, want[0], want[1],
+				r.PromptTokens, r.GenerationTokens)
+		}
+		if !r.Approximate {
+			t.Errorf("%s: split row must be marked approximate", ns)
+		}
+	}
+
+	// Opposite mixes: all prompt in one namespace, all generation in the other. The
+	// combined share put two thirds of every direction in the wrong namespace; the
+	// per-direction split is exact.
+	mcA = makeTestModelCost("llama-3-70b", "llm-a", 100, 0, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+	mcB = makeTestModelCost("llama-3-70b", "llm-b", 0, 50, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+	rows = run(mcA, mcB, 100, 50)
+	for ns, want := range map[string][2]float64{"llm-a": {100, 0}, "llm-b": {0, 50}} {
+		r := rows[ns]
+		if r == nil {
+			t.Fatalf("opposite mixes: no row for %s", ns)
+		}
+		if !nearly(r.PromptTokens, want[0]) || !nearly(r.GenerationTokens, want[1]) {
+			t.Errorf("opposite mixes %s: want (%v, %v), got (%v, %v)", ns, want[0], want[1],
+				r.PromptTokens, r.GenerationTokens)
+		}
+	}
+
+	// A direction with no engine tokens anywhere falls back to the combined share;
+	// the split must still conserve the key's tokens.
+	mcA = makeTestModelCost("llama-3-70b", "llm-a", 0, 30, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+	mcB = makeTestModelCost("llama-3-70b", "llm-b", 0, 10, 30.0, 15.0, 10.0, 20.0, 5.0, 10.0)
+	rows = run(mcA, mcB, 20, 40)
+	var sumPrompt, sumGen float64
+	for _, r := range rows {
+		sumPrompt += r.PromptTokens
+		sumGen += r.GenerationTokens
+	}
+	if !nearly(sumPrompt, 20) || !nearly(sumGen, 40) {
+		t.Errorf("zero-prompt fallback must conserve the key's tokens: got (%v, %v)", sumPrompt, sumGen)
+	}
+}
+
+func nearly(a, b float64) bool {
+	return math.Abs(a-b) <= 1e-9*math.Max(1, math.Abs(b))
 }
