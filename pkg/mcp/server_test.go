@@ -556,7 +556,8 @@ func TestBuildCloudCostQueryRequest_AccumulateParsing(t *testing.T) {
 		Aggregate:  "provider,service",
 		Accumulate: "week",
 	}
-	out := s.buildCloudCostQueryRequest(req, params)
+	out, err := s.buildCloudCostQueryRequest(req, params)
+	require.NoError(t, err)
 
 	assert.Equal(t, []string{"provider", "service"}, out.AggregateBy)
 	assert.NotEqual(t, opencost.AccumulateOptionNone, out.Accumulate)
@@ -568,7 +569,8 @@ func TestBuildCloudCostQueryRequest_FilterString(t *testing.T) {
 	params := &CloudCostQuery{
 		Filter: `provider:"gcp" + service:"Compute Engine"`,
 	}
-	out := s.buildCloudCostQueryRequest(req, params)
+	out, err := s.buildCloudCostQueryRequest(req, params)
+	require.NoError(t, err)
 	assert.NotNil(t, out.Filter)
 }
 
@@ -586,7 +588,8 @@ func TestBuildFilterFromParams_SupportedFieldsOnly(t *testing.T) {
 			"goog-k8s-cluster-name": "cluster-1",
 		},
 	}
-	f := s.buildFilterFromParams(params)
+	f, err := s.buildFilterFromParams(params)
+	require.NoError(t, err)
 	assert.NotNil(t, f)
 }
 
@@ -595,7 +598,8 @@ func TestBuildFilterFromParams_LabelOnly(t *testing.T) {
 	params := &CloudCostQuery{
 		Labels: map[string]string{"environment": "prod"},
 	}
-	f := s.buildFilterFromParams(params)
+	f, err := s.buildFilterFromParams(params)
+	require.NoError(t, err)
 	assert.NotNil(t, f)
 }
 
@@ -832,7 +836,8 @@ func TestBuildFilterFromParams_EmptyParams(t *testing.T) {
 	s := &MCPServer{}
 	params := &CloudCostQuery{}
 
-	filter := s.buildFilterFromParams(params)
+	filter, err := s.buildFilterFromParams(params)
+	require.NoError(t, err)
 	assert.Nil(t, filter)
 }
 
@@ -842,7 +847,8 @@ func TestBuildFilterFromParams_RegionIgnored(t *testing.T) {
 		Region: "us-east-1", // Should be ignored
 	}
 
-	filter := s.buildFilterFromParams(params)
+	filter, err := s.buildFilterFromParams(params)
+	require.NoError(t, err)
 	assert.Nil(t, filter) // Should return nil since only region is set
 }
 
@@ -855,7 +861,8 @@ func TestBuildFilterFromParams_EmptyLabelKey(t *testing.T) {
 		},
 	}
 
-	filter := s.buildFilterFromParams(params)
+	filter, err := s.buildFilterFromParams(params)
+	require.NoError(t, err)
 	assert.NotNil(t, filter)
 }
 
@@ -864,7 +871,8 @@ func TestBuildCloudCostQueryRequest_EmptyParams(t *testing.T) {
 	req := cloudcost.QueryRequest{}
 	params := &CloudCostQuery{}
 
-	result := s.buildCloudCostQueryRequest(req, params)
+	result, err := s.buildCloudCostQueryRequest(req, params)
+	require.NoError(t, err)
 
 	assert.Equal(t, req, result) // Should return unchanged request
 }
@@ -876,10 +884,9 @@ func TestBuildCloudCostQueryRequest_InvalidFilterString(t *testing.T) {
 		Filter: "invalid filter syntax !!!",
 	}
 
-	result := s.buildCloudCostQueryRequest(req, params)
-
-	// Should not panic and should return request with nil filter
-	assert.Nil(t, result.Filter)
+	_, err := s.buildCloudCostQueryRequest(req, params)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid cloud cost filter")
 }
 
 func TestQueryCloudCosts_NilCloudQuerier(t *testing.T) {
@@ -906,6 +913,24 @@ func TestQueryCloudCosts_InvalidWindow(t *testing.T) {
 	_, err := s.QueryCloudCosts(context.Background(), req)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to parse window")
+}
+
+func TestQueryCloudCosts_InvalidFilterString(t *testing.T) {
+	dq := &dummyQuerier{}
+	s := &MCPServer{cloudQuerier: dq}
+
+	req := &OpenCostQueryRequest{
+		QueryType: CloudCostQueryType,
+		Window:    "5d",
+		CloudCostParams: &CloudCostQuery{
+			Filter: `provider:"gcp" service:"Compute Engine"`,
+		},
+	}
+
+	_, err := s.QueryCloudCosts(context.Background(), req)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid cloud cost filter")
+	assert.Equal(t, cloudcost.QueryRequest{}, dq.last)
 }
 
 func TestQueryAssets_InvalidWindow(t *testing.T) {

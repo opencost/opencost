@@ -868,7 +868,10 @@ func (s *MCPServer) QueryCloudCosts(ctx context.Context, query *OpenCostQueryReq
 
 	// 4. Apply filtering and aggregation from CloudCostParams
 	if query.CloudCostParams != nil {
-		request = s.buildCloudCostQueryRequest(request, query.CloudCostParams)
+		request, err = s.buildCloudCostQueryRequest(request, query.CloudCostParams)
+		if err != nil {
+			return nil, fmt.Errorf("failed to build cloud cost query: %w", err)
+		}
 	}
 
 	// 5. Create a timeout context for the query with configured timeout
@@ -887,7 +890,7 @@ func (s *MCPServer) QueryCloudCosts(ctx context.Context, query *OpenCostQueryReq
 }
 
 // buildCloudCostQueryRequest builds a QueryRequest from CloudCostParams
-func (s *MCPServer) buildCloudCostQueryRequest(request cloudcost.QueryRequest, params *CloudCostQuery) cloudcost.QueryRequest {
+func (s *MCPServer) buildCloudCostQueryRequest(request cloudcost.QueryRequest, params *CloudCostQuery) (cloudcost.QueryRequest, error) {
 	// Set aggregation
 	if params.Aggregate != "" {
 		aggregateBy := strings.Split(params.Aggregate, ",")
@@ -908,20 +911,22 @@ func (s *MCPServer) buildCloudCostQueryRequest(request cloudcost.QueryRequest, p
 		parser := cloudcostfilter.NewCloudCostFilterParser()
 		filter, err = parser.Parse(params.Filter)
 		if err != nil {
-			// Log error but continue without filter rather than failing the entire request
-			log.Warnf("failed to parse filter string '%s': %v", params.Filter, err)
+			return cloudcost.QueryRequest{}, fmt.Errorf("invalid cloud cost filter %q: %w", params.Filter, err)
 		}
 	} else {
 		// Build filter from individual parameters
-		filter = s.buildFilterFromParams(params)
+		filter, err = s.buildFilterFromParams(params)
+		if err != nil {
+			return cloudcost.QueryRequest{}, err
+		}
 	}
 
 	request.Filter = filter
-	return request
+	return request, nil
 }
 
 // buildFilterFromParams creates a filter from individual CloudCostQuery parameters
-func (s *MCPServer) buildFilterFromParams(params *CloudCostQuery) filter.Filter {
+func (s *MCPServer) buildFilterFromParams(params *CloudCostQuery) (filter.Filter, error) {
 	var filterParts []string
 
 	// Add provider filter
@@ -968,7 +973,7 @@ func (s *MCPServer) buildFilterFromParams(params *CloudCostQuery) filter.Filter 
 
 	// If no filters specified, return nil
 	if len(filterParts) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	// Combine all filter parts with AND logic (parser expects '+')
@@ -978,12 +983,10 @@ func (s *MCPServer) buildFilterFromParams(params *CloudCostQuery) filter.Filter 
 	parser := cloudcostfilter.NewCloudCostFilterParser()
 	filter, err := parser.Parse(filterString)
 	if err != nil {
-		// Log error but return nil rather than failing
-		log.Warnf("failed to parse combined filter '%s': %v", filterString, err)
-		return nil
+		return nil, fmt.Errorf("invalid cloud cost filter %q: %w", filterString, err)
 	}
 
-	return filter
+	return filter, nil
 }
 
 // transformCloudCostSetRange converts a opencost.CloudCostSetRange into the MCP's CloudCostResponse format.
