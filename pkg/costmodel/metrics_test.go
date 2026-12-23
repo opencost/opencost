@@ -2,6 +2,7 @@ package costmodel
 
 import (
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/opencost/opencost/pkg/cloud/models"
@@ -77,20 +78,41 @@ func TestNodeCostRecordedAfterZeroFirstPrice(t *testing.T) {
 	prices := []float64{0, 0, 0.031, 0.031, 0.032}
 
 	avg, count := prices[0], 1.0
-	recorded := 0
+	var recorded []float64
 	for _, p := range prices[1:] {
-		if isCostOutlier(p, avg) {
+		if !shouldRecordCost(p, avg) {
 			continue
 		}
-		recorded++
+		recorded = append(recorded, p)
 		avg, count = addCostDataPoint(avg, count, p)
 	}
 
-	if recorded != len(prices)-1 {
-		t.Fatalf("recorded %d of %d prices after a zero first price", recorded, len(prices)-1)
+	want := []float64{0.031, 0.031, 0.032}
+	if !reflect.DeepEqual(recorded, want) {
+		t.Fatalf("recorded %v, want %v", recorded, want)
 	}
-	if avg <= 0 {
-		t.Fatalf("average stayed at %f", avg)
+	if math.Abs(avg-(0.031+0.031+0.032)/3) > 1e-9 {
+		t.Fatalf("average %v includes the zero prices", avg)
+	}
+}
+
+func TestShouldRecordCost(t *testing.T) {
+	tests := map[string]struct {
+		cost, average float64
+		want          bool
+	}{
+		"zero cost before pricing loads": {cost: 0, average: 0, want: false},
+		"zero cost after real prices":    {cost: 0, average: 0.03, want: false},
+		"first real price":               {cost: 0.03, average: 0, want: true},
+		"normal price":                   {cost: 0.05, average: 0.04, want: true},
+		"spike":                          {cost: 5, average: 0.04, want: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := shouldRecordCost(tt.cost, tt.average); got != tt.want {
+				t.Fatalf("shouldRecordCost(%v, %v) = %v, want %v", tt.cost, tt.average, got, tt.want)
+			}
+		})
 	}
 }
 
