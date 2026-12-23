@@ -558,6 +558,10 @@ func (dfp *defaultFilterParser) Parse(filter string) (FilterNode, error) {
 		return nil, fmt.Errorf("parsing filter: %w", err)
 	}
 
+	if !p.atEnd() {
+		return nil, fmt.Errorf("parsing filter: %w", parseError(p.peek(), "expected '+', '|' or end of filter"))
+	}
+
 	return parsedFilter, nil
 }
 

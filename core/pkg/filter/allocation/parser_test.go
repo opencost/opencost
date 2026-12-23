@@ -3,6 +3,7 @@ package allocation
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/go-multierror"
@@ -292,6 +293,28 @@ func TestShortPrint(t *testing.T) {
 				t.Fatalf("Unexpected parse error: %s", err)
 			}
 			t.Logf("%s", ast.ToPreOrderShortString(tree))
+		})
+	}
+}
+
+func TestParseRejectsTrailingTokens(t *testing.T) {
+	cases := []string{
+		`namespace:"a" cluster:"b"`,
+		`namespace:"a" garbage`,
+		`(namespace:"a") cluster:"b"`,
+		`(namespace:"a"+cluster:"b") namespace:"z"`,
+	}
+
+	for _, input := range cases {
+		t.Run(input, func(t *testing.T) {
+			tree, err := parser.Parse(input)
+			if err == nil {
+				t.Fatalf("expected a parse error, got tree: %s", ast.ToPreOrderString(tree))
+			}
+
+			if !strings.Contains(err.Error(), "expected '+', '|' or end of filter") {
+				t.Fatalf("unexpected error: %s", err)
+			}
 		})
 	}
 }

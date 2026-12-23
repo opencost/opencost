@@ -566,7 +566,7 @@ func TestBuildCloudCostQueryRequest_FilterString(t *testing.T) {
 	s := &MCPServer{}
 	req := cloudcost.QueryRequest{}
 	params := &CloudCostQuery{
-		Filter: `provider:"gcp" and service:"Compute Engine"`,
+		Filter: `provider:"gcp" + service:"Compute Engine"`,
 	}
 	out := s.buildCloudCostQueryRequest(req, params)
 	assert.NotNil(t, out.Filter)
