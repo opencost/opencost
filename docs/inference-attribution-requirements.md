@@ -2,8 +2,6 @@
 
 Author(s): @simanadler
 
-**Status:** Draft
-
 This document defines what an inference serving stack must make available so that OpenCost can attribute inference cost by **tenant**, **workload**, and **user**. It is engine-neutral: [vLLM](https://vllm.ai/), SGLang, TGI, Triton, and [gateway](./inference-attribution-requirements.md/#10-gateway-candidates) neutral. Each requirement names the *fact* that must be available and which layer may supply it.  
 
 The business need (chargeback, showback, capacity planning and quota enforcement for shared self-hosted models) is described in the [Business need](./inference-cost-attribution-plan.md#business-need) section of the Attribution Plan. This document does not repeat it.

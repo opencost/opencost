@@ -10,6 +10,7 @@ The inference cost tracking feature:
 3. Calculates blended and differentiated (input/output) cost per million tokens under two cost bases: `allocation` and `usage`
 4. Exports Inference Prometheus gauge metrics per model/namespace
 5. Serves two REST API endpoints for on-demand cost queries with filtering, aggregation, and time-series support
+6. Enables attribution by tenant, workload and user ID (assuming a producer of these metrics is included in the architecture as described in the [attribution requirements](inference-attribution-requirements.md))
 
 ## Enabling Inference Cost Tracking
 
