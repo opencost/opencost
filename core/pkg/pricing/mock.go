@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/opencost/opencost/core/pkg/reader"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // MockPricingModule must satisfy the PricingModule interface
