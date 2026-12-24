@@ -15,6 +15,7 @@ import (
 	"github.com/opencost/opencost/pkg/cloud/azure"
 	"github.com/opencost/opencost/pkg/cloud/gcp"
 	"github.com/opencost/opencost/pkg/cloud/ibm"
+	"github.com/opencost/opencost/pkg/cloud/oracle"
 )
 
 var protocol = proto.HTTP()
@@ -162,6 +163,13 @@ func ParseConfig(configType string, body io.Reader) (cloud.KeyedConfig, error) {
 		err = json.Unmarshal(bytes, config)
 		if err != nil {
 			return nil, fmt.Errorf("error unmarshalling IBM Usage Configuration: %w", cloud.RedactJSONError(err))
+		}
+		return config, nil
+	case UsageApiConfigType:
+		config := &oracle.UsageApiConfiguration{}
+		err = json.Unmarshal(bytes, config)
+		if err != nil {
+			return nil, fmt.Errorf("error unmarshalling OCI Usage API Configuration: %w", cloud.RedactJSONError(err))
 		}
 		return config, nil
 
