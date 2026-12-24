@@ -153,7 +153,7 @@ func (sa *SummaryAllocation) Add(that *SummaryAllocation) error {
 		gpuReqMins = &result
 	}
 
-	if sa.GPURequestAverage != nil && that.GPURequestAverage != nil {
+	if that.GPURequestAverage != nil {
 		if gpuReqMins == nil {
 			result := *that.GPURequestAverage * that.Minutes()
 			gpuReqMins = &result
