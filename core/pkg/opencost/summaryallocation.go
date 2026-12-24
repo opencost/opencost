@@ -313,11 +313,11 @@ func (sa *SummaryAllocation) Equal(that *SummaryAllocation) bool {
 		return false
 	}
 
-	if sa.GPURequestAverage != that.GPURequestAverage {
+	if !ptrValueEqual(sa.GPURequestAverage, that.GPURequestAverage) {
 		return false
 	}
 
-	if sa.GPUUsageAverage != that.GPUUsageAverage {
+	if !ptrValueEqual(sa.GPUUsageAverage, that.GPUUsageAverage) {
 		return false
 	}
 
