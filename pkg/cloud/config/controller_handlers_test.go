@@ -8,11 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/julienschmidt/httprouter"
 	"github.com/opencost/opencost/core/pkg/util/json"
+	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/cloud/aws"
 	"github.com/opencost/opencost/pkg/cloud/azure"
 	"github.com/opencost/opencost/pkg/cloud/gcp"
 	"github.com/opencost/opencost/pkg/cloud/ibm"
+	"github.com/opencost/opencost/pkg/cloud/oracle"
 )
 
 func Test_ParseConfig_InvalidType(t *testing.T) {
@@ -159,6 +162,59 @@ func Test_ParseConfig_IBM(t *testing.T) {
 	}
 }
 
+func Test_ParseConfig_OCI(t *testing.T) {
+	config := &oracle.UsageApiConfiguration{
+		TenancyID: "ocid1.tenancy.oc1..tenancyID",
+		Region:    "us-ashburn-1",
+		Authorizer: &oracle.RawConfigProvider{
+			TenancyID:   "ocid1.tenancy.oc1..tenancyID",
+			UserID:      "ocid1.user.oc1..userID",
+			Region:      "us-ashburn-1",
+			Fingerprint: "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00",
+			PrivateKey:  "dummy-private-key",
+		},
+	}
+
+	configBytes, err := json.Marshal(config)
+	if err != nil {
+		t.Fatalf("failed to marshal config: %v", err)
+	}
+
+	parsedConfig, err := ParseConfig(UsageApiConfigType, bytes.NewReader(configBytes))
+	if err != nil {
+		t.Fatalf("failed to parse config: %v", err)
+	}
+
+	if !config.Equals(parsedConfig) {
+		t.Fatalf("parsed config does not match original config:\n%+v\n%+v", parsedConfig, config)
+	}
+}
+
+func Test_ParseConfig_OCI_NonObjectJSON(t *testing.T) {
+	controller := &Controller{storage: &MemoryControllerStorage{}}
+	addHandler := controller.GetAddConfigHandler()
+	updateHandler := controller.GetUpdateConfigHandler()
+	inputs := []string{"null", "[]", "123", `"text"`, "true"}
+	for _, input := range inputs {
+		t.Run(input, func(t *testing.T) {
+			if _, err := ParseConfig(UsageApiConfigType, strings.NewReader(input)); err == nil {
+				t.Fatalf("expected error for input %s, got nil", input)
+			}
+			for name, handler := range map[string]func(http.ResponseWriter, *http.Request, httprouter.Params){
+				"add":    addHandler,
+				"update": updateHandler,
+			} {
+				req := httptest.NewRequest("POST", "/?type="+UsageApiConfigType, strings.NewReader(input))
+				w := httptest.NewRecorder()
+				handler(w, req, nil)
+				if w.Code != http.StatusBadRequest {
+					t.Fatalf("%s handler for %s: expected 400, got %d: %s", name, input, w.Code, w.Body.String())
+				}
+			}
+		})
+	}
+}
+
 func Test_GetAddConfigHandler(t *testing.T) {
 	controller := &Controller{
 		storage: &MemoryControllerStorage{},
@@ -206,6 +262,40 @@ func Test_GetAddConfigHandler(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 status code, got %v: %v", w.Code, w.Body.String())
 	}
+
+	ociConfig := oracle.UsageApiConfiguration{
+		TenancyID: "ocid1.tenancy.oc1..tenancyID",
+		Region:    "us-ashburn-1",
+		Authorizer: &oracle.RawConfigProvider{
+			TenancyID:   "ocid1.tenancy.oc1..tenancyID",
+			UserID:      "ocid1.user.oc1..userID",
+			Region:      "us-ashburn-1",
+			Fingerprint: "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00",
+			PrivateKey:  "dummy-private-key",
+		},
+	}
+	ociConfigBytes, err := json.Marshal(ociConfig)
+	if err != nil {
+		t.Fatalf("failed to marshal OCI config: %v", err)
+	}
+
+	req = httptest.NewRequest("POST", "/?type="+UsageApiConfigType, bytes.NewReader(ociConfigBytes))
+	w = httptest.NewRecorder()
+	handler(w, req, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 status code for OCI config, got %v: %v", w.Code, w.Body.String())
+	}
+
+	exported, err := controller.ExportConfigs(ociConfig.Key())
+	if err != nil {
+		t.Fatalf("failed to export OCI config: %v", err)
+	}
+	if exported.OCI == nil || len(exported.OCI.UsageAPI) != 1 {
+		t.Fatalf("expected 1 exported OCI config, got %+v", exported.OCI)
+	}
+	if got := exported.OCI.UsageAPI[0].Authorizer.(*oracle.RawConfigProvider).PrivateKey; got != cloud.Redacted {
+		t.Fatalf("expected exported private key to be redacted, got %q", got)
+	}
 }
 
 func TestParseConfig_ErrorsDoNotCarryCredentials(t *testing.T) {
@@ -213,6 +303,7 @@ func TestParseConfig_ErrorsDoNotCarryCredentials(t *testing.T) {
 		AthenaConfigType:   `{"bucket":"b","region":"r","database":"d","table":"t","workgroup":"w","account":"a","authorizer":{"authorizerType":"AWSAccessKey","id":"AKIDFAKE","secret":"SUPERSECRETACCESSKEY"},"x" 1}`,
 		BigQueryConfigType: `{"projectID":"p","dataset":"d","table":"t","authorizer":{"authorizerType":"GCPServiceAccountKey","key":{"private_key":"SUPERSECRETPRIVATEKEY","n":5}}}`,
 		S3ConfigType:       `{"bucket":"b","authorizer":{"authorizerType":"AWSAccessKey","id":"AKIDFAKE","secret":"SUPERSECRETACCESSKEY"},"x" 1}`,
+		UsageApiConfigType: `{"tenancyID":"t","region":"r","authorizer":{"authorizerType":"OCIRawConfigProvider","tenancyID":"t","userID":"u","region":"r","fingerprint":"f","privateKey":"SUPERSECRETPRIVATEKEY"},"x" 1}`,
 	}
 	for configType, body := range bodies {
 		_, err := ParseConfig(configType, strings.NewReader(body))
