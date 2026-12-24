@@ -211,6 +211,47 @@ func TestSummaryAllocation_Add(t *testing.T) {
 	})
 }
 
+// TestSummaryAllocation_Equal_GPUAverages verifies value semantics for the GPU
+// pointer fields: equal values must compare equal regardless of pointer
+// identity.
+func TestSummaryAllocation_Equal_GPUAverages(t *testing.T) {
+	ptr := func(v float64) *float64 { return &v }
+
+	cases := map[string]struct {
+		a, b *float64
+		want bool
+	}{
+		"both nil":                        {nil, nil, true},
+		"nil vs set":                      {nil, ptr(0.5), false},
+		"nil vs zero":                     {nil, ptr(0), false},
+		"equal values, distinct pointers": {ptr(0.5), ptr(0.5), true},
+		"different values":                {ptr(0.5), ptr(0.9), false},
+	}
+
+	fields := map[string]func(v *float64) *SummaryAllocation{
+		"GPURequestAverage": func(v *float64) *SummaryAllocation {
+			return &SummaryAllocation{Name: "container1", GPURequestAverage: v}
+		},
+		"GPUUsageAverage": func(v *float64) *SummaryAllocation {
+			return &SummaryAllocation{Name: "container1", GPUUsageAverage: v}
+		},
+	}
+
+	for field, makeSummary := range fields {
+		for name, tc := range cases {
+			t.Run(field+"/"+name, func(t *testing.T) {
+				a, b := makeSummary(tc.a), makeSummary(tc.b)
+				if got := a.Equal(b); got != tc.want {
+					t.Errorf("Equal() = %v, want %v", got, tc.want)
+				}
+				if got := b.Equal(a); got != tc.want {
+					t.Errorf("Equal() reversed = %v, want %v", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestSummaryAllocationSet_RAMEfficiency(t *testing.T) {
 	// Generating 6 sample summary allocations for testing
 	var sa1, sa2, sa3, sa4, sa5, sa6, idlesa *SummaryAllocation
