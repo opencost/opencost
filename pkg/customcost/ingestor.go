@@ -231,6 +231,7 @@ func (ing *CustomCostIngestor) buildSingleDomain(start, end time.Time, domain st
 		err2 := ing.repo.Put(ccr)
 		if err2 != nil {
 			log.Errorf("CustomCost[%s]: ingestor: failed to save Custom Cost Set with window %v-%v: %s", domain, ccr.Start, ccr.End, err2.Error())
+			continue
 		}
 
 		ing.expandCoverage(opencost.NewClosedWindow(ccr.Start.AsTime(), ccr.End.AsTime()), domain)
