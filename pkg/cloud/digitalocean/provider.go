@@ -517,6 +517,17 @@ func parseResources(features string) (int, int, error) {
 	return 0, 0, fmt.Errorf("cpu or ram not found in features")
 }
 
+// getSizes returns the current sizes map snapshot under Cache.mu so callers
+// can read it safely without racing against concurrent refreshes in fetchPricingData.
+func (do *DOKS) getSizes() map[string]*DOSize {
+	if do.Cache == nil {
+		return do.Sizes
+	}
+	do.Cache.mu.Lock()
+	defer do.Cache.mu.Unlock()
+	return do.Sizes
+}
+
 func (do *DOKS) NodePricing(key models.Key) (*models.Node, models.PricingMetadata, error) {
 	log.Debugf("Fetching DigitalOcean pricing data (key: %s)", key)
 
@@ -528,9 +539,10 @@ func (do *DOKS) NodePricing(key models.Key) (*models.Node, models.PricingMetadat
 
 	arch := parseArch(key.Features())
 	slug := key.ID()
+	sizes := do.getSizes()
 
 	// First, try to find by exact slug match
-	if size, ok := do.Sizes[slug]; ok && size.Available {
+	if size, ok := sizes[slug]; ok && size.Available {
 		node, meta := do.sizeToNode(size, arch)
 		log.Infof("Found size by slug: %s (vCPU: %d, RAM: %dMB, price: $%.5f/hr)",
 			size.Slug, size.VCPUs, size.Memory, size.PriceHourly)
@@ -559,7 +571,7 @@ func (do *DOKS) NodePricing(key models.Key) (*models.Node, models.PricingMetadat
 
 	// If slug lookup fails, search by vCPU and RAM specs
 	ramMB := ram * 1024 // Convert GiB to MB
-	for _, size := range do.Sizes {
+	for _, size := range sizes {
 		if !size.Available {
 			continue
 		}
