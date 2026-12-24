@@ -50,8 +50,10 @@ func (a *Accesses) InitializeSettingsPubSub() {
 		a.SubscribeToCustomPricingChanges(costDataCacheCh)
 		a.SubscribeToDiscountChanges(costDataCacheCh)
 		for {
-			msg := <-costDataCacheCh
-			log.Infof("Flushing cost data caches: %s", msg)
+			// The message can hold cloud credentials from the custom pricing
+			// settings, so it must not be logged.
+			<-costDataCacheCh
+			log.Infof("Flushing cost data caches")
 			go func() {
 				if err := a.CloudProvider.RefreshCustomPricing(); err != nil {
 					log.Errorf("Error refreshing custom pricing after settings change: %v", err)
