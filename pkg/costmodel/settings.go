@@ -50,8 +50,10 @@ func (a *Accesses) InitializeSettingsPubSub() {
 		a.SubscribeToCustomPricingChanges(costDataCacheCh)
 		a.SubscribeToDiscountChanges(costDataCacheCh)
 		for {
-			msg := <-costDataCacheCh
-			log.Infof("Flushing cost data caches: %s", msg)
+			// The message can hold cloud credentials from the custom pricing
+			// settings, so it must not be logged.
+			<-costDataCacheCh
+			log.Infof("Flushing cost data caches")
 			go func() {
 				if err := a.CloudProvider.RefreshCustomPricing(); err != nil {
 					log.Errorf("Error refreshing custom pricing after settings change: %v", err)
@@ -91,8 +93,7 @@ func (a *Accesses) customPricingHasChanged() bool {
 	// describe parameters by which we determine whether or not custom
 	// pricing settings have changed
 	encodeCustomPricing := func(cp *models.CustomPricing) string {
-		return fmt.Sprintf("%s:%s:%s:%s:%s:%s:%s:%s", cp.CustomPricesEnabled, cp.CPU, cp.SpotCPU,
-			cp.RAM, cp.SpotRAM, cp.GPU, cp.Storage, cp.CurrencyCode)
+		return fmt.Sprintf("%+v", *cp)
 	}
 
 	// compare cached custom pricing parameters with current values
