@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -122,4 +123,18 @@ func TestCancelRetry(t *testing.T) {
 	if !IsRetryCancelledError(e) {
 		t.Fatalf("Expected CancellationError, got: %s", e)
 	}
+}
+
+func TestRetryNoWaitAfterLastAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := func() (any, error) {
+			return nil, fmt.Errorf("Failed")
+		}
+
+		start := time.Now()
+		_, _ = Retry(context.Background(), f, 2, time.Second)
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("Expected 1s, Actual: %s", elapsed)
+		}
+	})
 }
