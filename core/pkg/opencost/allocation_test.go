@@ -4272,3 +4272,31 @@ func TestAllocation_Add_GPUIdentity(t *testing.T) {
 		t.Errorf("Allocation.Add changed its receiver's GPUAllocation: %+v", a.GPUAllocation)
 	}
 }
+
+func TestGPUAllocation_SanitizeNaN_Inf(t *testing.T) {
+	posInf := math.Inf(1)
+	negInf := math.Inf(-1)
+	nan := math.NaN()
+	valid := 0.5
+
+	g := &GPUAllocation{
+		GPURequestAverage: &posInf,
+		GPUUsageAverage:   &negInf,
+	}
+	g.SanitizeNaN()
+	if g.GPURequestAverage != nil || g.GPUUsageAverage != nil {
+		t.Fatalf("expected ±Inf fields to be sanitized to nil, got req=%v usage=%v", g.GPURequestAverage, g.GPUUsageAverage)
+	}
+
+	g2 := &GPUAllocation{
+		GPURequestAverage: &nan,
+		GPUUsageAverage:   &valid,
+	}
+	g2.SanitizeNaN()
+	if g2.GPURequestAverage != nil {
+		t.Fatalf("expected NaN request to be sanitized to nil, got %v", g2.GPURequestAverage)
+	}
+	if g2.GPUUsageAverage == nil || *g2.GPUUsageAverage != 0.5 {
+		t.Fatalf("expected valid usage 0.5 to be preserved, got %v", g2.GPUUsageAverage)
+	}
+}
