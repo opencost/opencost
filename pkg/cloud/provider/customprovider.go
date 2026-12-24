@@ -213,6 +213,21 @@ func (cp *CustomProvider) NodePricing(key models.Key) (*models.Node, models.Pric
 		// An interesting case is if the default values weren't loaded.
 		k = "default"
 	}
+	// UsageType drives kubecost_node_is_spot, which the allocation pipeline
+	// uses to pick spot custom prices.
+	var usageType string
+	if k == "default,spot" {
+		// The pricing loaders always create a "default,spot" entry, even when
+		// spotCPU and spotRAM are not configured. Allocation reads both spot
+		// rates together, so a missing one would be billed as zero. Unless
+		// both are set, price the node at the default rates and do not
+		// report it as spot.
+		if spot := cp.Pricing[k]; spot == nil || spot.CPU == "" || spot.RAM == "" {
+			k = "default"
+		} else {
+			usageType = "spot"
+		}
+	}
 	if key.GPUType() != "" {
 		k += ",gpu" // TODO: support multiple custom gpu types.
 		if key.GPUCount() > 0 {
@@ -235,10 +250,11 @@ func (cp *CustomProvider) NodePricing(key models.Key) (*models.Node, models.Pric
 	}
 
 	return &models.Node{
-		VCPUCost: cpuCost,
-		RAMCost:  ramCost,
-		GPUCost:  gpuCost,
-		GPU:      gpuCount,
+		VCPUCost:  cpuCost,
+		RAMCost:   ramCost,
+		GPUCost:   gpuCost,
+		GPU:       gpuCount,
+		UsageType: usageType,
 	}, meta, nil
 }
 
