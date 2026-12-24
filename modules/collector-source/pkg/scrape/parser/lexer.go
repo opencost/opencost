@@ -71,13 +71,6 @@ func (l *lexer) next() token {
 					return token{Type: Value, Value: lit}
 				}
 
-				// Preserve numeric parsing for underscore-prefixed numbers (e.g. "___123").
-				if ch == '_' && strings.IndexFunc(lit, unicode.IsLetter) < 0 {
-					if trimmed := strings.TrimLeft(lit, "_"); trimmed != "" {
-						return token{Type: Value, Value: trimmed}
-					}
-				}
-
 				return token{Type: Literal, Value: lit}
 			}
 
