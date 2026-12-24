@@ -77,27 +77,41 @@ func TestCustomProviderNodePricingSpotWithoutSpotPrices(t *testing.T) {
 	}
 }
 
-func TestCustomProviderNodePricingSpotWithEmptySpotPrices(t *testing.T) {
-	// The pricing loaders always create a "default,spot" entry, empty when
-	// spotCPU and spotRAM are not configured.
-	cp := &CustomProvider{
-		SpotLabel:      "opencost.node-type",
-		SpotLabelValue: "worker",
-		Pricing: map[string]*NodePrice{
-			"default":      {CPU: "0.01213", RAM: "0.00273"},
-			"default,spot": {},
-		},
+func TestCustomProviderNodePricingSpotWithMissingSpotPrices(t *testing.T) {
+	// The pricing loaders always create a "default,spot" entry, with empty
+	// rates for whatever is not configured. Allocation reads the spot CPU and
+	// RAM rates together, so a node is only spot when both are set.
+	tests := []struct {
+		name string
+		spot *NodePrice
+	}{
+		{name: "no spot rates", spot: &NodePrice{}},
+		{name: "spot CPU only", spot: &NodePrice{CPU: "0.32455"}},
+		{name: "spot RAM only", spot: &NodePrice{RAM: "0.08114"}},
 	}
 
-	labels := map[string]string{"opencost.node-type": "worker"}
-	node, _, err := cp.NodePricing(cp.GetKey(labels, &clustercache.Node{Labels: labels}))
-	if err != nil {
-		t.Fatalf("NodePricing: %v", err)
-	}
-	if node.IsSpot() {
-		t.Errorf("node without configured spot rates should not be reported as spot")
-	}
-	if node.VCPUCost != "0.01213" || node.RAMCost != "0.00273" {
-		t.Errorf("expected default rates, got CPU %q RAM %q", node.VCPUCost, node.RAMCost)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cp := &CustomProvider{
+				SpotLabel:      "opencost.node-type",
+				SpotLabelValue: "worker",
+				Pricing: map[string]*NodePrice{
+					"default":      {CPU: "0.01213", RAM: "0.00273"},
+					"default,spot": tt.spot,
+				},
+			}
+
+			labels := map[string]string{"opencost.node-type": "worker"}
+			node, _, err := cp.NodePricing(cp.GetKey(labels, &clustercache.Node{Labels: labels}))
+			if err != nil {
+				t.Fatalf("NodePricing: %v", err)
+			}
+			if node.IsSpot() {
+				t.Errorf("node without both spot rates should not be reported as spot")
+			}
+			if node.VCPUCost != "0.01213" || node.RAMCost != "0.00273" {
+				t.Errorf("expected default rates, got CPU %q RAM %q", node.VCPUCost, node.RAMCost)
+			}
+		})
 	}
 }
