@@ -356,6 +356,36 @@ func TestDisk_MarshalJSON(t *testing.T) {
 	}
 }
 
+func TestNode_AddPreemptibleWithDifferentDiscounts(t *testing.T) {
+	spot := NewNode("spot", "cluster", "spot", start1, start2, windows[0])
+	spot.Preemptible = 1
+	spot.CPUCost = 6
+	spot.RAMCost = 2
+	spot.GPUCost = 12
+	spot.Adjustment = -4
+
+	regular := NewNode("regular", "cluster", "regular", start1, start2, windows[0])
+	regular.CPUCost = 12
+	regular.RAMCost = 4
+	regular.Discount = 0.5
+	regular.Adjustment = 3
+
+	// The spot node contributes $20 including the GPU, and the regular
+	// node contributes $8 after its discount. Adjustments affect only the total.
+	for name, asset := range map[string]Asset{
+		"spot first":    spot.Add(regular),
+		"regular first": regular.Add(spot),
+	} {
+		node := asset.(*Node)
+		if !util.IsApproximately(node.Preemptible, 20.0/28.0) {
+			t.Errorf("%s: preemptible fraction = %v, want 20/28", name, node.Preemptible)
+		}
+		if !util.IsApproximately(node.TotalCost(), 27) {
+			t.Errorf("%s: total cost = %v, want 27", name, node.TotalCost())
+		}
+	}
+}
+
 func TestNode_Add(t *testing.T) {
 	// 1. aggregate: add size, local
 	// 2. accumulate: don't add size, local
