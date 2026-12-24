@@ -3995,6 +3995,31 @@ func checkAllFloat64sForNaN(t *testing.T, v reflect.Value, testCaseName string) 
 	}
 }
 
+func TestAllocation_CloneGPUValues(t *testing.T) {
+	shared, usage, request, peak := false, 0.75, 1.0, 0.9
+	original := &Allocation{
+		GPUAllocation: &GPUAllocation{
+			IsGPUShared:       &shared,
+			GPUUsageAverage:   &usage,
+			GPURequestAverage: &request,
+		},
+		RawAllocationOnly: &RawAllocationOnlyData{GPUUsageMax: &peak},
+	}
+	clone := original.Clone()
+	if !original.GPUAllocation.Equal(clone.GPUAllocation) || !original.RawAllocationOnly.Equal(clone.RawAllocationOnly) {
+		t.Fatal("clone lost GPU measurements")
+	}
+
+	*clone.GPUAllocation.IsGPUShared = true
+	*clone.GPUAllocation.GPUUsageAverage = 0.5
+	*clone.GPUAllocation.GPURequestAverage = 2
+	*clone.RawAllocationOnly.GPUUsageMax = 0.6
+
+	if shared || usage != 0.75 || request != 1 || peak != 0.9 {
+		t.Errorf("updating clone changed original: shared=%v usage=%v request=%v peak=%v", shared, usage, request, peak)
+	}
+}
+
 // TestGPUAllocation_Equal verifies value semantics for the pointer fields:
 // two independently constructed GPUAllocations with equal contents must be
 // equal, regardless of pointer identity. Regression test for #3846.
