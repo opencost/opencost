@@ -420,9 +420,16 @@ func (otc *OTC) PVPricing(pvk models.PVKey) (*models.PV, error) {
 	pricing, ok := otc.Pricing[pvk.Features()]
 	log.Info("looking for persistent volume pricing for features \"" + pvk.Features() + "\"")
 	if !ok {
+		// Storage classes are usually not named after an OTC volume type, so
+		// fall back to the SSD price of the volume's own region, then of eu-de.
+		region, _, _ := strings.Cut(pvk.Features(), ",")
+		fallback := region + ",vss.ssd"
+		if _, found := otc.Pricing[fallback]; !found {
+			fallback = defaultProductRegion + ",vss.ssd"
+		}
 		log.Info("Persistent Volume pricing not found for features \"" + pvk.Features() + "\"")
-		log.Info("continuing with pricing for \"eu-de,vss.ssd\"")
-		pricing, ok = otc.Pricing["eu-de,vss.ssd"]
+		log.Info("continuing with pricing for \"" + fallback + "\"")
+		pricing, ok = otc.Pricing[fallback]
 		if !ok {
 			log.Errorf("something went wrong, the DownloadPricing method probably didn't execute correctly")
 			return &models.PV{}, nil

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
 )
@@ -132,21 +133,29 @@ func TestOTCPricingFromProducts(t *testing.T) {
 	}
 
 	pvTests := []struct {
-		region string
-		want   float64 // EUR per GB per hour: the monthly price / 730
+		region       string
+		storageClass string
+		want         float64 // EUR per GB per hour: the monthly price / 730
 	}{
-		{region: "eu-de", want: 0.11 / 730},
-		{region: "eu-nl", want: 0.099 / 730},
+		{region: "eu-de", storageClass: "vss.ssd", want: 0.11 / 730},
+		{region: "eu-nl", storageClass: "vss.ssd", want: 0.099 / 730},
+		// A storage class that is not an OTC volume type gets the SSD price
+		// of its own region, or of eu-de when its region has no price.
+		{region: "eu-de", storageClass: "csi-disk", want: 0.11 / 730},
+		{region: "eu-nl", storageClass: "csi-disk", want: 0.099 / 730},
+		{region: "eu-ch2", storageClass: "csi-disk", want: 0.11 / 730},
 	}
 	for _, tc := range pvTests {
-		t.Run("pv "+tc.region, func(t *testing.T) {
-			pv, err := o.PVPricing(&otcPVKey{RegionID: tc.region, Type: "vss.ssd"})
+		t.Run("pv "+tc.region+" "+tc.storageClass, func(t *testing.T) {
+			pv := &clustercache.PersistentVolume{}
+			pv.Spec.StorageClassName = tc.storageClass
+			pricing, err := o.PVPricing(o.GetPVKey(pv, nil, tc.region))
 			if err != nil {
 				t.Fatalf("PVPricing() unexpected error: %v", err)
 			}
-			got, err := strconv.ParseFloat(pv.Cost, 64)
+			got, err := strconv.ParseFloat(pricing.Cost, 64)
 			if err != nil {
-				t.Fatalf("PVPricing().Cost = %q is not a number: %v", pv.Cost, err)
+				t.Fatalf("PVPricing().Cost = %q is not a number: %v", pricing.Cost, err)
 			}
 			if math.Abs(got-tc.want) > 1e-6*tc.want {
 				t.Errorf("PVPricing().Cost = %v, want %v", got, tc.want)
