@@ -1257,3 +1257,71 @@ func TestCSVReloadUpdatesUsesRegion(t *testing.T) {
 		})
 	}
 }
+
+// A reload that keeps the previous prices also keeps the labels used to find a
+// node's GPU type, so the node is still charged for its GPUs.
+func TestCSVReloadKeepsGPUPrice(t *testing.T) {
+	const nodeRow = "2019-04-17 23:34:22 UTC,node-a,,node,metadata.name,,0.10,\n"
+	const gpuRow = "2019-04-17 23:34:22 UTC,gpu-a,,gpu,nvidia.com/gpu_type,,0.75,\n"
+
+	n := &clustercache.Node{}
+	n.Name = "node-a"
+	n.Labels = map[string]string{"nvidia.com/gpu_type": "gpu-a"}
+	n.Status.Capacity = v1.ResourceList{"nvidia.com/gpu": *resource.NewScaledQuantity(2, 0)}
+
+	testCases := []struct {
+		name        string
+		reloadFrom  func(t *testing.T) string
+		wantGPUType string
+		wantPrice   string // empty when the reload leaves no price for the node
+	}{
+		{
+			name:        "empty file",
+			reloadFrom:  func(t *testing.T) string { return writePricingCSV(t, "") },
+			wantGPUType: "gpu-a",
+			wantPrice:   "1.600000",
+		},
+		{
+			name:        "header only",
+			reloadFrom:  func(t *testing.T) string { return writePricingCSV(t, csvPricingHeader+"\n") },
+			wantGPUType: "gpu-a",
+			wantPrice:   "1.600000",
+		},
+		{
+			name:       "CSV without GPU rows",
+			reloadFrom: func(t *testing.T) string { return writePricingCSV(t, csvPricingHeader+"\n"+nodeRow) },
+			wantPrice:  "0.10",
+		},
+		{
+			name:       "missing file",
+			reloadFrom: func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing.csv") },
+		},
+		{
+			name:       "invalid s3 URI",
+			reloadFrom: func(t *testing.T) string { return "s3://bucket-without-key" },
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &provider.CSVProvider{CSVLocation: writePricingCSV(t, csvPricingHeader+"\n"+nodeRow+gpuRow)}
+			if err := c.DownloadPricingData(); err != nil {
+				t.Fatalf("DownloadPricingData: %s", err)
+			}
+			if got, ok := nodePriceFromCSV(t, c, n); !ok || got != "1.600000" {
+				t.Fatalf("Wanted price '1.600000' before the reload, got '%s' (found: %t)", got, ok)
+			}
+
+			c.CSVLocation = tc.reloadFrom(t)
+			_ = c.DownloadPricingData() // the invalid s3 URI returns an error
+
+			if got := c.GetKey(n.Labels, n).GPUType(); got != tc.wantGPUType {
+				t.Errorf("Wanted GPU type '%s', got '%s'", tc.wantGPUType, got)
+			}
+			got, ok := nodePriceFromCSV(t, c, n)
+			if ok != (tc.wantPrice != "") || got != tc.wantPrice {
+				t.Errorf("Wanted price '%s', got '%s' (found: %t)", tc.wantPrice, got, ok)
+			}
+		})
+	}
+}
