@@ -46,7 +46,10 @@ func NewHelpRetryError(cause error) error {
 }
 
 func IsRetryable(err error) bool {
-	return errors.Is(err, &HelpRetryError{})
+	// errors.Is would compare err with a new pointer and never match, so look
+	// for the type instead.
+	var retryErr *HelpRetryError
+	return errors.As(err, &retryErr)
 }
 
 //--------------------------------------------------------------------------
