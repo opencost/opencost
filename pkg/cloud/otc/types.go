@@ -20,6 +20,7 @@ type Product struct {
 	PriceAmount        string `json:"priceAmount"`
 	VCpu               string `json:"vCpu,omitempty"`
 	Ram                string `json:"ram,omitempty"`
+	Region             string `json:"region,omitempty"`
 }
 
 // OTC node pricing attributes
