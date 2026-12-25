@@ -445,7 +445,7 @@ func reconcileTokenKeys(tokens map[string]float64, allocCosts map[string]*alloca
 			}
 		}
 
-		out[k] = v
+		out[k] += v
 	}
 	return out, remappedKeys
 }
