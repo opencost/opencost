@@ -534,6 +534,75 @@ func TestApplyGPUUsageSharedResourceLabelForms(t *testing.T) {
 	}
 }
 
+// TestApplyGPUUsageSharedRequestCounts verifies that IsGPUShared is populated
+// for multi-GPU requests (e.g. 2, 4, 8 GPUs) and fractional avg_over_time
+// values (> 0), while zero requests and empty sample vectors leave IsGPUShared
+// unset without panicking.
+func TestApplyGPUUsageSharedRequestCounts(t *testing.T) {
+	boolPtr := func(b bool) *bool { return &b }
+
+	cases := []struct {
+		name         string
+		resource     string
+		data         []*util.Vector
+		expectShared *bool
+	}{
+		{"multi-GPU raw dedicated (2)", "nvidia.com/gpu", []*util.Vector{{Value: 2}}, boolPtr(false)},
+		{"multi-GPU raw dedicated (8)", "nvidia.com/gpu", []*util.Vector{{Value: 8}}, boolPtr(false)},
+		{"multi-GPU sanitized dedicated (4)", "nvidia_com_gpu", []*util.Vector{{Value: 4}}, boolPtr(false)},
+		{"multi-slice raw shared (2)", "nvidia.com/gpu.shared", []*util.Vector{{Value: 2}}, boolPtr(true)},
+		{"multi-slice sanitized shared (2)", "nvidia_com_gpu_shared", []*util.Vector{{Value: 2}}, boolPtr(true)},
+		{"fractional avg_over_time dedicated", "nvidia.com/gpu", []*util.Vector{{Value: 0.5}}, boolPtr(false)},
+		{"fractional avg_over_time shared", "nvidia.com/gpu.shared", []*util.Vector{{Value: 0.5}}, boolPtr(true)},
+		{"zero dedicated request ignored", "nvidia.com/gpu", []*util.Vector{{Value: 0}}, nil},
+		{"zero shared request ignored", "nvidia.com/gpu.shared", []*util.Vector{{Value: 0}}, nil},
+		{"empty data slice ignored safely", "nvidia.com/gpu", []*util.Vector{}, nil},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			key := newPodKey("cluster1", "ns1", "pod1")
+			podMap := map[podKey]*pod{
+				key: {
+					Window:      window.Clone(),
+					Start:       *window.Start(),
+					End:         *window.End(),
+					Key:         key,
+					Allocations: map[string]*opencost.Allocation{},
+				},
+			}
+
+			resIsGPUShared := []*source.IsGPUSharedResult{
+				{
+					Cluster:   "cluster1",
+					Namespace: "ns1",
+					Pod:       "pod1",
+					Container: "app",
+					Resource:  c.resource,
+					Data:      c.data,
+				},
+			}
+
+			applyGPUUsageShared(podMap, resIsGPUShared, map[podKey][]podKey{})
+
+			alloc, ok := podMap[key].Allocations["app"]
+			if c.expectShared == nil {
+				if ok && alloc.GPUAllocation != nil && alloc.GPUAllocation.IsGPUShared != nil {
+					t.Errorf("expected IsGPUShared=nil, got %v", *alloc.GPUAllocation.IsGPUShared)
+				}
+				return
+			}
+
+			if !ok || alloc.GPUAllocation == nil || alloc.GPUAllocation.IsGPUShared == nil {
+				t.Fatalf("expected GPUAllocation.IsGPUShared=%v, got nil", *c.expectShared)
+			}
+			if *alloc.GPUAllocation.IsGPUShared != *c.expectShared {
+				t.Errorf("expected IsGPUShared=%v, got %v", *c.expectShared, *alloc.GPUAllocation.IsGPUShared)
+			}
+		})
+	}
+}
+
 func TestCalculateStartAndEnd(t *testing.T) {
 	testCases := map[string]struct {
 		resolution    time.Duration // User defined config when querying Prometheus
