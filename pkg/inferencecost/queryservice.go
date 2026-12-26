@@ -142,8 +142,13 @@ func (qs *QueryService) query(ctx context.Context, req *QueryRequest) (*Inferenc
 // computeStep computes inference costs for a single sub-window, projects to
 // the requested cost basis, applies filters, and aggregates.
 func (qs *QueryService) computeStep(ctx context.Context, req *QueryRequest, win opencost.Window) (*InferenceCostSet, error) {
-	// Collect raw metrics for this sub-window.
-	metrics, err := qs.collector.CollectMetrics(ctx, *win.Start(), *win.End())
+	// Usage-only requests do not need node inventory. Keep this choice local
+	// to the request because the runner and other requests share the collector.
+	collector := *qs.collector
+	if req.CostBasis == CostBasisUsage {
+		collector.idleQuerier = nil
+	}
+	metrics, err := collector.CollectMetrics(ctx, *win.Start(), *win.End())
 	if err != nil {
 		return nil, fmt.Errorf("collecting metrics: %w", err)
 	}
