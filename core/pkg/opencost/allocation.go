@@ -212,12 +212,12 @@ func (lba *LbAllocation) SanitizeNaN() {
 	if lba == nil {
 		return
 	}
-	if math.IsNaN(lba.Cost) {
-		log.DedupedWarningf(5, "LBAllocation: Unexpected NaN found for Cost service:%s", lba.Service)
+	if math.IsNaN(lba.Cost) || math.IsInf(lba.Cost, 0) {
+		log.DedupedWarningf(5, "LBAllocation: Unexpected NaN or Inf found for Cost service:%s", lba.Service)
 		lba.Cost = 0
 	}
-	if math.IsNaN(lba.Hours) {
-		log.DedupedWarningf(5, "LBAllocation: Unexpected NaN found for Hours service:%s", lba.Service)
+	if math.IsNaN(lba.Hours) || math.IsInf(lba.Hours, 0) {
+		log.DedupedWarningf(5, "LBAllocation: Unexpected NaN or Inf found for Hours service:%s", lba.Service)
 		lba.Hours = 0
 	}
 }
@@ -289,16 +289,16 @@ func (r *RawAllocationOnlyData) SanitizeNaN() {
 	if r == nil {
 		return
 	}
-	if math.IsNaN(r.CPUCoreUsageMax) {
-		log.DedupedWarningf(5, "RawAllocationOnlyData: Unexpected NaN found for CPUCoreUsageMax")
+	if math.IsNaN(r.CPUCoreUsageMax) || math.IsInf(r.CPUCoreUsageMax, 0) {
+		log.DedupedWarningf(5, "RawAllocationOnlyData: Unexpected NaN or Inf found for CPUCoreUsageMax")
 		r.CPUCoreUsageMax = 0
 	}
-	if math.IsNaN(r.RAMBytesUsageMax) {
-		log.DedupedWarningf(5, "RawAllocationOnlyData: Unexpected NaN found for RAMBytesUsageMax")
+	if math.IsNaN(r.RAMBytesUsageMax) || math.IsInf(r.RAMBytesUsageMax, 0) {
+		log.DedupedWarningf(5, "RawAllocationOnlyData: Unexpected NaN or Inf found for RAMBytesUsageMax")
 		r.RAMBytesUsageMax = 0
 	}
-	if r.GPUUsageMax != nil && math.IsNaN(*r.GPUUsageMax) {
-		log.DedupedWarningf(5, "RawAllocationOnlyData: Unexpected NaN found for GPUUsageMax")
+	if r.GPUUsageMax != nil && (math.IsNaN(*r.GPUUsageMax) || math.IsInf(*r.GPUUsageMax, 0)) {
+		log.DedupedWarningf(5, "RawAllocationOnlyData: Unexpected NaN or Inf found for GPUUsageMax")
 		r.GPUUsageMax = nil
 	}
 }

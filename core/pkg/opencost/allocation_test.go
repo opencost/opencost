@@ -4272,3 +4272,28 @@ func TestAllocation_Add_GPUIdentity(t *testing.T) {
 		t.Errorf("Allocation.Add changed its receiver's GPUAllocation: %+v", a.GPUAllocation)
 	}
 }
+
+func TestLbAndRawAllocation_SanitizeNaN_Inf(t *testing.T) {
+	posInf := math.Inf(1)
+	negInf := math.Inf(-1)
+
+	lba := &LbAllocation{
+		Service: "svc-a",
+		Cost:    posInf,
+		Hours:   negInf,
+	}
+	lba.SanitizeNaN()
+	if lba.Cost != 0 || lba.Hours != 0 {
+		t.Fatalf("expected LbAllocation ±Inf fields to be sanitized to 0, got cost=%v hours=%v", lba.Cost, lba.Hours)
+	}
+
+	raw := &RawAllocationOnlyData{
+		CPUCoreUsageMax:  posInf,
+		RAMBytesUsageMax: negInf,
+		GPUUsageMax:      &posInf,
+	}
+	raw.SanitizeNaN()
+	if raw.CPUCoreUsageMax != 0 || raw.RAMBytesUsageMax != 0 || raw.GPUUsageMax != nil {
+		t.Fatalf("expected RawAllocationOnlyData ±Inf fields to be sanitized, got cpu=%v ram=%v gpu=%v", raw.CPUCoreUsageMax, raw.RAMBytesUsageMax, raw.GPUUsageMax)
+	}
+}
