@@ -234,6 +234,26 @@ func TestCalculator_CacheSavingsFraction(t *testing.T) {
 	}
 }
 
+func TestCalculator_CacheSavingsFractionWithZeroCosts(t *testing.T) {
+	m := &InferenceCost{
+		PromptTokens:         100,
+		GenerationTokens:     10,
+		TotalTokens:          110,
+		CachedTokens:         40,
+		EffectiveInputTokens: 60,
+		CacheConfigKnown:     true,
+		PrefixCachingEnabled: true,
+	}
+	newCalc(defaultConfig()).CalculateCosts([]*InferenceCost{m})
+
+	if !floatEq(m.CacheSavingsFraction, 0.4) {
+		t.Errorf("CacheSavingsFraction want 0.4, got %f", m.CacheSavingsFraction)
+	}
+	if m.AllocationMethod != "" {
+		t.Errorf("expected no allocation method for zero costs, got %q", m.AllocationMethod)
+	}
+}
+
 func TestCalculator_CacheCorrection_Disabled_WhenConfigUnknown(t *testing.T) {
 	cfg := &Config{
 		AllocationMode:            AllocationModeComputeTime,
