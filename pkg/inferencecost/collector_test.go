@@ -209,6 +209,36 @@ func TestCollector_UsageCost_ExcludesIdle(t *testing.T) {
 	}
 }
 
+func TestCollector_UsageCost_ExcludesSharedInfrastructure(t *testing.T) {
+	end := time.Now()
+	start := end.Add(-time.Hour)
+	model := makeAllocation("worker", 4, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "demo"}, "ns")
+	model.GPUAllocation = &opencost.GPUAllocation{GPUUsageAverage: gpuUsage(0.25)}
+	gateway := makeAllocation("gateway", 0, 6, 0, 0, 0, 0, map[string]string{"llm_d_ai_inference_shared": "true"}, "ns")
+	model.Properties.Cluster = "cluster"
+	gateway.Properties.Cluster = "cluster"
+	set := opencost.NewAllocationSet(start, end, model, gateway)
+	c := &Collector{
+		config:            baseConfig(),
+		allocationQuerier: &mockQuerier{sets: []*opencost.AllocationSet{set, set.Clone()}},
+	}
+
+	costs, err := c.queryAllocationCosts(context.Background(), start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := costs[modelNamespaceKey("demo", "ns")]
+	if len(costs) != 1 || result == nil {
+		t.Fatalf("expected only model demo in ns, got %v", costs)
+	}
+	if !floatEq(result.allocationTotalCost, 10) {
+		t.Errorf("allocation cost = %v, want 10 including the gateway", result.allocationTotalCost)
+	}
+	if !floatEq(result.usageTotalCost, 1) {
+		t.Errorf("usage cost = %v, want 1 for 25%% GPU usage", result.usageTotalCost)
+	}
+}
+
 // makeAllocationWithUtilisation creates an Allocation with both cost and
 // utilisation fields set, for testing the usage cost scaling path.
 // Pass nil for gpuUsageAverage to omit the GPUAllocation entirely (no GPU metric available).
