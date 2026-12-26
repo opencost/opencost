@@ -137,6 +137,111 @@ func TestApplyGPUHelpers_PodUIDKeys(t *testing.T) {
 	}
 }
 
+func TestApplyGPUHelpers_ExplicitPodUID(t *testing.T) {
+	a := newPodKey("cluster1", "namespace1", "pod1 uid-a")
+	b := newPodKey("cluster1", "namespace1", "pod1 uid-b")
+	byName := map[podKey][]podKey{podKey1: {a, b}}
+	apply := func(pods map[podKey]*pod, keys map[podKey][]podKey, uid string, usage float64) {
+		labels := map[string]any{
+			"cluster_id": "cluster1", "namespace": "namespace1", "pod": "pod1",
+			"container": "container1", "pod_uid": uid, "UUID": "GPU-" + uid,
+		}
+		avg := source.NewQueryResult(labels, gpuTestData(usage), nil)
+		maxUsage := source.NewQueryResult(labels, gpuTestData(usage+0.1), nil)
+		applyGPUUsageAvg(pods, []*source.GPUsUsageAvgResult{source.DecodeGPUsUsageAvgResult(avg)}, keys)
+		applyGPUUsageMax(pods, []*source.GPUsUsageMaxResult{source.DecodeGPUsUsageMaxResult(maxUsage)}, keys)
+		applyGPUInfo(pods, []*source.GPUInfoResult{source.DecodeGPUInfoResult(avg)}, keys)
+	}
+	check := func(t *testing.T, p *pod, uid string, usage float64) {
+		t.Helper()
+		alloc := p.Allocations["container1"]
+		if alloc == nil || alloc.GPUAllocation == nil || alloc.RawAllocationOnly == nil {
+			t.Fatalf("missing GPU data for %s", p.Key)
+		}
+		assertFloatPtr(t, "GPUUsageAverage", alloc.GPUAllocation.GPUUsageAverage, usage)
+		assertFloatPtr(t, "GPUUsageMax", alloc.RawAllocationOnly.GPUUsageMax, usage+0.1)
+		if got := alloc.GPUAllocation.GPUUUID; got != "GPU-"+uid {
+			t.Errorf("%s: got GPU UUID %q, want GPU-%s", p.Key, got, uid)
+		}
+	}
+
+	t.Run("reused pod name", func(t *testing.T) {
+		pods := map[podKey]*pod{a: newGPUTestPod(a, time.Hour), b: newGPUTestPod(b, time.Hour)}
+		apply(pods, byName, "uid-a", 0.2)
+		apply(pods, byName, "uid-b", 0.8)
+		check(t, pods[a], "uid-a", 0.2)
+		check(t, pods[b], "uid-b", 0.8)
+	})
+	t.Run("unknown UID", func(t *testing.T) {
+		pods := map[podKey]*pod{a: newGPUTestPod(a, time.Hour)}
+		apply(pods, byName, "uid-c", 0.8)
+		if len(pods[a].Allocations) != 0 {
+			t.Error("a different pod received GPU data")
+		}
+	})
+	t.Run("UID ingestion disabled", func(t *testing.T) {
+		pods := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, time.Hour)}
+		apply(pods, nil, "uid-b", 0.8)
+		check(t, pods[podKey1], "uid-b", 0.8)
+	})
+}
+
+func TestApplyGPUReservations_ExplicitPodUID(t *testing.T) {
+	a := newPodKey("cluster1", "namespace1", "pod1 uid-a")
+	b := newPodKey("cluster1", "namespace1", "pod1 uid-b")
+	byName := map[podKey][]podKey{podKey1: {a, b}}
+	sample := func(uid, resource string, value float64) *source.QueryResult {
+		return source.NewQueryResult(map[string]any{
+			"cluster_id": "cluster1", "namespace": "namespace1", "pod": "pod1",
+			"container": "container1", "uid": uid, "resource": resource,
+		}, gpuTestData(value), nil)
+	}
+
+	for _, metric := range []string{"allocated", "requested"} {
+		t.Run(metric, func(t *testing.T) {
+			pods := map[podKey]*pod{a: newGPUTestPod(a, time.Hour), b: newGPUTestPod(b, 2*time.Hour)}
+			first := sample("uid-a", "nvidia_com_gpu", 1)
+			second := sample("uid-b", "nvidia_com_gpu", 4)
+			if metric == "allocated" {
+				applyGPUsAllocated(pods, nil, []*source.GPUsAllocatedResult{
+					source.DecodeGPUsAllocatedResult(first), source.DecodeGPUsAllocatedResult(second),
+				}, byName)
+			} else {
+				applyGPUsAllocated(pods, []*source.GPUsRequestedResult{
+					source.DecodeGPUsRequestedResult(first), source.DecodeGPUsRequestedResult(second),
+				}, nil, byName)
+			}
+			for key, count := range map[podKey]float64{a: 1, b: 4} {
+				alloc := pods[key].Allocations["container1"]
+				if alloc == nil || alloc.GPUAllocation == nil {
+					t.Fatalf("missing GPU allocation for %s", key)
+				}
+				assertFloatPtr(t, "GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, count)
+				if want := count * pods[key].End.Sub(pods[key].Start).Hours(); alloc.GPUHours != want {
+					t.Errorf("%s: got %g GPU hours, want %g", key, alloc.GPUHours, want)
+				}
+			}
+		})
+	}
+
+	t.Run("shared and dedicated", func(t *testing.T) {
+		pods := map[podKey]*pod{a: newGPUTestPod(a, time.Hour), b: newGPUTestPod(b, time.Hour)}
+		applyGPUUsageShared(pods, []*source.IsGPUSharedResult{
+			source.DecodeIsGPUSharedResult(sample("uid-a", "nvidia_com_gpu_shared", 1)),
+			source.DecodeIsGPUSharedResult(sample("uid-b", "nvidia_com_gpu", 1)),
+		}, byName)
+		for key, want := range map[podKey]bool{a: true, b: false} {
+			alloc := pods[key].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil || alloc.GPUAllocation.IsGPUShared == nil {
+				t.Fatalf("missing GPU sharing flag for %s", key)
+			}
+			if got := *alloc.GPUAllocation.IsGPUShared; got != want {
+				t.Errorf("%s: got IsGPUShared=%t, want %t", key, got, want)
+			}
+		}
+	})
+}
+
 func TestApplyGPUUsageAvg(t *testing.T) {
 	t.Run("new container", func(t *testing.T) {
 		podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
