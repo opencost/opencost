@@ -557,6 +557,7 @@ func TestApplyGPUUsageSharedRequestCounts(t *testing.T) {
 		{"zero dedicated request ignored", "nvidia.com/gpu", []*util.Vector{{Value: 0}}, nil},
 		{"zero shared request ignored", "nvidia.com/gpu.shared", []*util.Vector{{Value: 0}}, nil},
 		{"empty data slice ignored safely", "nvidia.com/gpu", []*util.Vector{}, nil},
+		{"nil first vector ignored safely", "nvidia.com/gpu", []*util.Vector{nil}, nil},
 	}
 
 	for _, c := range cases {
