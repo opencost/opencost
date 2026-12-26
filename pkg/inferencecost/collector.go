@@ -216,20 +216,14 @@ func (c *Collector) queryAllocationCostsWithoutIdle(ctx context.Context, start, 
 		return nil, err
 	}
 
-	// Create a filter to match shared infrastructure allocations by label
-	// Even though we're not sharing costs (ShareSplit: ShareNone), we still need
-	// the Share filter to identify and separate shared infra allocations from
-	// regular allocations, preventing them from aggregating into __unallocated__
-	shareFilter := ops.Eq(
-		ops.WithKey(allocation.FieldLabel, c.config.SharedInfraLabel),
-		c.config.SharedInfraLabelValue,
-	)
-
+	// A Share matcher redistributes costs even with ShareSplit set to ShareNone.
+	// Filter shared infrastructure out of the usage query before grouping by model.
 	opts := &opencost.AllocationAggregationOptions{
-		ShareIdle:    opencost.ShareNone,
-		ShareSplit:   opencost.ShareNone,
-		Share:        shareFilter,
-		SharedLabels: map[string][]string{c.config.SharedInfraLabel: {c.config.SharedInfraLabelValue}},
+		ShareIdle: opencost.ShareNone,
+		Filter: ops.NotEq(
+			ops.WithKey(allocation.FieldLabel, c.config.SharedInfraLabel),
+			c.config.SharedInfraLabelValue,
+		),
 	}
 
 	aggregateBy := []string{"label:" + c.config.ModelLabel}
