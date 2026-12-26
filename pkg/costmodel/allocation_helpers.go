@@ -677,7 +677,7 @@ func applyRAMBytesUsedMax(podMap map[podKey]*pod, resRAMBytesUsedMax []*source.R
 	}
 }
 
-// gpuMetricPods matches a DCGM sample to the pod that produced it. Only
+// gpuMetricPods matches a GPU metric to the pod that produced it. Only
 // samples without a UID can apply to multiple lifetimes of the same pod name.
 func gpuMetricPods(podMap map[podKey]*pod, podUIDKeyMap map[podKey][]podKey, key podKey, uid string) []*pod {
 	if p, ok := podMap[key]; ok {
@@ -770,23 +770,7 @@ func applyGPUUsageShared(podMap map[podKey]*pod, resIsGPUShared []*source.IsGPUS
 			continue
 		}
 
-		var pods []*pod
-		if thisPod, ok := podMap[key]; !ok {
-			if uidKeys, ok := podUIDKeyMap[key]; ok {
-				for _, uidKey := range uidKeys {
-					thisPod, ok = podMap[uidKey]
-					if ok {
-						pods = append(pods, thisPod)
-					}
-				}
-			} else {
-				continue
-			}
-		} else {
-			pods = []*pod{thisPod}
-		}
-
-		for _, thisPod := range pods {
+		for _, thisPod := range gpuMetricPods(podMap, podUIDKeyMap, key, res.UID) {
 			container := res.Container
 			if container == "" {
 				log.DedupedWarningf(10, "CostModel.ComputeAllocation: GPU is shared query result missing 'container': %s", key)
@@ -877,24 +861,7 @@ func applyGPUsAllocated(podMap map[podKey]*pod, resGPUsRequested []*source.GPUsR
 			continue
 		}
 
-		var pods []*pod
-		if thisPod, ok := podMap[key]; !ok {
-			if uidKeys, ok := podUIDKeyMap[key]; ok {
-				for _, uidKey := range uidKeys {
-					thisPod, ok = podMap[uidKey]
-					if ok {
-						pods = append(pods, thisPod)
-					}
-				}
-			} else {
-				continue
-			}
-		} else {
-			pods = []*pod{thisPod}
-		}
-
-		for _, thisPod := range pods {
-
+		for _, thisPod := range gpuMetricPods(podMap, podUIDKeyMap, key, res.UID) {
 			if _, ok := thisPod.Allocations[container]; !ok {
 				thisPod.appendContainer(container)
 			}
