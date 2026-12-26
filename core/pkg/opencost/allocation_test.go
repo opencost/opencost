@@ -4130,6 +4130,9 @@ func TestAllocation_GPUUsageAvailable(t *testing.T) {
 		"series present and reading zero": {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(0))}, want: true},
 		"series covering part of window":  {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(0.25))}, want: true},
 		"series present and full":         {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(1))}, want: true},
+		"series present but NaN":          {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(math.NaN()))}, want: false},
+		"series present but +Inf":         {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(math.Inf(1)))}, want: false},
+		"series present but -Inf":         {alloc: &Allocation{GPUCost: 10, GPUAllocation: gpu(f(1), f(math.Inf(-1)))}, want: false},
 	}
 
 	for name, tc := range cases {
