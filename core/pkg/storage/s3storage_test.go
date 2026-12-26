@@ -1,7 +1,16 @@
 package storage
 
 import (
+	"crypto/md5"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 )
@@ -94,5 +103,60 @@ func TestSetGetObjectRange(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+// TestS3Storage_StatSendsSSECKey checks that Exists and Stat send the SSE-C key,
+// which S3 requires on HEAD requests for objects stored with a customer key.
+func TestS3Storage_StatSendsSSECKey(t *testing.T) {
+	key := []byte(strings.Repeat("k", 32))
+	sum := md5.Sum(key)
+	keyMD5 := base64.StdEncoding.EncodeToString(sum[:])
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Amz-Server-Side-Encryption-Customer-Key-Md5") != keyMD5 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Length", "5")
+		w.Header().Set("ETag", `"x"`)
+		w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	keyFile := filepath.Join(t.TempDir(), "sse-c.key")
+	if err := os.WriteFile(keyFile, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s3, err := NewS3Storage([]byte(fmt.Sprintf(`
+bucket: opencost
+endpoint: %s
+region: us-east-1
+access_key: test
+secret_key: test
+http_config:
+  insecure_skip_verify: true
+sse_config:
+  type: SSE-C
+  encryption_key: %s
+`, strings.TrimPrefix(srv.URL, "https://"), keyFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exists, err := s3.Exists("object")
+	if err != nil {
+		t.Errorf("Exists: unexpected error: %v", err)
+	} else if !exists {
+		t.Errorf("Exists = false, want true")
+	}
+
+	info, err := s3.Stat("object")
+	if err != nil {
+		t.Fatalf("Stat: unexpected error: %v", err)
+	}
+	if info.Size != 5 {
+		t.Errorf("Stat size = %d, want 5", info.Size)
 	}
 }
