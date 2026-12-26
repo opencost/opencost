@@ -1,11 +1,14 @@
 package ibm
 
 import (
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/IBM/platform-services-go-sdk/usagereportsv4"
 	"github.com/opencost/opencost/core/pkg/opencost"
+	"github.com/opencost/opencost/pkg/cloud"
 )
 
 func TestMonthsOverlapping(t *testing.T) {
@@ -500,4 +503,68 @@ func TestCloudCostsFromInstanceCoversWholeProratedMonth(t *testing.T) {
 	if got := costs[0].Window.Start().UTC(); !got.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("first day = %s, want 2026-10-01", got.Format("2006-01-02"))
 	}
+}
+
+func TestUsageIntegrationStatusTransitions(t *testing.T) {
+	ui := &UsageIntegration{
+		UsageConfiguration: UsageConfiguration{AccountID: "acct"},
+		clientFactory: func() (*usagereportsv4.UsageReportsV4, error) {
+			return nil, errors.New("client init failed")
+		},
+	}
+
+	if got := ui.GetStatus(); got != cloud.InitialStatus {
+		t.Fatalf("initial GetStatus() = %q, want %q", got, cloud.InitialStatus)
+	}
+
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	if _, err := ui.GetCloudCost(start, end); err == nil {
+		t.Fatal("expected error from GetCloudCost when clientFactory fails")
+	}
+	if got := ui.GetStatus(); got != cloud.FailedConnection {
+		t.Fatalf("GetStatus() after error = %q, want %q", got, cloud.FailedConnection)
+	}
+	if got := ui.RefreshStatus(); got != cloud.FailedConnection {
+		t.Fatalf("RefreshStatus() after error = %q, want %q", got, cloud.FailedConnection)
+	}
+}
+
+func TestUsageIntegrationConnectionStatusConcurrentAccess(t *testing.T) {
+	ui := &UsageIntegration{
+		UsageConfiguration: UsageConfiguration{AccountID: "acct"},
+		clientFactory: func() (*usagereportsv4.UsageReportsV4, error) {
+			return nil, errors.New("boom")
+		},
+	}
+
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				_, _ = ui.GetCloudCost(start, end)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				s := ui.GetStatus()
+				if s != cloud.InitialStatus && s != cloud.FailedConnection {
+					t.Errorf("unexpected GetStatus() = %q", s)
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				_ = ui.RefreshStatus()
+			}
+		}()
+	}
+	wg.Wait()
 }

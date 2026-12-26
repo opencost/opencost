@@ -3,6 +3,7 @@ package ibm
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IBM/platform-services-go-sdk/usagereportsv4"
@@ -32,6 +33,7 @@ import (
 // UsageIntegration ingests IBM Cloud Usage Reports into CloudCost.
 type UsageIntegration struct {
 	UsageConfiguration
+	statusMu         sync.RWMutex
 	ConnectionStatus cloud.ConnectionStatus
 	clientFactory    func() (*usagereportsv4.UsageReportsV4, error)
 }
@@ -43,7 +45,7 @@ func (ui *UsageIntegration) GetCloudCost(start, end time.Time) (*opencost.CloudC
 func (ui *UsageIntegration) getCloudCost(start, end, asOf time.Time) (*opencost.CloudCostSetRange, error) {
 	client, err := ui.usageReportsClient()
 	if err != nil {
-		ui.ConnectionStatus = cloud.FailedConnection
+		ui.setConnectionStatus(cloud.FailedConnection)
 		return nil, fmt.Errorf("getting IBM usage reports client: %w", err)
 	}
 
@@ -67,14 +69,14 @@ func (ui *UsageIntegration) getCloudCost(start, end, asOf time.Time) (*opencost.
 
 		pager, err := client.NewGetResourceUsageAccountPager(options)
 		if err != nil {
-			ui.ConnectionStatus = cloud.FailedConnection
+			ui.setConnectionStatus(cloud.FailedConnection)
 			return nil, fmt.Errorf("creating usage pager for %s: %w", month, err)
 		}
 
 		for pager.HasNext() {
 			page, err := pager.GetNext()
 			if err != nil {
-				ui.ConnectionStatus = cloud.FailedConnection
+				ui.setConnectionStatus(cloud.FailedConnection)
 				return nil, fmt.Errorf("querying IBM resource usage for %s: %w", month, err)
 			}
 			for _, item := range page {
@@ -90,13 +92,23 @@ func (ui *UsageIntegration) getCloudCost(start, end, asOf time.Time) (*opencost.
 		}
 	}
 
-	if itemsSeen == 0 && ui.ConnectionStatus != cloud.SuccessfulConnection {
-		ui.ConnectionStatus = cloud.MissingData
+	if itemsSeen == 0 {
+		ui.statusMu.Lock()
+		if ui.ConnectionStatus != cloud.SuccessfulConnection {
+			ui.ConnectionStatus = cloud.MissingData
+		}
+		ui.statusMu.Unlock()
 		return ccsr, nil
 	}
 
-	ui.ConnectionStatus = cloud.SuccessfulConnection
+	ui.setConnectionStatus(cloud.SuccessfulConnection)
 	return ccsr, nil
+}
+
+func (ui *UsageIntegration) setConnectionStatus(status cloud.ConnectionStatus) {
+	ui.statusMu.Lock()
+	defer ui.statusMu.Unlock()
+	ui.ConnectionStatus = status
 }
 
 func (ui *UsageIntegration) usageReportsClient() (*usagereportsv4.UsageReportsV4, error) {
@@ -107,14 +119,19 @@ func (ui *UsageIntegration) usageReportsClient() (*usagereportsv4.UsageReportsV4
 }
 
 func (ui *UsageIntegration) GetStatus() cloud.ConnectionStatus {
-	if ui.ConnectionStatus.String() == "" {
-		ui.ConnectionStatus = cloud.InitialStatus
+	ui.statusMu.RLock()
+	status := ui.ConnectionStatus
+	ui.statusMu.RUnlock()
+	if status.String() == "" {
+		return cloud.InitialStatus
 	}
-	return ui.ConnectionStatus
+	return status
 }
 
 func (ui *UsageIntegration) RefreshStatus() cloud.ConnectionStatus {
 	log.Warn("status refresh is not supported for the IBM Cloud provider")
+	ui.statusMu.RLock()
+	defer ui.statusMu.RUnlock()
 	return ui.ConnectionStatus
 }
 
