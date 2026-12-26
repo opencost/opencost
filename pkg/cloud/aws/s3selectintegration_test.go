@@ -200,7 +200,7 @@ func Test_s3RowToCloudCost(t *testing.T) {
 					KubernetesPercent: 0,
 				},
 				AmortizedNetCost: opencost.CostMetric{
-					Cost:              1,
+					Cost:              2,
 					KubernetesPercent: 0,
 				},
 				InvoicedCost: opencost.CostMetric{

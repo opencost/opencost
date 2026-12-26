@@ -105,28 +105,13 @@ func (s3si *S3SelectIntegration) GetCloudCost(
 		S3SelectListCost,
 	}
 
-	if _, ok := allColumns[S3SelectNetCost]; ok {
-		selectColumns = append(selectColumns, S3SelectNetCost)
-	}
-
-	// Check for Reservation columns in CUR and query if available
-
-	if _, ok := allColumns[S3SelectRICost]; ok {
-		selectColumns = append(selectColumns, S3SelectRICost)
-	}
-
-	if _, ok := allColumns[S3SelectNetRICost]; ok {
-		selectColumns = append(selectColumns, S3SelectNetRICost)
-	}
-
-	// Check for Savings Plan Columns in CUR and query if available
-
-	if _, ok := allColumns[S3SelectSPCost]; ok {
-		selectColumns = append(selectColumns, S3SelectSPCost)
-	}
-
-	if _, ok := allColumns[S3SelectNetSPCost]; ok {
-		selectColumns = append(selectColumns, S3SelectNetSPCost)
+	// Add the net and amortized cost columns that this CUR has. Headers are bare column names, while the
+	// constants are query expressions.
+	for _, column := range []string{S3SelectNetCost, S3SelectRICost, S3SelectNetRICost, S3SelectSPCost, S3SelectNetSPCost} {
+		header := strings.TrimSuffix(strings.TrimPrefix(column, `s."`), `"`)
+		if _, ok := allColumns[header]; ok {
+			selectColumns = append(selectColumns, column)
+		}
 	}
 
 	// Determine which columns are user-defined tags and add those to the list
@@ -257,9 +242,9 @@ func s3RowToCloudCost(row []string, columnIndexes map[string]int, userLabelColum
 		}
 	}
 
-	// Get net cost if available
+	// Get net cost if available. The optional cost columns are empty on lines they do not apply to.
 	netCost = listCost
-	if _, ok := columnIndexes[S3SelectNetCost]; ok {
+	if GetCSVRowValue(row, columnIndexes, S3SelectNetCost) != "" {
 		netCost, err = GetCSVRowValueFloat(row, columnIndexes, S3SelectNetCost)
 		if err != nil {
 			return nil, err
@@ -268,16 +253,16 @@ func s3RowToCloudCost(row []string, columnIndexes map[string]int, userLabelColum
 
 	// If there is a reservation_reservation_a_r_n on the line item use the awsRIPricingSUMColumn as cost
 	amortizedCost = listCost
-	amortizedNetCost = listCost
+	amortizedNetCost = netCost
 	if lineItemType == TypeDiscountedUsage {
-		if _, ok := columnIndexes[S3SelectRICost]; ok {
+		if GetCSVRowValue(row, columnIndexes, S3SelectRICost) != "" {
 			amortizedCost, err = GetCSVRowValueFloat(row, columnIndexes, S3SelectRICost)
 			if err != nil {
 				return nil, err
 			}
 			amortizedNetCost = amortizedCost
 		}
-		if _, ok := columnIndexes[S3SelectNetRICost]; ok {
+		if GetCSVRowValue(row, columnIndexes, S3SelectNetRICost) != "" {
 			amortizedNetCost, err = GetCSVRowValueFloat(row, columnIndexes, S3SelectNetRICost)
 			if err != nil {
 				return nil, err
@@ -285,14 +270,14 @@ func s3RowToCloudCost(row []string, columnIndexes map[string]int, userLabelColum
 		}
 		// If there is a lineItemType of SavingsPlanCoveredUsage use the awsSPPricingSUMColumn
 	} else if lineItemType == TypeSavingsPlanCoveredUsage {
-		if _, ok := columnIndexes[S3SelectSPCost]; ok {
+		if GetCSVRowValue(row, columnIndexes, S3SelectSPCost) != "" {
 			amortizedCost, err = GetCSVRowValueFloat(row, columnIndexes, S3SelectSPCost)
 			if err != nil {
 				return nil, err
 			}
 			amortizedNetCost = amortizedCost
 		}
-		if _, ok := columnIndexes[S3SelectNetSPCost]; ok {
+		if GetCSVRowValue(row, columnIndexes, S3SelectNetSPCost) != "" {
 			amortizedNetCost, err = GetCSVRowValueFloat(row, columnIndexes, S3SelectNetSPCost)
 			if err != nil {
 				return nil, err
