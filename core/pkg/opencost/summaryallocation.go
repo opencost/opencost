@@ -222,12 +222,15 @@ func (sa *SummaryAllocation) Add(that *SummaryAllocation) error {
 
 	// Sum all cumulative cost fields
 	sa.CPUCost += that.CPUCost
+	sa.CPUCostIdle += that.CPUCostIdle
 	sa.ExternalCost += that.ExternalCost
 	sa.GPUCost += that.GPUCost
+	sa.GPUCostIdle += that.GPUCostIdle
 	sa.LoadBalancerCost += that.LoadBalancerCost
 	sa.NetworkCost += that.NetworkCost
 	sa.PVCost += that.PVCost
 	sa.RAMCost += that.RAMCost
+	sa.RAMCostIdle += that.RAMCostIdle
 	sa.SharedCost += that.SharedCost
 
 	sa.Efficiency = sa.TotalEfficiency()
@@ -245,9 +248,11 @@ func (sa *SummaryAllocation) Clone() *SummaryAllocation {
 		CPUCoreLimitAverage:    sa.CPUCoreLimitAverage,
 		CPUCoreUsageAverage:    sa.CPUCoreUsageAverage,
 		CPUCost:                sa.CPUCost,
+		CPUCostIdle:            sa.CPUCostIdle,
 		GPURequestAverage:      sa.GPURequestAverage,
 		GPUUsageAverage:        sa.GPUUsageAverage,
 		GPUCost:                sa.GPUCost,
+		GPUCostIdle:            sa.GPUCostIdle,
 		NetworkCost:            sa.NetworkCost,
 		LoadBalancerCost:       sa.LoadBalancerCost,
 		PVCost:                 sa.PVCost,
@@ -255,6 +260,7 @@ func (sa *SummaryAllocation) Clone() *SummaryAllocation {
 		RAMBytesLimitAverage:   sa.RAMBytesLimitAverage,
 		RAMBytesUsageAverage:   sa.RAMBytesUsageAverage,
 		RAMCost:                sa.RAMCost,
+		RAMCostIdle:            sa.RAMCostIdle,
 		SharedCost:             sa.SharedCost,
 		ExternalCost:           sa.ExternalCost,
 		Efficiency:             sa.Efficiency,
@@ -313,6 +319,10 @@ func (sa *SummaryAllocation) Equal(that *SummaryAllocation) bool {
 		return false
 	}
 
+	if sa.CPUCostIdle != that.CPUCostIdle {
+		return false
+	}
+
 	if sa.GPURequestAverage != that.GPURequestAverage {
 		return false
 	}
@@ -322,6 +332,10 @@ func (sa *SummaryAllocation) Equal(that *SummaryAllocation) bool {
 	}
 
 	if sa.GPUCost != that.GPUCost {
+		return false
+	}
+
+	if sa.GPUCostIdle != that.GPUCostIdle {
 		return false
 	}
 
@@ -350,6 +364,10 @@ func (sa *SummaryAllocation) Equal(that *SummaryAllocation) bool {
 	}
 
 	if sa.RAMCost != that.RAMCost {
+		return false
+	}
+
+	if sa.RAMCostIdle != that.RAMCostIdle {
 		return false
 	}
 
