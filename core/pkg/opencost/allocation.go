@@ -1101,7 +1101,8 @@ func (a *Allocation) GPUUsageAvailable() bool {
 	if a == nil || a.GPUAllocation == nil {
 		return false
 	}
-	return a.GPUAllocation.GPUUsageAverage != nil
+	v := a.GPUAllocation.GPUUsageAverage
+	return v != nil && !math.IsNaN(*v) && !math.IsInf(*v, 0)
 }
 
 // TotalEfficiency is the cost-weighted average of CPU and RAM efficiency. If
