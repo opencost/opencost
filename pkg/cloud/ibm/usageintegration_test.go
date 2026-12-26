@@ -32,6 +32,65 @@ func TestMonthsOverlappingSameMonth(t *testing.T) {
 	}
 }
 
+func TestMonthHelpersNormalizeNonUTCTimestamps(t *testing.T) {
+	est := time.FixedZone("EST", -5*3600)
+	ist := time.FixedZone("IST", 5*3600+30*60)
+
+	tests := []struct {
+		name           string
+		start, end     time.Time
+		wantMonths     []string
+		wantRangeStart time.Time
+		wantRangeEnd   time.Time
+	}{
+		{
+			name:           "negative offset crossing into next UTC month",
+			start:          time.Date(2026, 1, 31, 23, 0, 0, 0, est), // 2026-02-01T04:00:00Z
+			end:            time.Date(2026, 2, 1, 23, 0, 0, 0, est),  // 2026-02-02T04:00:00Z
+			wantMonths:     []string{"2026-02"},
+			wantRangeStart: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+			wantRangeEnd:   time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:           "positive offset end still in prior UTC month",
+			start:          time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			end:            time.Date(2026, 2, 1, 0, 0, 0, 0, ist), // 2026-01-31T18:30:00Z
+			wantMonths:     []string{"2026-01"},
+			wantRangeStart: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			wantRangeEnd:   time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:           "non-UTC end landing exactly on UTC month boundary",
+			start:          time.Date(2026, 1, 1, 5, 30, 0, 0, ist), // 2026-01-01T00:00:00Z
+			end:            time.Date(2026, 2, 1, 5, 30, 0, 0, ist), // 2026-02-01T00:00:00Z
+			wantMonths:     []string{"2026-01"},
+			wantRangeStart: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+			wantRangeEnd:   time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotMonths := monthsOverlapping(tt.start, tt.end)
+			if len(gotMonths) != len(tt.wantMonths) {
+				t.Fatalf("monthsOverlapping() = %v, want %v", gotMonths, tt.wantMonths)
+			}
+			for i := range tt.wantMonths {
+				if gotMonths[i] != tt.wantMonths[i] {
+					t.Errorf("monthsOverlapping()[%d] = %q, want %q", i, gotMonths[i], tt.wantMonths[i])
+				}
+			}
+
+			gotStart, gotEnd := monthRangeCovering(tt.start, tt.end)
+			if !gotStart.Equal(tt.wantRangeStart) || !gotEnd.Equal(tt.wantRangeEnd) {
+				t.Errorf("monthRangeCovering() = [%s, %s), want [%s, %s)",
+					gotStart.Format(time.RFC3339), gotEnd.Format(time.RFC3339),
+					tt.wantRangeStart.Format(time.RFC3339), tt.wantRangeEnd.Format(time.RFC3339))
+			}
+		})
+	}
+}
+
 func TestDaysInMonth(t *testing.T) {
 	if got := daysInMonth(2026, 2); got != 28 {
 		t.Errorf("Feb 2026 days = %d, want 28", got)

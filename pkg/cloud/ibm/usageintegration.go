@@ -302,6 +302,8 @@ func prorationDays(monthStart, asOf time.Time) int {
 // touches. It mirrors monthsOverlapping's exclusive-end convention: an end landing exactly on a
 // month boundary does not pull in that month.
 func monthRangeCovering(start, end time.Time) (time.Time, time.Time) {
+	start = start.UTC()
+	end = end.UTC()
 	rangeStart := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
 	lastMonth := time.Date(end.Year(), end.Month(), 1, 0, 0, 0, 0, time.UTC)
 	if end.Equal(lastMonth) {
@@ -315,6 +317,8 @@ func monthRangeCovering(start, end time.Time) (time.Time, time.Time) {
 }
 
 func monthsOverlapping(start, end time.Time) []string {
+	start = start.UTC()
+	end = end.UTC()
 	if !start.Before(end) {
 		return nil
 	}
