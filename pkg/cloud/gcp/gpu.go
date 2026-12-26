@@ -53,14 +53,28 @@ func NormalizeGPULabel(desc string) string {
 		return "nvidia-tesla-a100" // generic A100 → legacy
 	}
 
-	// --- Step 2: explicit substring mapping ---
+	// --- Step 2: H100 and H200, whose GKE labels carry the memory size ---
+	// Flex-start ("DWS Defined Duration") and calendar mode SKUs name the same GPUs and flex-start is also listed as
+	// OnDemand, at another price, so they are left out.
+	if !strings.Contains(d, "defined duration") && !strings.Contains(d, "calendar mode") {
+		switch {
+		case strings.Contains(d, "h100 80gb mega"), strings.Contains(d, "h100 80gb plus"): // both names are used for A3 Mega
+			return "nvidia-h100-mega-80gb"
+		case strings.Contains(d, "h100 80gb"):
+			return "nvidia-h100-80gb"
+		case strings.Contains(d, "h200 141gb"): // the SKU has no "Nvidia"
+			return "nvidia-h200-141gb"
+		}
+	}
+
+	// --- Step 3: explicit substring mapping ---
 	for key, model := range gpuSKUToGpuLabel {
 		if strings.Contains(d, key) {
 			return model
 		}
 	}
 
-	// --- Step 3: regex fallback (original OpenCost behavior) ---
+	// --- Step 4: regex fallback (original OpenCost behavior) ---
 	if match := nvidiaTeslaGPURegex.FindStringSubmatch(desc); len(match) == 2 {
 		return "nvidia-tesla-" + strings.ToLower(match[1])
 	}
