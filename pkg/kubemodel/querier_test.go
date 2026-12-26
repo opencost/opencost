@@ -70,6 +70,11 @@ func TestSnapResolution(t *testing.T) {
 			window:   opencost.NewClosedWindow(time.Time{}, time.Time{}.Add(90*time.Minute)),
 			expected: time.Hour,
 		},
+		{
+			name:     "24h window that does not start at midnight snaps to 1h",
+			window:   opencost.NewClosedWindow(time.Time{}.Add(7*time.Hour), time.Time{}.Add(31*time.Hour)),
+			expected: time.Hour,
+		},
 	}
 
 	for _, tc := range cases {
@@ -158,6 +163,26 @@ func TestQuerier_Query_DailyResolutionForFullDayWindow(t *testing.T) {
 	results, err := q.Query(window)
 	require.NoError(t, err)
 	require.Len(t, results, 1)
+}
+
+func TestQuerier_Query_FullDayDurationNotStartingAtMidnight(t *testing.T) {
+	store := storage.NewMemoryStorage()
+	q := NewQuerier(testAppName, testClusterID, store)
+
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	storeKMS(t, store, testAppName, testClusterID, timeutil.Day, opencost.NewClosedWindow(day, day.Add(timeutil.Day)))
+	for h := range 48 {
+		start := day.Add(time.Duration(h) * time.Hour)
+		storeKMS(t, store, testAppName, testClusterID, time.Hour, opencost.NewClosedWindow(start, start.Add(time.Hour)))
+	}
+
+	start := day.Add(7 * time.Hour)
+	end := start.Add(timeutil.Day)
+	results, err := q.Query(opencost.NewClosedWindow(start, end))
+	require.NoError(t, err)
+	require.Len(t, results, 24)
+	require.Equal(t, start, results[0].Window.Start)
+	require.Equal(t, end, results[len(results)-1].Window.End)
 }
 
 func TestQuerier_Query_TruncatesWindowToResolution(t *testing.T) {
