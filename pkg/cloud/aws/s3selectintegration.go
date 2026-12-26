@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/pkg/cloud"
@@ -79,10 +80,28 @@ func (s3si *S3SelectIntegration) GetCloudCost(
 	if err != nil {
 		return nil, err
 	}
+	for _, queryKey := range queryKeys {
+		if err := s3si.loadCloudCosts(ccsr, queryKey, start, end, client); err != nil {
+			return nil, err
+		}
+	}
+
+	return ccsr, nil
+}
+
+// loadCloudCosts adds the costs of one CUR object to ccsr. The query is built per object, because the
+// columns of a CUR can change from month to month.
+func (s3si *S3SelectIntegration) loadCloudCosts(
+	ccsr *opencost.CloudCostSetRange,
+	queryKey string,
+	start,
+	end time.Time,
+	client *s3.Client,
+) error {
 	// Acquire headers
-	headers, err := s3si.GetHeaders(queryKeys[0], client)
+	headers, err := s3si.GetHeaders(queryKey, client)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	allColumns := map[string]struct{}{}
@@ -152,12 +171,7 @@ func (s3si *S3SelectIntegration) GetCloudCost(
 			ccsr.LoadCloudCost(cc)
 		}
 	}
-	err = s3si.Query(query, queryKeys, client, processResults)
-	if err != nil {
-		return nil, err
-	}
-
-	return ccsr, nil
+	return s3si.Query(query, []string{queryKey}, client, processResults)
 }
 
 // s3SelectTagColumns returns the quoted CUR tag columns found in allColumns: all of them, the user tag columns and
