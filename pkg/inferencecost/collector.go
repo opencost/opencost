@@ -20,10 +20,17 @@ type AllocationQuerier interface {
 	ComputeAllocation(start, end time.Time) (*opencost.AllocationSet, error)
 }
 
+// Raw container allocations have no idle rows for ShareWeighted to distribute.
+// Keep the basic AllocationQuerier contract for sources without node inventory.
+type idleAllocationQuerier interface {
+	ComputeAllocationWithIdle(start, end time.Time) (*opencost.AllocationSet, error)
+}
+
 // Collector gathers per-model infrastructure costs from the OpenCost allocation
 // layer and token/timing/cache metrics from the data source.
 type Collector struct {
 	allocationQuerier AllocationQuerier
+	idleQuerier       idleAllocationQuerier
 	metricsQuerier    source.MetricsQuerier
 	config            *Config
 }
@@ -31,7 +38,9 @@ type Collector struct {
 // NewCollector creates a Collector that uses the provided MetricsQuerier for
 // inference metrics.
 func NewCollector(config *Config, querier AllocationQuerier, metricsQuerier source.MetricsQuerier) (*Collector, error) {
+	idleQuerier, _ := querier.(idleAllocationQuerier)
 	return &Collector{
+		idleQuerier:       idleQuerier,
 		allocationQuerier: querier,
 		metricsQuerier:    metricsQuerier,
 		config:            config,
@@ -180,7 +189,11 @@ func (c *Collector) queryAllocationCosts(ctx context.Context, start, end time.Ti
 
 // queryAllocationCostsWithIdle queries allocations with idle sharing enabled.
 func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end time.Time) (map[string]*allocationResult, error) {
-	as, err := c.allocationQuerier.ComputeAllocation(start, end)
+	compute := c.allocationQuerier.ComputeAllocation
+	if c.idleQuerier != nil {
+		compute = c.idleQuerier.ComputeAllocationWithIdle
+	}
+	as, err := compute(start, end)
 	if err != nil {
 		return nil, err
 	}
