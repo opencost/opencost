@@ -105,10 +105,13 @@ func (pc *ProviderConfig) loadConfig(writeIfNotExists bool) (*models.CustomPrici
 				return pc.customPricing, err
 			}
 
+			// The pricing above is already cached and later calls return it. A config path
+			// that cannot be written (for example a non-root container with nothing mounted
+			// there) only means the file is not saved, so the first caller gets the cached
+			// pricing too instead of an error.
 			err = pc.configFile.Write(cj)
 			if err != nil {
-				log.Infof("Could not write Custom Pricing file to path '%s'", pc.configFile.Path())
-				return pc.customPricing, err
+				log.Warnf("Could not write Custom Pricing file to path '%s', using the pricing in memory: %s", pc.configFile.Path(), err.Error())
 			}
 		}
 
