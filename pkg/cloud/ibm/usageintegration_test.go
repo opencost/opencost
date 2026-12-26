@@ -516,6 +516,9 @@ func TestUsageIntegrationStatusTransitions(t *testing.T) {
 	if got := ui.GetStatus(); got != cloud.InitialStatus {
 		t.Fatalf("initial GetStatus() = %q, want %q", got, cloud.InitialStatus)
 	}
+	if got := ui.RefreshStatus(); got != cloud.InitialStatus {
+		t.Fatalf("initial RefreshStatus() = %q, want %q", got, cloud.InitialStatus)
+	}
 
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)

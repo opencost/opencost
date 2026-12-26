@@ -130,9 +130,7 @@ func (ui *UsageIntegration) GetStatus() cloud.ConnectionStatus {
 
 func (ui *UsageIntegration) RefreshStatus() cloud.ConnectionStatus {
 	log.Warn("status refresh is not supported for the IBM Cloud provider")
-	ui.statusMu.RLock()
-	defer ui.statusMu.RUnlock()
-	return ui.ConnectionStatus
+	return ui.GetStatus()
 }
 
 // instanceUsageRecord is a testable projection of Usage Reports instance usage.
