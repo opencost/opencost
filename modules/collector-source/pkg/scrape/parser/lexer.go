@@ -21,11 +21,10 @@ func newLexer(r io.Reader) *lexer {
 func (l *lexer) nextChar() (r rune, isEof bool) {
 	ch, _, err := l.reader.ReadRune()
 	if err != nil {
-		if err == io.EOF {
-			return ch, true
+		if err != io.EOF {
+			l.errors = append(l.errors, err)
 		}
-
-		l.errors = append(l.errors, err)
+		return ch, true
 	}
 
 	return ch, false

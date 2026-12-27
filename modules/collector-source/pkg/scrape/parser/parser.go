@@ -71,6 +71,9 @@ func (p *parser) parse() ([]*MetricRecord, error) {
 		}
 
 		metric, err := p.parseMetric()
+		if len(p.lex.errors) > 0 {
+			break
+		}
 		if err != nil {
 			return nil, err
 		}
