@@ -80,39 +80,31 @@ func TestNodeCostRecordedAfterZeroFirstPrice(t *testing.T) {
 	avg, count := prices[0], 1.0
 	var recorded []float64
 	for _, p := range prices[1:] {
-		if !shouldRecordCost(p, avg) {
+		if isCostOutlier(p, avg) {
 			continue
 		}
 		recorded = append(recorded, p)
 		avg, count = addCostDataPoint(avg, count, p)
 	}
 
-	want := []float64{0.031, 0.031, 0.032}
-	if !reflect.DeepEqual(recorded, want) {
-		t.Fatalf("recorded %v, want %v", recorded, want)
+	if !reflect.DeepEqual(recorded, prices[1:]) {
+		t.Fatalf("recorded %v, want %v", recorded, prices[1:])
 	}
 	if math.Abs(avg-(0.031+0.031+0.032)/3) > 1e-9 {
 		t.Fatalf("average %v includes the zero prices", avg)
 	}
 }
 
-func TestShouldRecordCost(t *testing.T) {
-	tests := map[string]struct {
-		cost, average float64
-		want          bool
-	}{
-		"zero cost before pricing loads": {cost: 0, average: 0, want: false},
-		"zero cost after real prices":    {cost: 0, average: 0.03, want: false},
-		"first real price":               {cost: 0.03, average: 0, want: true},
-		"normal price":                   {cost: 0.05, average: 0.04, want: true},
-		"spike":                          {cost: 5, average: 0.04, want: false},
+func TestNodeCostRecordedWhenPriceStaysZero(t *testing.T) {
+	avg, count := 0.0, 1.0
+	for i := 0; i < 5; i++ {
+		if isCostOutlier(0, avg) {
+			t.Fatalf("zero price treated as an outlier")
+		}
+		avg, count = addCostDataPoint(avg, count, 0)
 	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			if got := shouldRecordCost(tt.cost, tt.average); got != tt.want {
-				t.Fatalf("shouldRecordCost(%v, %v) = %v, want %v", tt.cost, tt.average, got, tt.want)
-			}
-		})
+	if avg != 0 {
+		t.Fatalf("average %v, want 0", avg)
 	}
 }
 
@@ -144,5 +136,9 @@ func TestAddCostDataPoint(t *testing.T) {
 	avg, count = addCostDataPoint(0.04, 1, 0.06)
 	if math.Abs(avg-0.05) > 1e-9 || count != 2 {
 		t.Fatalf("got (%v, %v), want (0.05, 2)", avg, count)
+	}
+	avg, count = addCostDataPoint(0.05, 2, 0)
+	if avg != 0.05 || count != 2 {
+		t.Fatalf("zero price: got (%v, %v), want (0.05, 2)", avg, count)
 	}
 }

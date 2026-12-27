@@ -413,13 +413,12 @@ func isCostOutlier(cost, average float64) bool {
 	return average > 0 && cost >= outlierFactor*average
 }
 
-// shouldRecordCost skips zero prices, which a node reports before its pricing has
-// loaded: recording them would pull the averaged price down once real prices arrive.
-func shouldRecordCost(cost, average float64) bool {
-	return cost > 0 && !isCostOutlier(cost, average)
-}
-
+// addCostDataPoint leaves zero prices out of the average, so the zeros a node can
+// report before its pricing loads don't weaken outlier detection afterwards.
 func addCostDataPoint(average, count, cost float64) (float64, float64) {
+	if cost <= 0 {
+		return average, count
+	}
 	if average <= 0 {
 		return cost, 1
 	}
@@ -614,22 +613,22 @@ func (cmme *CostModelMetricsEmitter) Start() bool {
 				// don't record cpuCost, ramCost, or gpuCost in the case of wild outliers
 				// k8s api sometimes causes cost spikes as described here:
 				// https://github.com/opencost/opencost/issues/927
-				cpuRecorded := shouldRecordCost(cpuCost, avgCosts.CpuCostAverage)
-				if cpuRecorded {
+				cpuOutlier := isCostOutlier(cpuCost, avgCosts.CpuCostAverage)
+				if !cpuOutlier {
 					cmme.CPUPriceRecorder.WithLabelValues(nodeName, nodeName, nodeType, nodeRegion, node.ProviderID, node.ArchType, nodeUID).Set(cpuCost)
 					avgCosts.CpuCostAverage, avgCosts.NumCpuDataPoints = addCostDataPoint(avgCosts.CpuCostAverage, avgCosts.NumCpuDataPoints, cpuCost)
-				} else if cpuCost > 0 {
+				} else {
 					log.Debugf("CPU cost outlier detected; skipping data point: %s had %f as cost, which is above %f.", nodeName, cpuCost, outlierFactor*avgCosts.CpuCostAverage)
 				}
-				ramRecorded := shouldRecordCost(ramCost, avgCosts.RamCostAverage)
-				if ramRecorded {
+				ramOutlier := isCostOutlier(ramCost, avgCosts.RamCostAverage)
+				if !ramOutlier {
 					cmme.RAMPriceRecorder.WithLabelValues(nodeName, nodeName, nodeType, nodeRegion, node.ProviderID, node.ArchType, nodeUID).Set(ramCost)
 					avgCosts.RamCostAverage, avgCosts.NumRamDataPoints = addCostDataPoint(avgCosts.RamCostAverage, avgCosts.NumRamDataPoints, ramCost)
-				} else if ramCost > 0 {
+				} else {
 					log.Debugf("RAM cost outlier detected; skipping data point: %s had %f as cost, which is above %f.", nodeName, ramCost, outlierFactor*avgCosts.RamCostAverage)
 				}
 				// skip recording totalCost if any constituent cost was skipped
-				if cpuRecorded && ramRecorded {
+				if !cpuOutlier && !ramOutlier {
 					cmme.NodeTotalPriceRecorder.WithLabelValues(nodeName, nodeName, nodeType, nodeRegion, node.ProviderID, node.ArchType, nodeUID).Set(totalCost)
 				} else {
 					log.Debugf("CPU or RAM cost skipped, not recording node %s total cost %f", nodeName, totalCost)
