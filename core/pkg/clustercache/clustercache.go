@@ -291,12 +291,16 @@ func TransformPod(input *v1.Pod) *Pod {
 }
 
 func TransformNode(input *v1.Node) *Node {
+	status := input.Status
+	// Image inventories are not used by the cost model or metrics collectors.
+	status.Images = nil
+
 	return &Node{
 		UID:            input.UID,
 		Name:           input.Name,
 		Labels:         input.Labels,
 		Annotations:    input.Annotations,
-		Status:         input.Status,
+		Status:         status,
 		SpecProviderID: input.Spec.ProviderID,
 	}
 }
