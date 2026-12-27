@@ -17,7 +17,7 @@ func (r *brokenReader) Read(p []byte) (int, error) {
 		return r.data.Read(p)
 	}
 	r.fails++
-	if r.fails > 10 {
+	if r.fails > 1 {
 		r.t.Fatal("parser keeps reading after a read error")
 	}
 	return 0, io.ErrUnexpectedEOF
