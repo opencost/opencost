@@ -3,6 +3,7 @@ package promutil
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"testing"
 
 	"github.com/opencost/opencost/core/pkg/util/json"
@@ -399,4 +400,73 @@ func TestLookupWithSanitizedFallback(t *testing.T) {
 		assert.False(t, ok)
 		assert.Equal(t, 0, v)
 	})
+}
+
+func TestSanitizeLabelName_MatchesRegex(t *testing.T) {
+	re := regexp.MustCompile(`[^a-zA-Z0-9_]`)
+	inputs := []string{
+		"",
+		"app",
+		"pod_template_hash",
+		"ABC_123_xyz",
+		"app.kubernetes.io/part-of",
+		"nvidia.com/gpu.shared",
+		"control-plane",
+		"a/b.c-d:e f",
+		"café-label",
+		"日本語/label",
+		"prefix_🚀_suffix",
+		"bad\xffutf8\xfe",
+		"___",
+		"---",
+	}
+	for _, in := range inputs {
+		want := re.ReplaceAllString(in, "_")
+		got := SanitizeLabelName(in)
+		if got != want {
+			t.Errorf("SanitizeLabelName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+var (
+	benchSinkString string
+	benchSinkMap    map[string]string
+)
+
+func BenchmarkSanitizeLabelName(b *testing.B) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"already_clean", "pod_template_hash"},
+		{"k8s_label", "app.kubernetes.io/part-of"},
+		{"gpu_resource", "nvidia.com/gpu.shared"},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				benchSinkString = SanitizeLabelName(tc.input)
+			}
+		})
+	}
+}
+
+func BenchmarkKubeLabelsToLabelsMap(b *testing.B) {
+	labels := map[string]string{
+		"app":                         "vllm",
+		"app.kubernetes.io/name":      "vllm",
+		"app.kubernetes.io/instance":  "prod-1",
+		"app.kubernetes.io/part-of":   "inference",
+		"pod-template-hash":           "5599859cd4",
+		"topology.kubernetes.io/zone": "us-east-1a",
+		"team":                        "ml-infra",
+		"env":                         "prod",
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSinkMap = KubeLabelsToLabelsMap(labels)
+	}
 }
