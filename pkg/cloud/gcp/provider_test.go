@@ -1249,6 +1249,59 @@ func TestGCP_fetchAndParsePage_Success(t *testing.T) {
 	}
 }
 
+// Two machine types that take the same GPU have their own vCPU and RAM prices, also when the GPU's price
+// comes before theirs in the list.
+func TestParsePage_MachineTypesWithTheSameGPU(t *testing.T) {
+	sku := func(desc, group string, nanos int) string {
+		return fmt.Sprintf(`{"description":%q,"category":{"resourceGroup":%q,"usageType":"OnDemand"},"serviceRegions":["us-central1"],"pricingInfo":[{"pricingExpression":{"tieredRates":[{"unitPrice":{"units":"0","nanos":%d}}]}}]}`, desc, group, nanos)
+	}
+	gpu := sku("Nvidia Tesla T4 GPU running in Americas", "GPU", 500000000)
+	n1 := sku("N1 Predefined Instance Core running in Americas", "N1Standard", 31611000) + "," +
+		sku("N1 Predefined Instance Ram running in Americas", "N1Standard", 4237000)
+	custom := sku("Custom Instance Core running in Americas", "CPU", 33191550) + "," +
+		sku("Custom Instance Ram running in Americas", "RAM", 4446000)
+
+	key := func(instanceType string) models.Key {
+		return &gcpKey{Labels: map[string]string{
+			"topology.kubernetes.io/region":    "us-central1",
+			"node.kubernetes.io/instance-type": instanceType,
+			GKE_GPU_TAG:                        "nvidia-tesla-t4",
+		}}
+	}
+	n1Key, customKey := key("n1-standard-8"), key("custom-8-32768")
+	inputKeys := map[string]models.Key{n1Key.Features(): n1Key, customKey.Features(): customKey}
+
+	for name, skus := range map[string][]string{
+		"GPU first, custom last": {gpu, n1, custom},
+		"GPU first, N1 last":     {gpu, custom, n1},
+		"GPU last":               {n1, custom, gpu},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := `{"skus":[` + strings.Join(skus, ",") + `],"nextPageToken":""}`
+			prices, _, err := (&GCP{}).parsePage(strings.NewReader(page), inputKeys, map[string]models.PVKey{})
+			if err != nil {
+				t.Fatalf("parsePage: %v", err)
+			}
+			for _, want := range []struct {
+				key            models.Key
+				vcpu, ram, gpu string
+			}{
+				{n1Key, "0.031611", "0.004237", "0.5"},
+				{customKey, "0.03319155", "0.004446", "0.5"},
+			} {
+				p, ok := prices[want.key.Features()]
+				if !ok {
+					t.Fatalf("no price for %s", want.key.Features())
+				}
+				if p.Node.VCPUCost != want.vcpu || p.Node.RAMCost != want.ram || p.Node.GPUCost != want.gpu {
+					t.Errorf("%s: got vCPU %s, RAM %s, GPU %s, want %s, %s, %s", want.key.Features(),
+						p.Node.VCPUCost, p.Node.RAMCost, p.Node.GPUCost, want.vcpu, want.ram, want.gpu)
+				}
+			}
+		})
+	}
+}
+
 // TestGCP_parsePagesWithClient_Pagination verifies that multi-page traversal
 // sends exactly one pageToken param per request rather than accumulating
 // tokens from earlier pages.

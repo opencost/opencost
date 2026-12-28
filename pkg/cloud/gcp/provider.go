@@ -841,7 +841,10 @@ func (gcp *GCP) parsePage(r io.Reader, inputKeys map[string]models.Key, pvKeys m
 											GPUCost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
 											GPU:     "1",
 										}
-										gcpPricingList[matchedKey] = product
+										// A copy for each key: vCPU and RAM prices are written into it later, and
+										// they differ between machine types that take the same GPU.
+										pricing := *product
+										gcpPricingList[matchedKey] = &pricing
 									}
 								}
 							}
