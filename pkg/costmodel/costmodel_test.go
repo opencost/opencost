@@ -3,6 +3,9 @@ package costmodel
 import (
 	"math"
 	"math/rand"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -672,4 +675,65 @@ func TestCustomProviderGPUNodeUsesDefaultHourlyPricing(t *testing.T) {
 	assert.Equal(t, cfg.GPU, node.GPUCost)
 	assert.Equal(t, "2.000000", node.GPU)
 	assert.Empty(t, node.ProviderID)
+}
+
+func TestGetNodeCostCSVProviderSubtractsAllGPUs(t *testing.T) {
+	csvPath := filepath.Join(t.TempDir(), "pricing.csv")
+	csv := `EndTimestamp,InstanceID,Region,AssetClass,InstanceIDField,InstanceType,MarketPriceHourly,Version
+2019-04-17 23:34:22 UTC,gpu-node,,node,metadata.name,,1.00,
+2019-04-17 23:34:22 UTC,test-gpu,,gpu,nvidia.com/gpu_type,,2.00,
+`
+	require.NoError(t, os.WriteFile(csvPath, []byte(csv), 0o600))
+
+	for _, gpus := range []string{"1", "4"} {
+		t.Run(gpus+" GPUs", func(t *testing.T) {
+			t.Setenv(coreenv.ConfigPathEnvVar, t.TempDir())
+			confMan := config.NewConfigFileManager(storage.NewFileStorage("/"))
+			csvProvider := &provider.CSVProvider{
+				CSVLocation: csvPath,
+				CustomProvider: &provider.CustomProvider{
+					Config: provider.NewProviderConfig(confMan, "default.json"),
+				},
+			}
+			require.NoError(t, csvProvider.DownloadPricingData())
+
+			costModel := &CostModel{
+				Provider: csvProvider,
+				Cache: &clustercache.MockClusterCache{
+					Nodes: []*clustercache.Node{
+						{
+							Name: "gpu-node",
+							Labels: map[string]string{
+								"kubernetes.io/arch":  "amd64",
+								"nvidia.com/gpu_type": "test-gpu",
+							},
+							Status: v1.NodeStatus{
+								Capacity: v1.ResourceList{
+									v1.ResourceCPU:    resource.MustParse("8"),
+									v1.ResourceMemory: resource.MustParse("32Gi"),
+									"nvidia.com/gpu":  resource.MustParse(gpus),
+								},
+							},
+						},
+					},
+				},
+			}
+
+			nodes, err := costModel.GetNodeCost()
+			require.NoError(t, err)
+			require.Contains(t, nodes, "gpu-node")
+			node := nodes["gpu-node"]
+
+			cpuCost, err := strconv.ParseFloat(node.VCPUCost, 64)
+			require.NoError(t, err)
+			ramCost, err := strconv.ParseFloat(node.RAMCost, 64)
+			require.NoError(t, err)
+			gpuCost, err := strconv.ParseFloat(node.GPUCost, 64)
+			require.NoError(t, err)
+
+			assert.InDelta(t, 2.0, gpuCost, 1e-6)
+			// The $1.00 node price is all that is left for CPU and RAM.
+			assert.InDelta(t, 1.0, cpuCost*8+ramCost*32, 1e-3)
+		})
+	}
 }

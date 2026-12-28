@@ -1318,7 +1318,7 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 						log.Warnf("Could not parse node gpu price")
 						return nil, err
 					}
-					nodePrice = nodePrice - gpuPrice // remove the gpuPrice from the total, we're just costing out RAM and CPU.
+					nodePrice = nodePrice - gpuPrice*gpuc // remove the price of all GPUs from the total, we're just costing out RAM and CPU.
 				}
 			} else if newCnode.VCPUCost != "" {
 				nodePrice, err = strconv.ParseFloat(newCnode.VCPUCost, 64) // all the price was allocated to the CPU
