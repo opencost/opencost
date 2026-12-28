@@ -282,16 +282,7 @@ func (ctx *Context) query(query string, t time.Time) (interface{}, v1.Warnings, 
 	}
 
 	warnings := warningsFrom(toReturn)
-	for _, w := range warnings {
-		// NoStoreAPIWarning is a warning that we would consider an error. It returns partial data relating only to the
-		// store apis which were reachable. In order to ensure integrity of data across all clusters, we'll need to identify
-		// this warning and convert it to an error.
-		if source.IsNoStoreAPIWarning(w) {
-			return nil, warnings, source.CommErrorf("Error: %s, Body: %s, Query: %s", w, body, query)
-		}
-
-		log.Warnf("fetching query '%s': %s", query, w)
-	}
+	logWarnings(query, warnings)
 
 	return toReturn, warnings, nil
 }
@@ -433,16 +424,7 @@ func (ctx *Context) queryRange(query string, start, end time.Time, step time.Dur
 	}
 
 	warnings := warningsFrom(toReturn)
-	for _, w := range warnings {
-		// NoStoreAPIWarning is a warning that we would consider an error. It returns partial data relating only to the
-		// store apis which were reachable. In order to ensure integrity of data across all clusters, we'll need to identify
-		// this warning and convert it to an error.
-		if source.IsNoStoreAPIWarning(w) {
-			return nil, warnings, source.CommErrorf("Error: %s, Body: %s, Query: %s", w, body, query)
-		}
-
-		log.Warnf("fetching query '%s': %s", query, w)
-	}
+	logWarnings(query, warnings)
 
 	return toReturn, warnings, nil
 }
@@ -457,14 +439,36 @@ func (ctx *Context) alignWindow(start time.Time, end time.Time, step time.Durati
 	return time.Unix(alignedStart, 0).UTC(), time.Unix(alignedEnd, 0).UTC()
 }
 
+// logWarnings logs the warnings of a query reply. No warning fails the query.
+func logWarnings(query string, warnings v1.Warnings) {
+	for _, w := range warnings {
+		// Thanos before v0.31.0 sends this whenever no store is selected for a
+		// query, which is normal with tiered queriers and for time ranges older
+		// than the stored data, so the results are used.
+		if source.IsNoStoreAPIWarning(w) {
+			log.DedupedWarningf(5, "fetching query '%s': no Thanos store matched, so the result may be incomplete", query)
+			continue
+		}
+
+		// %q keeps a newline in the reply from starting a new log line
+		log.DedupedWarningf(5, "fetching query '%s': %q", query, w)
+		log.Debugf("fetching query '%s': %q", query, w)
+	}
+}
+
 // Extracts the warnings from the resulting json if they exist (part of the prometheus response api).
 func warningsFrom(result interface{}) v1.Warnings {
 	var warnings v1.Warnings
 
 	if resultMap, ok := result.(map[string]interface{}); ok {
 		if warningProp, ok := resultMap["warnings"]; ok {
-			if w, ok := warningProp.([]string); ok {
-				warnings = w
+			// decoded JSON holds every array as []interface{}
+			if list, ok := warningProp.([]interface{}); ok {
+				for _, item := range list {
+					if w, ok := item.(string); ok {
+						warnings = append(warnings, w)
+					}
+				}
 			}
 		}
 	}
