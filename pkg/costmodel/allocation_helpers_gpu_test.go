@@ -415,6 +415,29 @@ func TestApplyGPUsAllocated(t *testing.T) {
 		})
 	}
 
+	t.Run("allocated results only replace requests of the same cluster", func(t *testing.T) {
+		otherKey := newPodKey("cluster2", "namespace1", "pod1")
+		podMap := map[podKey]*pod{
+			podKey1:  newGPUTestPod(podKey1, 24*time.Hour),
+			otherKey: newGPUTestPod(otherKey, 24*time.Hour),
+		}
+		otherRequested := &source.GPUsRequestedResult{Cluster: "cluster2", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(2)}
+
+		applyGPUsAllocated(podMap, []*source.GPUsRequestedResult{result(4), otherRequested}, []*source.GPUsAllocatedResult{result(1)}, nil)
+
+		for key, wantRequest := range map[podKey]float64{podKey1: 1, otherKey: 2} {
+			alloc := podMap[key].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil {
+				t.Errorf("%s: expected allocation with GPUAllocation, got %+v", key, alloc)
+				continue
+			}
+			if wantHours := wantRequest * 24; !util.IsApproximately(alloc.GPUHours, wantHours) {
+				t.Errorf("%s: expected GPUHours %f, got %f", key, wantHours, alloc.GPUHours)
+			}
+			assertFloatPtr(t, key.String()+" GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, wantRequest)
+		}
+	})
+
 	t.Run("existing GPUAllocation keeps other fields", func(t *testing.T) {
 		thisPod := newGPUTestPod(podKey1, 24*time.Hour)
 		thisPod.appendContainer("container1")
