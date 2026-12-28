@@ -74,3 +74,51 @@ func TestLogSetters_RejectOversizedBody(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyContainerDiagnosticEndpoints_PProfOptIn(t *testing.T) {
+	pprofPaths := []string{
+		"/debug/pprof/",
+		"/debug/pprof/cmdline",
+		"/debug/pprof/profile",
+		"/debug/pprof/symbol",
+		"/debug/pprof/trace",
+		"/debug/pprof/goroutine",
+		"/debug/pprof/heap",
+	}
+
+	for _, envVal := range []string{"", "false"} {
+		t.Run("disabled_"+envVal, func(t *testing.T) {
+			t.Setenv(env.PProfEnabledEnvVar, envVal)
+			router := httprouter.New()
+			ApplyContainerDiagnosticEndpoints(router)
+
+			for _, path := range pprofPaths {
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				if rec.Code != http.StatusNotFound {
+					t.Errorf("GET %s with %s=%q: status = %d, want 404", path, env.PProfEnabledEnvVar, envVal, rec.Code)
+				}
+			}
+		})
+	}
+
+	t.Run("enabled", func(t *testing.T) {
+		t.Setenv(env.PProfEnabledEnvVar, "true")
+		router := httprouter.New()
+		ApplyContainerDiagnosticEndpoints(router)
+
+		for _, path := range pprofPaths {
+			if handle, _, _ := router.Lookup(http.MethodGet, path); handle == nil {
+				t.Errorf("GET %s not registered when %s=true", path, env.PProfEnabledEnvVar)
+			}
+		}
+
+		for _, path := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/goroutine", "/debug/pprof/heap"} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusOK {
+				t.Errorf("GET %s with %s=true: status = %d, want 200", path, env.PProfEnabledEnvVar, rec.Code)
+			}
+		}
+	})
+}
