@@ -197,6 +197,7 @@ Admin-protected endpoints. State-changing operations accept only the method show
 - `POST /serviceKey`
 - `POST /logs/level`, `POST /logs/exclude` (the matching `GET` reads stay open)
 - `GET /helmValues`
+- `GET /orphanedPods`
 - `POST /cloudCost/rebuild`, `POST /cloudCost/repair`
 - `GET /cloud/config/export`, `POST /cloud/config/enable`, `POST /cloud/config/disable`, `DELETE /cloud/config/delete`
 
@@ -215,6 +216,8 @@ Admin responses carry `Cache-Control: no-store` and `Pragma: no-cache`. A missin
 | `MAX_QUERY_STEPS` | `9000` | Most steps (window / step, or the accumulate interval) one allocation query may produce. Over the limit gets HTTP 400. A single step longer than `MAX_QUERY_WINDOW` is refused too, because the last step is computed in full. Rounding a window out to calendar boundaries for `accumulate` is not counted. |
 | `EMIT_DAEMONSET_ANNOTATIONS_METRIC` | `false` | Emit the `daemonset_annotations` metric on `/metrics` (and scrape it with the collector data source). It was emitted by default on the Prometheus path before. |
 | `EMIT_DAEMONSET_ARGUMENTS_METRIC` | `false` | Emit the `daemonset_arguments` metric on `/metrics`, and scrape it when the collector data source is used. Container arguments can contain credentials, so enable it only if you need DaemonSet arguments in queries. |
+
+`GET /costDataModel` needs no token, but its `annotations` field includes pod annotations only when `EMIT_POD_ANNOTATIONS_METRIC` is `true` and namespace annotations only when `EMIT_NAMESPACE_ANNOTATIONS_METRIC` is `true` (both default `false`).
 
 The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (5m), `WriteTimeout` (15m), `IdleTimeout` (2m) and a 128 KiB request line and header limit. Request bodies on `POST` handlers are capped at 1 MiB. Filter expressions are limited to 32 KiB and 32 levels of parenthesis nesting. HTTP metrics (`kubecost_http_*`) label the `handler` by registered route (unknown paths share `unmatched`), not by raw URL path. Errors returned by `/refreshPricing` and similar responses have credential-looking text (private keys, client secrets, account keys, SAS signatures, bearer tokens, AWS keys) replaced by `REDACTED`.
 

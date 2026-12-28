@@ -608,7 +608,7 @@ func (a *Accesses) registerRoutes(router *httprouter.Router) {
 	router.GET("/pricingSourceStatus", a.GetPricingSourceStatus)
 	router.GET("/pricingSourceSummary", a.GetPricingSourceSummary)
 	router.GET("/pricingSourceCounts", a.GetPricingSourceCounts)
-	router.GET("/orphanedPods", a.GetOrphanedPods)
+	router.GET("/orphanedPods", adminAuthMiddleware(a.GetOrphanedPods))
 	router.GET("/installNamespace", a.GetInstallNamespace)
 	router.GET("/installInfo", a.GetInstallInfo)
 	router.POST("/serviceKey", adminAuthMiddleware(a.AddServiceKey))
