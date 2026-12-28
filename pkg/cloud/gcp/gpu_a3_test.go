@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/opencost/opencost/pkg/cloud/models"
@@ -68,6 +69,7 @@ func TestParsePage_A3GPUPrices(t *testing.T) {
 	for features, w := range want {
 		if assert.Contains(t, prices, features) {
 			assert.Equal(t, w.gpuCost, prices[features].Node.GPUCost, features)
+			assert.Equal(t, strings.Contains(features, "preemptible"), prices[features].Node.IsSpot(), features)
 		}
 	}
 }

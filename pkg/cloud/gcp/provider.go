@@ -837,9 +837,10 @@ func (gcp *GCP) parsePage(r io.Reader, inputKeys map[string]models.Key, pvKeys m
 										pl.Node.GPU = "1"
 									} else {
 										product.Node = &models.Node{
-											GPUName: gpuType,
-											GPUCost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
-											GPU:     "1",
+											GPUName:   gpuType,
+											GPUCost:   strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
+											GPU:       "1",
+											UsageType: usageType,
 										}
 										gcpPricingList[matchedKey] = product
 									}
