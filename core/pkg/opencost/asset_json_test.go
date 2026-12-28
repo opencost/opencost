@@ -328,6 +328,7 @@ func TestNode_Unmarshal(t *testing.T) {
 	node1.CPUCost = 8.0
 	node1.RAMCost = 4.0
 	node1.Discount = 0.3
+	node1.Overhead = &NodeOverhead{CpuOverheadFraction: 0.1, RamOverheadFraction: 0.25, OverheadCostFraction: 0.15}
 	node1.CPUBreakdown = &Breakdown{
 		Idle:   0.6,
 		System: 0.2,
