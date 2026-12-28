@@ -1541,12 +1541,27 @@ func (key *pvKey) Features() string {
 
 type gcpKey struct {
 	Labels map[string]string
+	hasGPU bool
 }
 
 func (gcp *GCP) GetKey(labels map[string]string, n *clustercache.Node) models.Key {
 	return &gcpKey{
 		Labels: labels,
+		hasGPU: hasGPU(labels, n),
 	}
+}
+
+// hasGPU reports whether the node has a GPU. Only GKE sets GKE_GPU_TAG. The cost model also counts the GPUs in the
+// node's capacity, and the ones the NVIDIA GPU operator reports in labels.
+func hasGPU(labels map[string]string, n *clustercache.Node) bool {
+	if labels[GKE_GPU_TAG] != "" || labels["nvidia.com/gpu.replicas"] != "" {
+		return true
+	}
+	if n == nil {
+		return false
+	}
+	gpus := n.Status.Capacity["nvidia.com/gpu"]
+	return !gpus.IsZero()
 }
 
 func (gcp *gcpKey) ID() string {
@@ -1656,8 +1671,41 @@ func (gcp *GCP) isValidPricingKey(key models.Key) bool {
 	return ok
 }
 
-// NodePricing returns GCP pricing data for a single node
+// NodePricing returns GCP pricing data for a single node, from the price list. A spot node whose vCPU and RAM
+// are not in the list gets the configured spot rates for them, so that it isn't charged the on-demand defaults.
 func (gcp *GCP) NodePricing(key models.Key) (*models.Node, models.PricingMetadata, error) {
+	node, meta, err := gcp.nodePricingFromList(key)
+
+	k, ok := key.(*gcpKey)
+	if !ok || getUsageType(k.Labels) != "preemptible" {
+		return node, meta, err
+	}
+	if err != nil && k.hasGPU {
+		return node, meta, err // no price for the GPU either: the cost model prices the whole node
+	}
+	if node != nil && (node.VCPUCost != "" || node.RAMCost != "") {
+		return node, meta, err
+	}
+	c, cErr := gcp.Config.GetCustomPricingData()
+	if cErr != nil || c.SpotCPU == "" || c.SpotRAM == "" {
+		return node, meta, err
+	}
+
+	if err != nil {
+		log.DedupedInfof(10, "%s. Using the default spot rates.", err)
+	}
+	spot := models.Node{BaseCPUPrice: c.CPU}
+	if node != nil {
+		spot = *node // copy: every node with this key shares the one in the price list
+	}
+	spot.VCPUCost = c.SpotCPU
+	spot.RAMCost = c.SpotRAM
+	spot.UsageType = "preemptible"
+	spot.UsesBaseCPUPrice = true
+	return &spot, meta, nil
+}
+
+func (gcp *GCP) nodePricingFromList(key models.Key) (*models.Node, models.PricingMetadata, error) {
 	meta := models.PricingMetadata{}
 
 	c, err := gcp.Config.GetCustomPricingData()
