@@ -2,6 +2,8 @@ package alibaba
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -14,6 +16,33 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
+
+type alibabaTestTransport func(*http.Request) (*http.Response, error)
+
+func (f alibabaTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func newAlibabaTestClient(t *testing.T, body string, checkRequest func(*http.Request)) (*sdk.Client, *signers.AccessKeySigner) {
+	t.Helper()
+	key := credentials.NewAccessKeyCredential("test-id", "test-secret")
+	config := sdk.NewConfig()
+	config.AutoRetry = false
+	config.Transport = alibabaTestTransport(func(req *http.Request) (*http.Response, error) {
+		checkRequest(req)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})
+	client, err := sdk.NewClientWithOptions("cn-hangzhou", config, key)
+	if err != nil {
+		t.Fatalf("create test client: %v", err)
+	}
+	return client, signers.NewAccessKeySigner(key)
+}
 
 func TestCreateDescribePriceACSRequest(t *testing.T) {
 	node := &SlimK8sNode{
@@ -66,22 +95,6 @@ func TestCreateDescribePriceACSRequest(t *testing.T) {
 }
 
 func TestProcessDescribePriceAndCreateAlibabaPricing(t *testing.T) {
-	// Skipping this test case since it exposes secret but a good test case to verify when
-	// supporting a new family of instances, steps to perform are
-	// STEP 1: Comment the t.Skip() line and then replace XXX_KEY_ID with the alibaba key id of your account and XXX_SECRET_ID with alibaba cloud secret of your account.
-	// STEP 2: Once you verify describePrice is working and no change needed in processDescribePriceAndCreateAlibabaPricing, you can go ahead and revert the step 1 changes.
-
-	// This test case was use to test all general puprose instances
-
-	t.Skip()
-
-	client, err := sdk.NewClientWithAccessKey("cn-hangzhou", "XXX_KEY_ID", "XXX_SECRET_ID")
-	if err != nil {
-		t.Errorf("Error connecting to the Alibaba cloud")
-	}
-	aak := credentials.NewAccessKeyCredential("XXX_KEY_ID", "XXX_SECRET_ID")
-	signer := signers.NewAccessKeySigner(aak)
-
 	cases := []struct {
 		name          string
 		teststruct    interface{}
@@ -450,9 +463,29 @@ func TestProcessDescribePriceAndCreateAlibabaPricing(t *testing.T) {
 			expectedError: nil,
 		},
 	}
-	custom := &models.CustomPricing{}
+	custom := &models.CustomPricing{CPU: "0.03", RAM: "0.004", GPU: "0.5"}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			client, signer := newAlibabaTestClient(t, `{"PriceInfo":{"Price":{"TradePrice":1.25,"Currency":"USD"}}}`, func(req *http.Request) {
+				query := req.URL.Query()
+				want := map[string]string{"Action": "DescribePrice", "PriceUnit": "Hour"}
+				switch resource := c.teststruct.(type) {
+				case *SlimK8sNode:
+					want["RegionId"] = resource.RegionID
+					want["InstanceType"] = resource.InstanceType
+					want["ResourceType"] = "instance"
+				case *SlimK8sDisk:
+					want["RegionId"] = resource.RegionID
+					want["DataDisk.1.Category"] = resource.DiskCategory
+					want["DataDisk.1.Size"] = resource.SizeInGiB
+					want["ResourceType"] = "disk"
+				}
+				for key, value := range want {
+					if got := query.Get(key); got != value {
+						t.Errorf("request parameter %s = %q, want %q", key, got, value)
+					}
+				}
+			})
 			pricingObj, err := processDescribePriceAndCreateAlibabaPricing(client, c.teststruct, signer, custom)
 			if err != nil && c.expectedError == nil {
 				t.Fatalf("Case name %s: got an error %s", c.name, err)
@@ -461,7 +494,33 @@ func TestProcessDescribePriceAndCreateAlibabaPricing(t *testing.T) {
 				if pricingObj == nil {
 					t.Fatalf("Case name %s: got a nil pricing object", c.name)
 				}
-				t.Logf("Case name %s: Pricing Information gathered for instanceType is %v", c.name, pricingObj.PricingTerms.PricingDetails.TradePrice)
+				if pricingObj.PricingTerms == nil || pricingObj.PricingTerms.PricingDetails == nil {
+					t.Fatal("missing pricing terms")
+				}
+				terms := pricingObj.PricingTerms
+				if terms.BillingMethod != ALIBABA_PAY_AS_YOU_GO_BILLING {
+					t.Errorf("unexpected billing method: %q", terms.BillingMethod)
+				}
+				wantDetails := AlibabaPricingDetails{HourlyPrice: 1.25, TradePrice: 1.25, CurrencyCode: "USD", PriceUnit: "Hour"}
+				if *terms.PricingDetails != wantDetails {
+					t.Errorf("pricing details = %+v, want %+v", terms.PricingDetails, wantDetails)
+				}
+				switch resource := c.teststruct.(type) {
+				case *SlimK8sNode:
+					if pricingObj.Node == nil || pricingObj.Node.Cost != "1.250000" || pricingObj.Node.BaseCPUPrice != custom.CPU || pricingObj.Node.BaseRAMPrice != custom.RAM || pricingObj.Node.BaseGPUPrice != custom.GPU {
+						t.Errorf("unexpected node price: %+v", pricingObj.Node)
+					}
+					if pricingObj.NodeAttributes == nil || pricingObj.NodeAttributes.InstanceType != resource.InstanceType || pricingObj.NodeAttributes.MemorySizeInKiB != resource.MemorySizeInKiB {
+						t.Errorf("unexpected node attributes: %+v", pricingObj.NodeAttributes)
+					}
+				case *SlimK8sDisk:
+					if pricingObj.PV == nil || pricingObj.PV.Cost != "1.250000" {
+						t.Errorf("unexpected disk price: %+v", pricingObj.PV)
+					}
+					if pricingObj.PVAttributes == nil || pricingObj.PVAttributes.PVCategory != resource.DiskCategory || pricingObj.PVAttributes.SizeInGiB != resource.SizeInGiB {
+						t.Errorf("unexpected disk attributes: %+v", pricingObj.PVAttributes)
+					}
+				}
 			}
 		})
 	}
@@ -1103,13 +1162,25 @@ func TestAlibabaPVKeyMethods(t *testing.T) {
 }
 
 func TestAccessKeyIsLoaded(t *testing.T) {
-	a := &Alibaba{}
-	if a.accessKeyisLoaded() {
-		t.Fatalf("accessKeyisLoaded() should return false when no access key is set")
+	cases := []struct {
+		name string
+		key  *credentials.AccessKeyCredential
+		want bool
+	}{
+		{name: "nil"},
+		{name: "empty", key: credentials.NewAccessKeyCredential("", "")},
+		{name: "missing ID", key: credentials.NewAccessKeyCredential("", "test-secret")},
+		{name: "missing secret", key: credentials.NewAccessKeyCredential("test-id", "")},
+		{name: "complete", key: credentials.NewAccessKeyCredential("test-id", "test-secret"), want: true},
 	}
-
-	// Skip this test as the method behavior may be different than expected
-	t.Skip("Skipping accessKeyisLoaded test due to unexpected behavior")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := &Alibaba{accessKey: c.key}
+			if got := a.accessKeyisLoaded(); got != c.want {
+				t.Errorf("accessKeyisLoaded() = %t, want %t", got, c.want)
+			}
+		})
+	}
 }
 
 func TestGetInstanceIDFromProviderID(t *testing.T) {
@@ -1142,8 +1213,21 @@ func TestProviderStaticMethods(t *testing.T) {
 }
 
 func TestGetSystemDiskInfoOfANode_Empty(t *testing.T) {
-	// Skip this test as it causes panic with nil client
-	t.Skip("Skipping test that causes panic with nil client")
+	requests := 0
+	client, signer := newAlibabaTestClient(t, `{"TotalCount":0,"Disks":{"Disk":[]}}`, func(req *http.Request) {
+		requests++
+		query := req.URL.Query()
+		if query.Get("Action") != "DescribeDisks" || query.Get("RegionId") != "cn-hangzhou" || query.Get("InstanceId") != "i-test" || query.Get("DiskType") != "system" {
+			t.Error("unexpected system disk request")
+		}
+	})
+	disk := getSystemDiskInfoOfANode("i-test", "cn-hangzhou", client, signer)
+	if disk == nil || *disk != (SlimK8sDisk{}) {
+		t.Errorf("expected an empty disk, got %+v", disk)
+	}
+	if requests != 1 {
+		t.Errorf("got %d disk requests, want 1", requests)
+	}
 }
 
 func TestGetAlibabaAccessKey_Error(t *testing.T) {
@@ -1558,9 +1642,28 @@ func TestUpdateConfig_UnsupportedType(t *testing.T) {
 	}
 }
 
-func TestDownloadPricingData_WithValidConfig(t *testing.T) {
-	// Skip this test as it causes panic with nil client
-	t.Skip("Skipping test that causes panic with nil client")
+func TestDownloadPricingData_EmptyCluster(t *testing.T) {
+	a := &Alibaba{
+		Config: &fakeProviderConfig{customPricing: &models.CustomPricing{
+			AlibabaServiceKeyName:   "test-id",
+			AlibabaServiceKeySecret: "test-secret",
+		}},
+		Clientset: &clustercache.MockClusterCache{},
+		Pricing:   map[string]*AlibabaPricing{"stale": {}},
+		clients:   map[string]*sdk.Client{"stale": {}},
+	}
+	if err := a.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData(): %v", err)
+	}
+	if !a.accessKeyisLoaded() {
+		t.Error("configured access key was not loaded")
+	}
+	if a.Pricing == nil || len(a.Pricing) != 0 {
+		t.Error("pricing cache was not cleared for an empty cluster")
+	}
+	if a.clients == nil || len(a.clients) != 0 {
+		t.Error("client cache was not cleared for an empty cluster")
+	}
 }
 
 func TestGetAlibabaAccessKey_WithValidConfig(t *testing.T) {
