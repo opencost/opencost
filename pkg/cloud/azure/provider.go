@@ -479,7 +479,7 @@ type Azure struct {
 // The summary represents what was _parsed_ from the pricing source, not
 // everything that was _available_ in the pricing source.
 func (az *Azure) PricingSourceSummary() interface{} {
-	return az.Pricing
+	return az.pricingSnapshot()
 }
 
 // azureWindowsOS is the node OS label value that identifies a Windows node and
@@ -878,13 +878,17 @@ func (az *Azure) DownloadPricingData() error {
 		return err
 	}
 
+	// The environment overrides stay local to this download. The config is shared,
+	// and NodePricing reads it without the pricing lock.
+	billingAccount := config.AzureBillingAccount
 	envBillingAccount := env.GetAzureBillingAccount()
 	if envBillingAccount != "" {
-		config.AzureBillingAccount = envBillingAccount
+		billingAccount = envBillingAccount
 	}
+	offerID := config.AzureOfferDurableID
 	envOfferID := env.GetAzureOfferID()
 	if envOfferID != "" {
-		config.AzureOfferDurableID = envOfferID
+		offerID = envOfferID
 	}
 
 	// Check for Azure rate card filter environment variables with backward compatibility
@@ -953,7 +957,7 @@ func (az *Azure) DownloadPricingData() error {
 	providersClient := resources.NewProvidersClientWithBaseURI(azureEnv.ResourceManagerEndpoint, config.AzureSubscriptionID)
 	providersClient.Authorizer = authorizer
 
-	rateCardFilter := fmt.Sprintf("OfferDurableId eq '%s' and Currency eq '%s' and Locale eq '%s' and RegionInfo eq '%s'", odataQuote(config.AzureOfferDurableID), odataQuote(currency), odataQuote(locale), odataQuote(regionInfo))
+	rateCardFilter := fmt.Sprintf("OfferDurableId eq '%s' and Currency eq '%s' and Locale eq '%s' and RegionInfo eq '%s'", odataQuote(offerID), odataQuote(currency), odataQuote(locale), odataQuote(regionInfo))
 
 	// create a preparer (the same way rcClient.Get() does) so that we can log the azureRateCard URL
 	log.Infof("Using azureRateCard query %s", rateCardFilter)
@@ -1010,13 +1014,13 @@ func (az *Azure) DownloadPricingData() error {
 	az.rateCardPricingError = nil
 
 	// If we've got a billing account set, kick off downloading the custom pricing data.
-	if config.AzureBillingAccount != "" {
+	if billingAccount != "" {
 		downloader := PriceSheetDownloader{
 			TenantID:       config.AzureTenantID,
 			ClientID:       config.AzureClientID,
 			ClientSecret:   config.AzureClientSecret,
-			BillingAccount: config.AzureBillingAccount,
-			OfferID:        config.AzureOfferDurableID,
+			BillingAccount: billingAccount,
+			OfferID:        offerID,
 			ConvertMeterInfo: func(meterInfo commerce.MeterInfo) (map[string]*AzurePricing, error) {
 				return convertMeterToPricings(meterInfo, regions, baseCPUPrice)
 			},
@@ -1326,6 +1330,8 @@ func NewClientCredentialsConfig(clientID string, clientSecret string, tenantID s
 	}
 }
 
+// addPricing caches azurePricing under features. The caller must hold
+// DownloadPricingDataLock for writing.
 func (az *Azure) addPricing(features string, azurePricing *AzurePricing) {
 	if az.Pricing == nil {
 		az.Pricing = map[string]*AzurePricing{}
@@ -1352,16 +1358,74 @@ func (az *Azure) RefreshCustomPricing() error {
 
 // AllNodePricing returns the Azure pricing objects stored
 func (az *Azure) AllNodePricing() (interface{}, error) {
+	return az.pricingSnapshot(), nil
+}
+
+// pricingSnapshot copies the cache, including the Node and PV behind each entry,
+// so the result can be read after the lock is released while the cache changes.
+func (az *Azure) pricingSnapshot() map[string]*AzurePricing {
 	az.DownloadPricingDataLock.RLock()
 	defer az.DownloadPricingDataLock.RUnlock()
-	return az.Pricing, nil
+
+	if az.Pricing == nil {
+		return nil
+	}
+	snapshot := make(map[string]*AzurePricing, len(az.Pricing))
+	for key, pricing := range az.Pricing {
+		if pricing != nil {
+			pricing = &AzurePricing{Node: copyOf(pricing.Node), PV: copyOf(pricing.PV)}
+		}
+		snapshot[key] = pricing
+	}
+	return snapshot
+}
+
+// copyOf returns a pointer to a shallow copy of *v, or nil if v is nil.
+func copyOf[T any](v *T) *T {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
+// cachedNodePricing returns a copy of the node cached under key. The copy is
+// taken under the lock because cached nodes are updated in place.
+func (az *Azure) cachedNodePricing(key string) (*models.Node, bool) {
+	az.DownloadPricingDataLock.RLock()
+	defer az.DownloadPricingDataLock.RUnlock()
+
+	pricing, ok := az.Pricing[key]
+	if !ok {
+		return nil, false
+	}
+	return copyOf(pricing.Node), true
+}
+
+// storeNodePricing caches node under key and returns a copy of the cached node.
+// A price stored by someone else while node was being fetched is kept.
+func (az *Azure) storeNodePricing(key string, node *models.Node) *models.Node {
+	az.DownloadPricingDataLock.Lock()
+	defer az.DownloadPricingDataLock.Unlock()
+
+	if pricing, ok := az.Pricing[key]; ok {
+		return copyOf(pricing.Node)
+	}
+	az.addPricing(key, &AzurePricing{Node: node})
+	return copyOf(node)
+}
+
+// withGPUCount sets the GPU count for azKey on node. The count belongs to the
+// Kubernetes node rather than to the price, so node must not be a cached entry.
+func withGPUCount(node *models.Node, azKey *azureKey) *models.Node {
+	if azKey.isValidGPUNode() {
+		node.GPU = azKey.GetGPUCount()
+	}
+	return node
 }
 
 // NodePricing returns Azure pricing data for a single node
 func (az *Azure) NodePricing(key models.Key) (*models.Node, models.PricingMetadata, error) {
-	az.DownloadPricingDataLock.RLock()
-	defer az.DownloadPricingDataLock.RUnlock()
-
 	meta := models.PricingMetadata{}
 
 	azKey, ok := key.(*azureKey)
@@ -1389,45 +1453,23 @@ func (az *Azure) NodePricing(key models.Key) (*models.Node, models.PricingMetada
 		featureString = azKey.Features()
 	}
 
-	if az.Pricing != nil {
-		if n, ok := az.Pricing[featureString]; ok {
-			log.Debugf("Returning pricing for node %s: %+v from key %s", azKey, n, azKey.Features())
-			if azKey.isValidGPUNode() {
-				n.Node.GPU = azKey.GetGPUCount()
-			}
-			return n.Node, meta, nil
-		} else {
-			log.Debugf("Could not find pricing for node %s from key %s", azKey, azKey.Features())
-		}
+	if n, ok := az.cachedNodePricing(featureString); ok {
+		log.Debugf("Returning pricing for node %s: %+v from key %s", azKey, n, azKey.Features())
+		return withGPUCount(n, azKey), meta, nil
 	}
+	log.Debugf("Could not find pricing for node %s from key %s", azKey, azKey.Features())
 
+	// The lock is not held here, so a slow price lookup doesn't block other callers.
 	cost, err := getRetailPrice(region, instance, config.CurrencyCode, isSpot, isWindows)
 
 	if err != nil {
 		log.DedupedWarningf(5, "failed to retrieve retail pricing: %s", err)
 	} else {
-		gpu := ""
-		if azKey.isValidGPUNode() {
-			gpu = azKey.GetGPUCount()
-		}
-		var node *models.Node
+		node := &models.Node{Cost: cost}
 		if isSpot {
-			node = &models.Node{
-				Cost:      cost,
-				UsageType: "spot",
-				GPU:       gpu,
-			}
-		} else {
-			node = &models.Node{
-				Cost: cost,
-				GPU:  gpu,
-			}
+			node.UsageType = "spot"
 		}
-
-		az.addPricing(featureString, &AzurePricing{
-			Node: node,
-		})
-		return node, meta, nil
+		return withGPUCount(az.storeNodePricing(featureString, node), azKey), meta, nil
 	}
 
 	log.DedupedWarningf(5, "No pricing data found for node %s from key %s", azKey, azKey.Features())
