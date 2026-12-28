@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/core/pkg/util"
+	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/env"
 
@@ -69,7 +71,12 @@ func (c *CSVProvider) DownloadPricingData() error {
 	pvpricing := make(map[string]*price)
 	gpupricing := make(map[string]*price)
 	gpulabelpricing := make(map[string]*price)
-	c.GPUMapFields = make([]string, 0, 1)
+	// The provider is only updated once the whole file has been read and holds
+	// prices. Otherwise the previous prices and match fields stay together.
+	gpuMapFields := make([]string, 0, 1)
+	usesRegion := c.UsesRegion
+	nodeMapField := c.NodeMapField
+	pvMapField := c.PVMapField
 	header, err := csvutil.Header(price{}, "csv")
 	if err != nil {
 		return err
@@ -94,26 +101,16 @@ func (c *CSVProvider) DownloadPricingData() error {
 			csverr = err
 			csvr = out.Body
 		} else {
-			c.Pricing = pricing
-			c.NodeClassPricing = nodeclasspricing
-			c.NodeClassCount = nodeclasscount
-			c.PricingPV = pvpricing
-			c.GPUClassPricing = gpupricing
-			c.GPULabelPricing = gpulabelpricing
-			return fmt.Errorf("Invalid s3 URI: %s", c.CSVLocation)
+			csverr = fmt.Errorf("invalid s3 URI")
 		}
 	} else {
 		csvr, csverr = GetCsv(c.CSVLocation)
 	}
 	if csverr != nil {
-		log.Infof("Error reading csv at %s: %s", c.CSVLocation, csverr)
-		c.Pricing = pricing
-		c.NodeClassPricing = nodeclasspricing
-		c.NodeClassCount = nodeclasscount
-		c.PricingPV = pvpricing
-		c.GPUClassPricing = gpupricing
-		c.GPULabelPricing = gpulabelpricing
-		return nil
+		return c.readFailed(csverr)
+	}
+	if closer, ok := csvr.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
 	}
 	csvReader := csv.NewReader(csvr)
 	csvReader.Comma = ','
@@ -121,12 +118,6 @@ func (c *CSVProvider) DownloadPricingData() error {
 
 	dec, err := csvutil.NewDecoder(csvReader, header...)
 	if err != nil {
-		c.Pricing = pricing
-		c.NodeClassPricing = nodeclasspricing
-		c.NodeClassCount = nodeclasscount
-		c.PricingPV = pvpricing
-		c.GPUClassPricing = gpupricing
-		c.GPULabelPricing = gpulabelpricing
 		return err
 	}
 	for {
@@ -147,19 +138,22 @@ func (c *CSVProvider) DownloadPricingData() error {
 				log.Infof("skipping non-CSV line: %s", rec)
 				continue
 			}
-		} else if err != nil {
+		} else if isCsvParseErr {
 			log.Infof("Error during spot info decode: %+v", err)
 			continue
+		} else if err != nil {
+			// Not a bad row but a failed read, which can repeat on every call.
+			return c.readFailed(err)
 		}
 		log.Infof("Found price info %+v", p)
 		key := strings.ToLower(p.InstanceID)
 		if p.Region != "" { // strip the casing from region and add to key.
 			key = fmt.Sprintf("%s,%s", strings.ToLower(p.Region), strings.ToLower(p.InstanceID))
-			c.UsesRegion = true
+			usesRegion = true
 		}
 		if p.AssetClass == "pv" {
 			pvpricing[key] = &p
-			c.PVMapField = p.InstanceIDField
+			pvMapField = p.InstanceIDField
 		} else if p.AssetClass == "node" {
 			pricing[key] = &p
 			classKey := p.Region + "," + p.InstanceType + "," + p.AssetClass
@@ -179,20 +173,24 @@ func (c *CSVProvider) DownloadPricingData() error {
 				}
 			}
 
-			c.NodeMapField = p.InstanceIDField
+			nodeMapField = p.InstanceIDField
 		} else if p.AssetClass == "gpu" {
 			gpupricing[key] = &p
-			c.GPUMapFields = append(c.GPUMapFields, strings.ToLower(p.InstanceIDField))
+			gpuMapFields = append(gpuMapFields, strings.ToLower(p.InstanceIDField))
 		} else if p.AssetClass == "gpulabel" {
 			labelKeyValue := p.InstanceIDField + "=" + p.InstanceID
 			gpulabelpricing[labelKeyValue] = &p
 		} else {
 			log.Infof("Unrecognized asset class %s, defaulting to node", p.AssetClass)
 			pricing[key] = &p
-			c.NodeMapField = p.InstanceIDField
+			nodeMapField = p.InstanceIDField
 		}
 	}
 	if len(pricing) > 0 || len(gpupricing) > 0 || len(gpulabelpricing) > 0 {
+		c.UsesRegion = usesRegion
+		c.NodeMapField = nodeMapField
+		c.PVMapField = pvMapField
+		c.GPUMapFields = gpuMapFields
 		c.Pricing = pricing
 		c.NodeClassPricing = nodeclasspricing
 		c.NodeClassCount = nodeclasscount
@@ -203,6 +201,24 @@ func (c *CSVProvider) DownloadPricingData() error {
 		log.DedupedWarningf(5, "No data received from csv at %s", c.CSVLocation)
 	}
 	return nil
+}
+
+// readFailed reports a CSV that could not be opened or read to the end. The
+// scheduled refresh ignores the returned error, so the warning is its only sign.
+func (c *CSVProvider) readFailed(cause error) error {
+	// A query string, as in a presigned URL, holds credentials. The AWS SDK
+	// repeats it percent-encoded as part of the object key.
+	_, query, _ := strings.Cut(c.CSVLocation, "?")
+	err := cloud.SanitizeError(fmt.Errorf("reading csv at %s: %w", c.CSVLocation, cause), query, url.QueryEscape(query))
+	state := "the previous prices are still in use"
+	if len(c.Pricing) == 0 && len(c.GPUClassPricing) == 0 && len(c.GPULabelPricing) == 0 {
+		state = "no prices are loaded yet"
+	}
+	if c.Pricing == nil { // keeps the price summary an empty object, not null
+		c.Pricing = make(map[string]*price)
+	}
+	log.Warnf("Could not load CSV pricing, %s: %s", state, err)
+	return err
 }
 
 type csvKey struct {
