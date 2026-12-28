@@ -22,7 +22,7 @@ func newDCGMScrapper(clusterCache clustercache.ClusterCache) Scraper {
 }
 
 func newDCGMTargetScraper(provider target.TargetProvider, enrich UpdateEnricher) *TargetScraper {
-	return newTargetScrapper(
+	s := newTargetScrapper(
 		event.DCGMScraperName,
 		provider,
 		[]string{
@@ -31,6 +31,10 @@ func newDCGMTargetScraper(provider target.TargetProvider, enrich UpdateEnricher)
 		},
 		true,
 		enrich)
+	s.maxReplyBytes = maxTargetReplyBytes
+	// These are gauges, so one bad value should not cost the other GPUs their data.
+	s.onInvalidSample = dropSample
+	return s
 }
 
 // podUIDEnricher backfills pod_uid on a DCGM update using its own namespace/pod name labels,
