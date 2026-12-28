@@ -78,9 +78,15 @@ func NewQueryResults(query string, queryResult interface{}, resultKeys *source.R
 		return qrs
 	}
 
-	data, ok := queryResult.(map[string]interface{})["data"]
+	response, ok := queryResult.(map[string]interface{})
 	if !ok {
-		e, err := wrapPrometheusError(query, queryResult)
+		qrs.Error = PromUnexpectedResponseErr(query, queryResult)
+		return qrs
+	}
+
+	data, ok := response["data"]
+	if !ok {
+		e, err := wrapPrometheusError(query, response)
 		if err != nil {
 			qrs.Error = err
 			return qrs
@@ -160,6 +166,11 @@ func NewQueryResults(query string, queryResult interface{}, resultKeys *source.R
 				qrs.Error = fmt.Errorf("Values field is improperly formatted")
 				return qrs
 			}
+			// Readers of a result index Values[0], and a series without samples has no data to give them.
+			if len(values) == 0 {
+				log.DedupedWarningf(5, "Found no data points in range result, skipping series\nQuery: %s\nLabels: %s", query, labelsForMetric(metricMap))
+				continue
+			}
 			vectors = make([]*util.Vector, 0, len(values))
 
 			// Append new data points, log warnings
@@ -197,7 +208,16 @@ func parseDataPoint(query string, dataPoint interface{}) (*util.Vector, warning,
 		return nil, w, DataPointFormatErr(query, dataPoint)
 	}
 
-	strVal := value[1].(string)
+	timestamp, ok := value[0].(float64)
+	if !ok {
+		return nil, w, DataPointFormatErr(query, dataPoint)
+	}
+
+	strVal, ok := value[1].(string)
+	if !ok {
+		return nil, w, DataPointFormatErr(query, dataPoint)
+	}
+
 	v, err := strconv.ParseFloat(strVal, 64)
 	if err != nil {
 		return nil, w, err
@@ -213,7 +233,7 @@ func parseDataPoint(query string, dataPoint interface{}) (*util.Vector, warning,
 	}
 
 	return &util.Vector{
-		Timestamp: math.Round(value[0].(float64)/10) * 10,
+		Timestamp: math.Round(timestamp/10) * 10,
 		Value:     v,
 	}, w, nil
 }
@@ -227,11 +247,10 @@ func labelsForMetric(metricMap map[string]interface{}) string {
 	return fmt.Sprintf("{%s}", strings.Join(pairs, ", "))
 }
 
-func wrapPrometheusError(query string, qr interface{}) (string, error) {
-	e, ok := qr.(map[string]interface{})["error"]
+func wrapPrometheusError(query string, response map[string]interface{}) (string, error) {
+	e, ok := response["error"]
 	if !ok {
-		return "", PromUnexpectedResponseErr(query, qr)
+		return "", PromUnexpectedResponseErr(query, response)
 	}
-	eStr, ok := e.(string)
-	return fmt.Sprintf("'%s' parsing query '%s'", eStr, query), nil
+	return fmt.Sprintf("'%v' parsing query '%s'", e, query), nil
 }
