@@ -1096,7 +1096,10 @@ func (a *Allocation) GPUEfficiency() float64 {
 // never arrived, so a consumer that reads only the efficiency cannot tell a
 // quiet GPU from a missing DCGM exporter. Callers that need to distinguish the
 // two should check this first: when it is false, GPUEfficiency says nothing
-// about the GPU.
+// about the GPU. The flag reflects the value that reached the allocation: a
+// source that has already collapsed a missing or NaN series into a numeric
+// average upstream is indistinguishable here from a measured value, so this
+// cannot tell whether every device reported.
 func (a *Allocation) GPUUsageAvailable() bool {
 	if a == nil || a.GPUAllocation == nil {
 		return false
