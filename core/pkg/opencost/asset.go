@@ -1996,8 +1996,16 @@ func (n *Node) add(that *Node) {
 	// These calculations have to happen before the mutable fields of n they
 	// depend on (cpu cost, ram cost) are mutated with post-add totals.
 	if n.Overhead != nil && that.Overhead != nil {
-		n.Overhead.RamOverheadFraction = (n.Overhead.RamOverheadFraction*n.RAMCost + that.Overhead.RamOverheadFraction*that.RAMCost) / totalRAMCost
-		n.Overhead.CpuOverheadFraction = (n.Overhead.CpuOverheadFraction*n.CPUCost + that.Overhead.CpuOverheadFraction*that.CPUCost) / totalCPUCost
+		if totalRAMCost > 0.0 {
+			n.Overhead.RamOverheadFraction = (n.Overhead.RamOverheadFraction*n.RAMCost + that.Overhead.RamOverheadFraction*that.RAMCost) / totalRAMCost
+		} else {
+			n.Overhead.RamOverheadFraction = (n.Overhead.RamOverheadFraction + that.Overhead.RamOverheadFraction) / 2.0
+		}
+		if totalCPUCost > 0.0 {
+			n.Overhead.CpuOverheadFraction = (n.Overhead.CpuOverheadFraction*n.CPUCost + that.Overhead.CpuOverheadFraction*that.CPUCost) / totalCPUCost
+		} else {
+			n.Overhead.CpuOverheadFraction = (n.Overhead.CpuOverheadFraction + that.Overhead.CpuOverheadFraction) / 2.0
+		}
 	} else {
 		n.Overhead = nil
 	}
@@ -2014,7 +2022,10 @@ func (n *Node) add(that *Node) {
 	// The cost-weighted overhead is calculated after the node is totaled
 	// because the cost-weighted overhead is based on post-add data.
 	if n.Overhead != nil {
-		n.Overhead.OverheadCostFraction = ((n.Overhead.CpuOverheadFraction * n.CPUCost) + (n.Overhead.RamOverheadFraction * n.RAMCost)) / n.TotalCost()
+		n.Overhead.OverheadCostFraction = 0.0
+		if totalCost := n.TotalCost(); totalCost > 0.0 {
+			n.Overhead.OverheadCostFraction = ((n.Overhead.CpuOverheadFraction * n.CPUCost) + (n.Overhead.RamOverheadFraction * n.RAMCost)) / totalCost
+		}
 	}
 }
 
