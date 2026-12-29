@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -17,8 +18,10 @@ import (
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/core/pkg/storage"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloud/provider"
+	"github.com/opencost/opencost/pkg/config"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -268,21 +271,50 @@ func TestCSVUnreadableSourceKeepsPreviousPrices(t *testing.T) {
 // The AWS SDK repeats the object key percent-encoded when a request gets no
 // reply, and the key here includes the query string.
 func TestCSVFailedS3RequestOmitsQueryString(t *testing.T) {
-	var object atomic.Pointer[s3Object]
-	location := serveS3CSV(t, &object)
-	// Point the SDK at a closed port: its errors for an HTTP reply have no URL.
-	server := httptest.NewServer(http.NotFoundHandler())
-	server.Close()
-	t.Setenv("CSV_ENDPOINT", server.URL)
-	c := &provider.CSVProvider{CSVLocation: location + "?X-Amz-Signature=FAKE-SIGNATURE&X-Amz-Security-Token=FAKE-TOKEN"}
+	testCases := map[string]struct {
+		endpointPath string
+		query        string
+		wantKey      string // how the request URL in the error ends
+	}{
+		"presigned URL": {
+			query:   "?X-Amz-Signature=FAKE-SIGNATURE&X-Amz-Security-Token=FAKE-TOKEN",
+			wantKey: `pricing.csv%3FREDACTED"`,
+		},
+		"query with a space": {
+			query:   "?custom=FAKE-VALUE&note=FAKE WORDS",
+			wantKey: `pricing.csv%3FREDACTED"`,
+		},
+		// net/http then encodes the whole path itself, unlike the SDK.
+		"endpoint path with a space": {
+			endpointPath: "/base path",
+			query:        "?custom=FAKE-VALUE&note=FAKE WORDS",
+			wantKey:      `pricing.csv%3FREDACTED"`,
+		},
+		"no query": {
+			wantKey: `pricing.csv"`,
+		},
+	}
 
-	warnings, err := download(t, c)
-	require.Error(t, err)
-	for _, text := range []string{warnings, err.Error()} {
-		// The encoded "?" shows that the SDK's spelling of the key is there.
-		assert.Contains(t, text, "pricing.csv%3FREDACTED")
-		assert.NotContains(t, text, "FAKE-SIGNATURE")
-		assert.NotContains(t, text, "FAKE-TOKEN")
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			var object atomic.Pointer[s3Object]
+			location := serveS3CSV(t, &object)
+			// Point the SDK at a closed port: its errors for an HTTP reply have no URL.
+			server := httptest.NewServer(http.NotFoundHandler())
+			server.Close()
+			t.Setenv("CSV_ENDPOINT", server.URL+tc.endpointPath)
+			c := &provider.CSVProvider{CSVLocation: location + tc.query}
+
+			warnings, err := download(t, c)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantKey)
+			assert.Contains(t, err.Error(), "send request failed")
+			for _, text := range []string{warnings, err.Error()} {
+				assert.Contains(t, text, "reading csv at "+location)
+				assert.NotContains(t, text, "FAKE")
+				assert.NotContains(t, text, "WORDS")
+			}
+		})
 	}
 }
 
@@ -429,6 +461,87 @@ func TestCSVRefreshDropsRemovedGPURows(t *testing.T) {
 
 	assert.Empty(t, c.GPUMapFields)
 	assert.Equal(t, "0.20", readLoadedPrices(t, c).NodeCost)
+}
+
+type oneNodeCache struct {
+	clustercache.ClusterCache
+}
+
+func (oneNodeCache) GetAllNodes() []*clustercache.Node {
+	return []*clustercache.Node{{}}
+}
+
+func TestCSVStartupLogOmitsQueryString(t *testing.T) {
+	testCases := map[string]struct {
+		location string
+		want     string
+	}{
+		"presigned URL": {
+			location: "s3://test_bucket/pricing.csv?X-Amz-Signature=FAKE-SIGNATURE",
+			want:     "s3://test_bucket/pricing.csv?REDACTED",
+		},
+		"no query": {
+			location: "s3://test_bucket/pricing.csv",
+			want:     "s3://test_bucket/pricing.csv",
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			// The custom provider setting skips the cloud metadata lookups.
+			t.Setenv("USE_CUSTOM_PROVIDER", "true")
+			t.Setenv("USE_CSV_PROVIDER", "true")
+			t.Setenv("CSV_PATH", tc.location)
+
+			var logs bytes.Buffer
+			previous := *log.GetLogger()
+			capture := zerolog.New(&logs)
+			log.SetLogger(&capture)
+			t.Cleanup(func() { log.SetLogger(&previous) })
+
+			p, err := provider.NewProvider(oneNodeCache{}, "", config.NewConfigFileManager(storage.NewMemoryStorage()))
+			require.NoError(t, err)
+			require.IsType(t, &provider.CSVProvider{}, p)
+			assert.Equal(t, tc.location, p.(*provider.CSVProvider).CSVLocation)
+			assert.Contains(t, logs.String(), `"Using CSV Provider with CSV at `+tc.want+`"`)
+			assert.NotContains(t, logs.String(), "FAKE-SIGNATURE")
+		})
+	}
+}
+
+func TestCSVNoPricesWarningOmitsQueryString(t *testing.T) {
+	// The warning is logged only a few times in a process, so each case reads it
+	// from a new run of this test.
+	const childLocation = "CSV_TEST_NO_PRICES_LOCATION"
+	if location := os.Getenv(childLocation); location != "" {
+		warnings, err := download(t, &provider.CSVProvider{CSVLocation: location})
+		require.NoError(t, err)
+		fmt.Print(warnings)
+		return
+	}
+
+	testCases := map[string]struct {
+		name string
+		want string
+	}{
+		"query":    {name: "pricing.csv?X-Amz-Signature=FAKE-SIGNATURE", want: "pricing.csv?REDACTED"},
+		"no query": {name: "pricing.csv", want: "pricing.csv"},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			location := filepath.Join(dir, tc.name)
+			writeCSVFile(t, location, "# no prices yet\n")
+
+			cmd := exec.Command(os.Args[0], "-test.run=^TestCSVNoPricesWarningOmitsQueryString$")
+			cmd.Env = append(os.Environ(), childLocation+"="+location)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			assert.Contains(t, string(out), `"No data received from csv at `+filepath.Join(dir, tc.want)+`"`)
+			assert.NotContains(t, string(out), "FAKE-SIGNATURE")
+		})
+	}
 }
 
 // openHandles counts this process's file descriptors that refer to path.

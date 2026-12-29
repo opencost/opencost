@@ -4,7 +4,6 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -29,6 +28,8 @@ const refreshMinutes = 60
 
 var (
 	provIdRx = regexp.MustCompile("aws:///([^/]+)/([^/]+)")
+	// encodedQueryRx captures what follows a percent-encoded "?" in a URL.
+	encodedQueryRx = regexp.MustCompile(`(?i)%3f([^\s"]+)`)
 )
 
 type CSVProvider struct {
@@ -112,11 +113,7 @@ func (c *CSVProvider) DownloadPricingData() error {
 	if closer, ok := csvr.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
-	csvReader := csv.NewReader(csvr)
-	csvReader.Comma = ','
-	csvReader.FieldsPerRecord = fieldsPerRecord
-
-	dec, err := csvutil.NewDecoder(csvReader, header...)
+	dec, err := newPriceDecoder(csvr, header)
 	if err != nil {
 		return err
 	}
@@ -198,18 +195,62 @@ func (c *CSVProvider) DownloadPricingData() error {
 		c.GPUClassPricing = gpupricing
 		c.GPULabelPricing = gpulabelpricing
 	} else {
-		log.DedupedWarningf(5, "No data received from csv at %s", c.CSVLocation)
+		log.DedupedWarningf(5, "No data received from csv at %s", redactedLocation(c.CSVLocation))
 	}
 	return nil
+}
+
+// stickyErrReader repeats the first read error. encoding/csv drops an error
+// that cuts off a malformed row, and reading a file again after a failure can
+// return EOF or more data, so that partial prices would pass for complete ones.
+type stickyErrReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *stickyErrReader) Read(p []byte) (int, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	n, err := s.r.Read(p)
+	if err != io.EOF {
+		s.err = err
+	}
+	return n, err
+}
+
+// newPriceDecoder decodes the price rows read from r.
+func newPriceDecoder(r io.Reader, header []string) (*csvutil.Decoder, error) {
+	csvReader := csv.NewReader(&stickyErrReader{r: r})
+	csvReader.Comma = ','
+	csvReader.FieldsPerRecord = len(header)
+	return csvutil.NewDecoder(csvReader, header...)
+}
+
+// redactedLocation returns a CSV location that is safe to log: a query string,
+// as in a presigned URL, holds credentials.
+func redactedLocation(location string) string {
+	path, _, found := strings.Cut(location, "?")
+	if !found {
+		return location
+	}
+	return path + "?" + cloud.Redacted
 }
 
 // readFailed reports a CSV that could not be opened or read to the end. The
 // scheduled refresh ignores the returned error, so the warning is its only sign.
 func (c *CSVProvider) readFailed(cause error) error {
-	// A query string, as in a presigned URL, holds credentials. The AWS SDK
-	// repeats it percent-encoded as part of the object key.
+	// The cause can repeat the query string as written or, as part of a request
+	// path, percent-encoded. The AWS SDK and net/http encode differently, so
+	// whatever follows an encoded "?" is removed.
 	_, query, _ := strings.Cut(c.CSVLocation, "?")
-	err := cloud.SanitizeError(fmt.Errorf("reading csv at %s: %w", c.CSVLocation, cause), query, url.QueryEscape(query))
+	secrets := []string{query}
+	if query != "" {
+		for _, match := range encodedQueryRx.FindAllStringSubmatch(cause.Error(), -1) {
+			secrets = append(secrets, match[1])
+		}
+	}
+	err := cloud.SanitizeError(fmt.Errorf("reading csv at %s: %w", redactedLocation(c.CSVLocation), cause), secrets...)
 	state := "the previous prices are still in use"
 	if len(c.Pricing) == 0 && len(c.GPUClassPricing) == 0 && len(c.GPULabelPricing) == 0 {
 		state = "no prices are loaded yet"
