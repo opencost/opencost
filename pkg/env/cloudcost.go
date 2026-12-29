@@ -72,8 +72,14 @@ func GetCustomCostQueryWindowHours() int {
 	return n
 }
 
+// GetCustomCostQueryWindowDays returns the number of days each daily custom cost query spans.
+// A value that is unset or not positive falls back to 7, so the ingestion loop always advances.
 func GetCustomCostQueryWindowDays() int {
-	return env.GetInt(CustomCostQueryWindowDaysEnvVar, 7)
+	n := env.GetInt(CustomCostQueryWindowDaysEnvVar, 7)
+	if n <= 0 {
+		return 7
+	}
+	return n
 }
 
 func GetCloudCostPvRetention() int {

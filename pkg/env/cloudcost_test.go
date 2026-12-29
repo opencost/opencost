@@ -118,6 +118,25 @@ func TestGetCustomCostQueryWindows(t *testing.T) {
 			wantDays:  7,
 			wantHours: 1,
 		},
+		{
+			name:      "Ensure an invalid CUSTOM_COST_QUERY_WINDOW_DAYS falls back to 7",
+			days:      "seven",
+			hours:     "6",
+			wantDays:  7,
+			wantHours: 6,
+		},
+		{
+			name:      "Ensure a zero CUSTOM_COST_QUERY_WINDOW_DAYS falls back to 7",
+			days:      "0",
+			wantDays:  7,
+			wantHours: 1,
+		},
+		{
+			name:      "Ensure a negative CUSTOM_COST_QUERY_WINDOW_DAYS falls back to 7",
+			days:      "-1",
+			wantDays:  7,
+			wantHours: 1,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
