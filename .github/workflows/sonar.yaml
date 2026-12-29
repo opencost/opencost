@@ -104,7 +104,7 @@ jobs:
 
       - name: Set Quality Gate status (pending)
         if: steps.target.outputs.mode != 'skip'
-        uses: guibranco/github-status-action-v2@631f55ea0251f0fb284525ad86c30e9f7a8dd284 # v1.1.14
+        uses: guibranco/github-status-action-v2@77639353504055053524efa7a3719aaf0b731ce9 # v1.2.4
         with:
           authToken: ${{ secrets.GITHUB_TOKEN }}
           state: 'pending'
@@ -234,7 +234,7 @@ jobs:
 
       - name: Set Quality Gate status (result)
         if: ${{ !cancelled() && steps.target.outputs.mode != 'skip' }}
-        uses: guibranco/github-status-action-v2@631f55ea0251f0fb284525ad86c30e9f7a8dd284 # v1.1.14
+        uses: guibranco/github-status-action-v2@77639353504055053524efa7a3719aaf0b731ce9 # v1.2.4
         with:
           authToken: ${{ secrets.GITHUB_TOKEN }}
           state: ${{ steps.sonarqube-quality-gate-check.outputs.quality-gate-status == 'PASSED' && 'success' || 'failure' }}
