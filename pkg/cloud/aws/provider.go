@@ -1041,28 +1041,47 @@ func storePricingBody(req *http.Request, resp *http.Response, tmp *os.File, body
 		return nil, closeErr
 	}
 
+	// Remove the old validator before promoting the body and write the new one after, so an
+	// interruption leaves a cache that is merely unvalidated rather than mismatched.
+	if err := os.Remove(etagPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		os.Remove(tmpName)
+		return nil, err
+	}
 	if err := os.Rename(tmpName, bodyPath); err != nil {
 		os.Remove(tmpName)
 		return nil, err
 	}
 
-	// Write the validator only once the body it describes is in place, so an interruption
-	// between the two leaves a cache that is merely unvalidated rather than mismatched.
 	etag := strings.TrimSpace(resp.Header.Get("ETag"))
 	if !etagPattern.MatchString(etag) {
-		// Nothing usable to revalidate against, so make sure no older validator survives
-		// to be paired with these bytes.
 		if etag != "" {
 			log.Warnf("pricing endpoint returned an unusable ETag %q; the next refresh will download the file in full", etag)
 		}
-		os.Remove(etagPath)
 		return cachedPricingResponse(req, bodyPath)
 	}
-	if err := os.WriteFile(etagPath, []byte(etag), 0o600); err != nil {
+	if err := writeCachedETag(etagPath, etag); err != nil {
 		log.Warnf("cached the pricing file but not its ETag (%v); the next refresh will download it in full", err)
-		os.Remove(etagPath)
 	}
 	return cachedPricingResponse(req, bodyPath)
+}
+
+// writeCachedETag renames the validator into place because writing to etagPath directly
+// would follow a symlink planted there and overwrite its target.
+func writeCachedETag(etagPath, etag string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(etagPath), filepath.Base(etagPath)+pricingCachePartSuffix)
+	if err != nil {
+		return err
+	}
+	_, writeErr := tmp.WriteString(etag)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), etagPath); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
 
 // Use the pricing data from the current region. Fall back to using all region data if needed.

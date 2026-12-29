@@ -1928,6 +1928,44 @@ func TestPricingOfferFileCache(t *testing.T) {
 		}
 	})
 
+	t.Run("a symlink planted at the validator path is replaced, not followed", func(t *testing.T) {
+		dir := prepare(t)
+		st := &serverState{etag: `"v1"`, body: bodyV1}
+		srv := newServer(st)
+		defer srv.Close()
+		t.Setenv("AWS_PRICING_URL", srv.URL)
+
+		victim := filepath.Join(t.TempDir(), "victim")
+		if err := os.WriteFile(victim, []byte("untouched"), 0o600); err != nil {
+			t.Fatalf("writing victim: %v", err)
+		}
+		_, etagPath := pricingCachePaths(dir, srv.URL)
+		if err := os.Symlink(victim, etagPath); err != nil {
+			t.Skipf("cannot create symlinks here: %v", err)
+		}
+
+		awsTest := AWS{}
+		resp, _, err := awsTest.getRegionPricing(nil)
+		if err != nil {
+			t.Fatalf("fetch with a planted symlink: %v", err)
+		}
+		read(t, resp)
+
+		if b, err := os.ReadFile(victim); err != nil || string(b) != "untouched" {
+			t.Errorf("symlink target = %q (err %v), want it untouched", b, err)
+		}
+		fi, err := os.Lstat(etagPath)
+		if err != nil {
+			t.Fatalf("validator was not stored: %v", err)
+		}
+		if !fi.Mode().IsRegular() {
+			t.Errorf("validator mode = %v, want a regular file", fi.Mode())
+		}
+		if got := readCachedETag(etagPath); got != st.etag {
+			t.Errorf("stored validator = %q, want %q", got, st.etag)
+		}
+	})
+
 	t.Run("the unusable latch expires", func(t *testing.T) {
 		prepare(t)
 		pricingCacheUnusable.disable(-time.Second)
@@ -1937,6 +1975,69 @@ func TestPricingOfferFileCache(t *testing.T) {
 		pricingCacheUnusable.disable(time.Hour)
 		if !pricingCacheUnusable.engaged() {
 			t.Error("a fresh latch should keep the cache off")
+		}
+	})
+}
+
+// TestStorePricingBodyValidatorOrdering checks that an older validator can never be left
+// describing a newer body, whichever step fails.
+func TestStorePricingBodyValidatorOrdering(t *testing.T) {
+	store := func(t *testing.T, dir, bodyPath, etagPath string) error {
+		t.Helper()
+		tmp, err := os.CreateTemp(dir, filepath.Base(bodyPath)+pricingCachePartSuffix)
+		if err != nil {
+			t.Fatalf("creating temp file: %v", err)
+		}
+		resp := &http.Response{
+			Header: http.Header{"Etag": []string{`"v2"`}},
+			Body:   io.NopCloser(strings.NewReader("new body")),
+		}
+		cached, err := storePricingBody(nil, resp, tmp, bodyPath, etagPath)
+		if err == nil {
+			cached.Body.Close()
+		}
+		if _, statErr := os.Stat(tmp.Name()); !os.IsNotExist(statErr) {
+			t.Errorf("partial download left behind, stat err = %v", statErr)
+		}
+		return err
+	}
+	// A non-empty directory can be neither removed nor renamed over, even by root.
+	block := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(path, "child"), 0o700); err != nil {
+			t.Fatalf("blocking %s: %v", path, err)
+		}
+	}
+
+	t.Run("the old validator is gone before the body is promoted", func(t *testing.T) {
+		dir := t.TempDir()
+		bodyPath, etagPath := pricingCachePaths(dir, "https://example.com")
+		block(t, bodyPath)
+		if err := os.WriteFile(etagPath, []byte(`"v1"`), 0o600); err != nil {
+			t.Fatalf("writing old validator: %v", err)
+		}
+
+		if err := store(t, dir, bodyPath, etagPath); err == nil {
+			t.Fatal("expected promotion to fail")
+		}
+		if _, err := os.Lstat(etagPath); !os.IsNotExist(err) {
+			t.Errorf("old validator still present at promotion, lstat err = %v", err)
+		}
+	})
+
+	t.Run("the body is not promoted if the old validator cannot be removed", func(t *testing.T) {
+		dir := t.TempDir()
+		bodyPath, etagPath := pricingCachePaths(dir, "https://example.com")
+		block(t, etagPath)
+		if err := os.WriteFile(bodyPath, []byte("old body"), 0o600); err != nil {
+			t.Fatalf("writing old body: %v", err)
+		}
+
+		if err := store(t, dir, bodyPath, etagPath); err == nil {
+			t.Error("expected an error when the old validator cannot be removed")
+		}
+		if b, err := os.ReadFile(bodyPath); err != nil || string(b) != "old body" {
+			t.Errorf("body = %q (err %v), want the old body kept", b, err)
 		}
 	})
 }
