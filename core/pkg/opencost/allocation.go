@@ -2964,38 +2964,6 @@ func (as *AllocationSet) Get(key string) *Allocation {
 	return nil
 }
 
-// ExternalAllocations returns a map of the external allocations in the set.
-// Returns clones of the actual Allocations, so mutability is not a problem.
-func (as *AllocationSet) ExternalAllocations() map[string]*Allocation {
-	externals := map[string]*Allocation{}
-
-	if as.IsEmpty() {
-		return externals
-	}
-
-	for key := range as.ExternalKeys {
-		if alloc, ok := as.Allocations[key]; ok {
-			externals[key] = alloc.Clone()
-		}
-	}
-
-	return externals
-}
-
-// ExternalCost returns the total aggregated external costs of the set
-func (as *AllocationSet) ExternalCost() float64 {
-	if as.IsEmpty() {
-		return 0.0
-	}
-
-	externalCost := 0.0
-	for _, alloc := range as.Allocations {
-		externalCost += alloc.ExternalCost
-	}
-
-	return externalCost
-}
-
 // IdleAllocations returns a map of the idle allocations in the AllocationSet.
 // Returns clones of the actual Allocations, so mutability is not a problem.
 func (as *AllocationSet) IdleAllocations() map[string]*Allocation {

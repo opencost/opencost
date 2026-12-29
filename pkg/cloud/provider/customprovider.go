@@ -298,13 +298,6 @@ func (cp *CustomProvider) GetKey(labels map[string]string, n *clustercache.Node)
 	}
 }
 
-// ExternalAllocations represents tagged assets outside the scope of kubernetes.
-// "start" and "end" are dates of the format YYYY-MM-DD
-// "aggregator" is the tag used to determine how to allocate those assets, ie namespace, pod, etc.
-func (*CustomProvider) ExternalAllocations(start string, end string, aggregator []string, filterType string, filterValue string, crossCluster bool) ([]*models.OutOfClusterAllocation, error) {
-	return nil, nil // TODO: transform the QuerySQL lines into the new OutOfClusterAllocation Struct
-}
-
 func (*CustomProvider) QuerySQL(query string) ([]byte, error) {
 	return nil, nil
 }
