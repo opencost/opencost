@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -364,9 +365,19 @@ type EfficiencyMetric struct {
 	End   time.Time `json:"end"`
 }
 
+// costModelQuerier is the part of *costmodel.CostModel that the MCP server calls.
+type costModelQuerier interface {
+	QueryAllocationContext(ctx context.Context, window opencost.Window, step time.Duration, aggregate []string, includeIdle, idleByNode, includeProportionalAssetResourceCosts, includeAggregatedMetadata, sharedLoadBalancer bool, accumulateBy opencost.AccumulateOption, shareIdle bool, filterString string) (*opencost.AllocationSetRange, error)
+	ComputeAssets(start, end time.Time) (*opencost.AssetSet, error)
+}
+
+// errQueryTimeout is the cancellation cause of a request that ran past MCP_QUERY_TIMEOUT_SECONDS. It tells that limit
+// apart from the caller's own cancellation or deadline.
+var errQueryTimeout = errors.New("MCP query time limit reached")
+
 // MCPServer holds the dependencies for the MCP API server.
 type MCPServer struct {
-	costModel    *costmodel.CostModel
+	costModel    costModelQuerier
 	provider     models.Provider
 	cloudQuerier cloudcost.Querier
 }
@@ -381,7 +392,8 @@ func NewMCPServer(costModel *costmodel.CostModel, provider models.Provider, clou
 }
 
 // ProcessMCPRequest processes an MCP request and returns an MCP response.
-// It accepts a context for proper timeout handling and cancellation.
+// It accepts a context for proper timeout handling and cancellation, and limits
+// every query to MCP_QUERY_TIMEOUT_SECONDS.
 func (s *MCPServer) ProcessMCPRequest(ctx context.Context, request *MCPRequest) (*MCPResponse, error) {
 	// 1. Validate Request
 	if err := validate.Struct(request); err != nil {
@@ -393,6 +405,10 @@ func (s *MCPServer) ProcessMCPRequest(ctx context.Context, request *MCPRequest) 
 	var err error
 
 	queryStart := time.Now()
+
+	queryTimeout := env.GetMCPQueryTimeout()
+	ctx, cancel := context.WithTimeoutCause(ctx, queryTimeout, errQueryTimeout)
+	defer cancel()
 
 	switch request.Query.QueryType {
 	case AllocationQueryType:
@@ -408,6 +424,9 @@ func (s *MCPServer) ProcessMCPRequest(ctx context.Context, request *MCPRequest) 
 	}
 
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) == errQueryTimeout {
+			return nil, fmt.Errorf("query exceeded the %s limit set by %s: %w", queryTimeout, env.MCPQueryTimeoutSecondsEnvVar, err)
+		}
 		// Handle error appropriately, maybe return a JSON-RPC error response
 		return nil, err
 	}
@@ -508,7 +527,8 @@ func generateQueryID() string {
 
 // QueryAllocations translates an MCP query into an allocation query and transforms the result.
 // ctx is checked before the query starts, passed to the cost model, which stops computing further steps once it is
-// done, and checked again before the result is transformed.
+// done, and checked again before the result is transformed. A finished result is still returned if only the query
+// time limit has passed.
 func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRequest) (*AllocationResponse, error) {
 	// 1. Parse Window
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0) // 0 offset for UTC
@@ -598,7 +618,7 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 	if err != nil {
 		return nil, fmt.Errorf("failed to query allocations: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil && context.Cause(ctx) != errQueryTimeout {
 		return nil, fmt.Errorf("allocation query aborted: %w", err)
 	}
 
@@ -705,7 +725,8 @@ func transformAllocationSet(allocSet *opencost.AllocationSet) *AllocationRespons
 
 // QueryAssets translates an MCP query into an asset query and transforms the result.
 // The cost model does not accept a context yet, so ctx is checked before the
-// query starts and again before the result is transformed.
+// query starts and again before the result is transformed. A finished result is
+// still returned if only the query time limit has passed.
 func (s *MCPServer) QueryAssets(ctx context.Context, query *OpenCostQueryRequest) (*AssetResponse, error) {
 	// 1. Parse Window
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0) // 0 offset for UTC
@@ -729,7 +750,7 @@ func (s *MCPServer) QueryAssets(ctx context.Context, query *OpenCostQueryRequest
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute assets: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil && context.Cause(ctx) != errQueryTimeout {
 		return nil, fmt.Errorf("asset query aborted: %w", err)
 	}
 
@@ -1179,7 +1200,8 @@ func defaultEfficiencyStep(windowDuration time.Duration) time.Duration {
 
 // QueryEfficiency queries allocation data and computes efficiency metrics with recommendations.
 // ctx is checked before the query starts, passed to the cost model, which stops computing further steps once it is
-// done, and checked again before metrics are computed.
+// done, and checked again before metrics are computed. A finished result is still used if only the query time limit
+// has passed.
 func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryRequest) (*EfficiencyResponse, error) {
 	// 1. Parse Window
 	window, err := opencost.ParseWindowWithOffset(query.Window, 0)
@@ -1275,7 +1297,7 @@ func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryReq
 	if err != nil {
 		return nil, fmt.Errorf("failed to query allocations: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil && context.Cause(ctx) != errQueryTimeout {
 		return nil, fmt.Errorf("efficiency query aborted: %w", err)
 	}
 

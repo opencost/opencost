@@ -184,6 +184,7 @@ just validate-protobuf
 |----------|---------|-------------|
 | `MCP_SERVER_ENABLED` | `false` | Enable MCP server |
 | `MCP_HTTP_PORT` | `8081` | MCP server HTTP port |
+| `MCP_QUERY_TIMEOUT_SECONDS` | `60` | MCP query time limit; work that can't be interrupted still finishes |
 
 ### Admin Auth
 
