@@ -13,6 +13,7 @@ jobs:
       issues: write
     steps:
       - name: Label new issues with 'needs-triage'
-        uses: andymckay/labeler@e6c4322d0397f3240f0e7e30a33b5c5df2d39e90 # 1.0.4
-        with:
-          add-labels: "needs-triage"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/labels" -f 'labels[]=needs-triage'
