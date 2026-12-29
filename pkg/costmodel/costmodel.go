@@ -1050,6 +1050,9 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 		if err != nil {
 			gpuc = 0.0
 		}
+		// The number of GPUs that the provider included in the node cost. It can
+		// differ from the count below, for example with GPU time slicing.
+		pricedGPUs := gpuc
 
 		// The k8s API will often report more accurate results for GPU count
 		// than cloud provider public pricing APIs. If found, override the
@@ -1318,7 +1321,7 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 						log.Warnf("Could not parse node gpu price")
 						return nil, err
 					}
-					nodePrice = nodePrice - gpuPrice*gpuc // remove the price of all GPUs from the total, we're just costing out RAM and CPU.
+					nodePrice = nodePrice - gpuPrice*pricedGPUs // remove the price of all GPUs from the total, we're just costing out RAM and CPU.
 				}
 			} else if newCnode.VCPUCost != "" {
 				nodePrice, err = strconv.ParseFloat(newCnode.VCPUCost, 64) // all the price was allocated to the CPU

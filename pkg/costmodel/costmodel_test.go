@@ -685,8 +685,43 @@ func TestGetNodeCostCSVProviderSubtractsAllGPUs(t *testing.T) {
 `
 	require.NoError(t, os.WriteFile(csvPath, []byte(csv), 0o600))
 
-	for _, gpus := range []string{"1", "4"} {
-		t.Run(gpus+" GPUs", func(t *testing.T) {
+	tests := []struct {
+		name     string
+		labels   map[string]string
+		capacity v1.ResourceList
+	}{
+		{
+			name:     "1 GPU",
+			capacity: v1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
+		},
+		{
+			name:     "4 GPUs",
+			capacity: v1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")},
+		},
+		{
+			name:     "4 GPUs shared as nvidia.com/gpu",
+			labels:   map[string]string{"nvidia.com/gpu.replicas": "2", "nvidia.com/gpu.count": "4"},
+			capacity: v1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")},
+		},
+		{
+			name:     "4 GPUs shared as nvidia.com/gpu.shared",
+			labels:   map[string]string{"nvidia.com/gpu.replicas": "2", "nvidia.com/gpu.count": "4"},
+			capacity: v1.ResourceList{"nvidia.com/gpu.shared": resource.MustParse("8")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			labels := map[string]string{
+				"kubernetes.io/arch":  "amd64",
+				"nvidia.com/gpu_type": "test-gpu",
+			}
+			for k, v := range tt.labels {
+				labels[k] = v
+			}
+			tt.capacity[v1.ResourceCPU] = resource.MustParse("8")
+			tt.capacity[v1.ResourceMemory] = resource.MustParse("32Gi")
+
 			t.Setenv(coreenv.ConfigPathEnvVar, t.TempDir())
 			confMan := config.NewConfigFileManager(storage.NewFileStorage("/"))
 			csvProvider := &provider.CSVProvider{
@@ -702,18 +737,9 @@ func TestGetNodeCostCSVProviderSubtractsAllGPUs(t *testing.T) {
 				Cache: &clustercache.MockClusterCache{
 					Nodes: []*clustercache.Node{
 						{
-							Name: "gpu-node",
-							Labels: map[string]string{
-								"kubernetes.io/arch":  "amd64",
-								"nvidia.com/gpu_type": "test-gpu",
-							},
-							Status: v1.NodeStatus{
-								Capacity: v1.ResourceList{
-									v1.ResourceCPU:    resource.MustParse("8"),
-									v1.ResourceMemory: resource.MustParse("32Gi"),
-									"nvidia.com/gpu":  resource.MustParse(gpus),
-								},
-							},
+							Name:   "gpu-node",
+							Labels: labels,
+							Status: v1.NodeStatus{Capacity: tt.capacity},
 						},
 					},
 				},
