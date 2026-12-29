@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	cloudconfig "github.com/opencost/opencost/pkg/cloud"
@@ -48,7 +49,7 @@ var invalidAthenaConf = &aws.AthenaConfiguration{
 
 // A valid config with a different key from the baseline
 var validBigQueryConf = &gcp.BigQueryConfiguration{
-	ProjectID:  "projectID",
+	ProjectID:  "project-id",
 	Dataset:    "dataset",
 	Table:      "table",
 	Authorizer: &gcp.WorkloadIdentity{},
@@ -1545,4 +1546,39 @@ func checkStatuses(actual, expected Statuses) error {
 		}
 	}
 	return nil
+}
+
+func TestFileControllerStorage_SavePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode bits are not meaningful on windows")
+	}
+	path := filepath.Join(t.TempDir(), "statuses.json")
+	// a pre-existing file with loose permissions is replaced by a 0600 one
+	if err := os.WriteFile(path, []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	storage := &FileControllerStorage{path: path}
+	if err := storage.save(Statuses{}); err != nil {
+		t.Fatalf("save: %s", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("mode is %o, want 600", info.Mode().Perm())
+	}
+	if _, err := storage.load(); err != nil {
+		t.Errorf("load after save: %s", err)
+	}
+
+	// a save into a missing directory is reported, not swallowed
+	bad := &FileControllerStorage{path: filepath.Join(t.TempDir(), "missing", "statuses.json")}
+	if err := bad.save(Statuses{}); err == nil {
+		t.Error("expected error saving into a missing directory")
+	}
 }

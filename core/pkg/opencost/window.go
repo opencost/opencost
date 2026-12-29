@@ -20,7 +20,7 @@ var (
 	durationOffsetRegex = regexp.MustCompile(`^(\d+)(m|h|d|w) offset (\d+)(m|h|d|w)$`)
 	offesetRegex        = regexp.MustCompile(`^(\+|-)(\d\d):(\d\d)$`)
 	rfc3339             = `\d\d\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ`
-	rfcRegex            = regexp.MustCompile(fmt.Sprintf(`(%s),(%s)`, rfc3339, rfc3339))
+	rfcRegex            = regexp.MustCompile(fmt.Sprintf(`^(%s),(%s)$`, rfc3339, rfc3339))
 	timestampPairRegex  = regexp.MustCompile(`^(\d+)[,|-](\d+)$`)
 
 	utcOffsetLock sync.Mutex
@@ -292,7 +292,7 @@ func parseWindow(window string, now time.Time) (Window, error) {
 			offUnit = 24 * time.Hour
 		}
 		if match[4] == "w" {
-			offUnit = 24 * timeutil.Week
+			offUnit = timeutil.Week
 		}
 
 		offNum, _ := strconv.ParseInt(match[3], 10, 64)
@@ -330,8 +330,14 @@ func parseWindow(window string, now time.Time) (Window, error) {
 	// Match RFC3339 pairs, e.g. "2020-04-01T00:00:00Z,2020-04-03T00:00:00Z"
 	match = rfcRegex.FindStringSubmatch(window)
 	if match != nil {
-		start, _ := time.Parse(time.RFC3339, match[1])
-		end, _ := time.Parse(time.RFC3339, match[2])
+		start, err := time.Parse(time.RFC3339, match[1])
+		if err != nil {
+			return Window{}, fmt.Errorf("illegal window: %s", window)
+		}
+		end, err := time.Parse(time.RFC3339, match[2])
+		if err != nil {
+			return Window{}, fmt.Errorf("illegal window: %s", window)
+		}
 		return NewWindow(&start, &end), nil
 	}
 
@@ -407,6 +413,49 @@ func (w Window) Duration() time.Duration {
 	}
 
 	return w.end.Sub(*w.start)
+}
+
+// ValidateQueryBounds returns an error if the window cannot be queried: it must be closed,
+// must not be negative, must not exceed MAX_QUERY_WINDOW and, when step is positive, must not
+// split into more than MAX_QUERY_STEPS steps. Because computation covers whole steps, a step
+// larger than MAX_QUERY_WINDOW is rejected too, so the span actually computed, including the final
+// full step, stays below twice MAX_QUERY_WINDOW. These limits bound the CPU and memory a single
+// request can consume.
+func (w Window) ValidateQueryBounds(step time.Duration) error {
+	if w.IsOpen() {
+		return fmt.Errorf("window must have both a start and an end")
+	}
+	if w.IsNegative() {
+		return fmt.Errorf("window end must not be before its start")
+	}
+
+	duration := w.Duration()
+	maxWindow := env.GetMaxQueryWindow()
+	if duration > maxWindow {
+		return fmt.Errorf("window of %s exceeds the maximum query window of %s (%s)", duration, maxWindow, env.MaxQueryWindowEnvVar)
+	}
+
+	if step > 0 {
+		maxSteps := int64(env.GetMaxQuerySteps())
+		// ceil(duration / step) without overflow
+		steps := int64(duration / step)
+		if duration%step != 0 {
+			steps++
+		}
+		if steps > maxSteps {
+			return fmt.Errorf("window of %s with step %s needs %d steps, which exceeds the maximum of %d (%s)", duration, step, steps, maxSteps, env.MaxQueryStepsEnvVar)
+		}
+
+		// The computation covers whole steps, so the last step can run past the end of the
+		// window. A single step may therefore not exceed MAX_QUERY_WINDOW, which keeps the
+		// computed span below twice that limit: a window of 1h with a step of 24000h would
+		// otherwise compute 24000h of data. A zero-length window computes nothing.
+		if duration > 0 && step > maxWindow {
+			return fmt.Errorf("step %s exceeds the maximum query window of %s (%s)", step, maxWindow, env.MaxQueryWindowEnvVar)
+		}
+	}
+
+	return nil
 }
 
 func (w Window) End() *time.Time {
@@ -937,7 +986,7 @@ func (w Window) getWeeklyWindow() Window {
 	roundedEnd := origEnd.Add(time.Duration(6-origEnd.Weekday()) * time.Hour * 24)
 	roundedEnd = time.Date(roundedEnd.Year(), roundedEnd.Month(), roundedEnd.Day()+1, 0, 0, 0, 0, origEnd.Location())
 	// edge case - if user has exactly specified first instant of new day, does not need rounding
-	if origEnd.Weekday() == 0 && origEnd.Second() == 0 && origEnd.Hour() == 0 {
+	if origEnd.Weekday() == 0 && origEnd.Hour() == 0 && origEnd.Minute() == 0 && origEnd.Second() == 0 {
 		roundedEnd = *origEnd
 	}
 	return NewClosedWindow(roundedStart, roundedEnd)

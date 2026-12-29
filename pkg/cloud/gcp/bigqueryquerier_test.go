@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"context"
+	"io/fs"
 	"testing"
 
 	"github.com/opencost/opencost/pkg/cloud"
@@ -167,30 +168,23 @@ func TestBigQueryQuerier_Query_ClientCreationError(t *testing.T) {
 	assert.Equal(t, cloud.ConnectionStatus("Failed Connection"), bqq.ConnectionStatus)
 }
 
-func TestBigQueryQuerier_Query_Success(t *testing.T) {
-	// This test would require mocking the BigQuery client
-	// For now, we'll test the validation path
+func TestBigQueryQuerier_Query_NoDefaultCredentials(t *testing.T) {
 	bqq := &BigQueryQuerier{
 		BigQueryConfiguration: BigQueryConfiguration{
 			ProjectID:  "project1",
 			Dataset:    "dataset1",
 			Table:      "table1",
-			Authorizer: &WorkloadIdentity{}, // Use WorkloadIdentity to avoid key validation issues
+			Authorizer: &WorkloadIdentity{},
 		},
 	}
 
-	ctx := context.Background()
+	// WorkloadIdentity uses Application Default Credentials, which TestMain points
+	// at a file that does not exist, so creating the client fails before any
+	// request leaves the machine.
+	_, err := bqq.Query(context.Background(), "SELECT * FROM table")
 
-	// This will likely fail due to missing credentials, but we can test the validation
-	_, err := bqq.Query(ctx, "SELECT * FROM table")
-
-	// The actual result depends on the environment, but we can verify the status is set
-	if err == nil {
-		assert.Equal(t, cloud.SuccessfulConnection, bqq.ConnectionStatus)
-	} else {
-		// If there's an error, it should be due to connection issues
-		assert.Contains(t, err.Error(), "credentials")
-	}
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+	assert.Equal(t, cloud.ConnectionStatus(cloud.FailedConnection), bqq.ConnectionStatus)
 }
 
 func TestBigQueryQuerier_Query_EmptyResult(t *testing.T) {

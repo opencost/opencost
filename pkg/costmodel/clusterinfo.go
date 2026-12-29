@@ -2,6 +2,8 @@ package costmodel
 
 import (
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/opencost/opencost/core/pkg/clusters"
 	"github.com/opencost/opencost/core/pkg/log"
@@ -10,8 +12,20 @@ import (
 	"github.com/opencost/opencost/pkg/config"
 	"github.com/opencost/opencost/pkg/env"
 
+	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/kubernetes"
 )
+
+// serverVersionTTL is how long the Kubernetes server version is cached before
+// it is fetched from the API server again. The version only changes on cluster
+// upgrades, so there is no need to query /version on every GetClusterInfo call.
+const serverVersionTTL = time.Hour
+
+// serverVersionGetter is the subset of the Kubernetes discovery client used to
+// look up the API server version.
+type serverVersionGetter interface {
+	ServerVersion() (*version.Info, error)
+}
 
 var (
 	logCollectionEnabled    bool   = env.IsLogCollectionEnabled()
@@ -38,27 +52,51 @@ func writeClusterProfile(clusterInfo map[string]string) {
 type localClusterInfoProvider struct {
 	k8s      kubernetes.Interface
 	provider cloudProvider.Provider
+
+	versionLock   sync.Mutex
+	versionGetter serverVersionGetter
+	version       string
+	versionAt     time.Time
+}
+
+// serverVersion returns the "<major>.<minor>" Kubernetes server version, calling
+// the API server at most once per serverVersionTTL. Failed lookups are not cached.
+func (dlcip *localClusterInfoProvider) serverVersion() (string, error) {
+	dlcip.versionLock.Lock()
+	defer dlcip.versionLock.Unlock()
+
+	if dlcip.version != "" && time.Since(dlcip.versionAt) < serverVersionTTL {
+		return dlcip.version, nil
+	}
+
+	v, err := dlcip.versionGetter.ServerVersion()
+	if err != nil {
+		return "", err
+	}
+	if v == nil {
+		return "", fmt.Errorf("server version response was empty")
+	}
+
+	dlcip.version = v.Major + "." + v.Minor
+	dlcip.versionAt = time.Now()
+	return dlcip.version, nil
 }
 
 // GetClusterInfo returns a string map containing the local cluster info
 func (dlcip *localClusterInfoProvider) GetClusterInfo() map[string]string {
-	data, err := dlcip.provider.ClusterInfo()
+	data, _ := dlcip.provider.ClusterInfo()
 
 	// Ensure we create the info object if it doesn't exist
 	if data == nil {
 		data = make(map[string]string)
 	}
 
-	kc, ok := dlcip.k8s.(*kubernetes.Clientset)
-	if ok && data != nil {
-		v, err := kc.ServerVersion()
-		if err != nil {
-			log.Infof("Could not get k8s version info: %s", err.Error())
-		} else if v != nil {
-			data[clusters.ClusterInfoVersionKey] = v.Major + "." + v.Minor
-		}
-	} else {
+	if dlcip.versionGetter == nil {
+		log.Infof("Could not get k8s version info: kubernetes client does not support server version lookups")
+	} else if v, err := dlcip.serverVersion(); err != nil {
 		log.Infof("Could not get k8s version info: %s", err.Error())
+	} else {
+		data[clusters.ClusterInfoVersionKey] = v
 	}
 
 	writeClusterProfile(data)
@@ -70,10 +108,14 @@ func (dlcip *localClusterInfoProvider) GetClusterInfo() map[string]string {
 // NewLocalClusterInfoProvider creates a new clusters.LocalClusterInfoProvider implementation for providing local
 // cluster information
 func NewLocalClusterInfoProvider(k8s kubernetes.Interface, cloud cloudProvider.Provider) clusters.ClusterInfoProvider {
-	return &localClusterInfoProvider{
+	p := &localClusterInfoProvider{
 		k8s:      k8s,
 		provider: cloud,
 	}
+	if kc, ok := k8s.(*kubernetes.Clientset); ok {
+		p.versionGetter = kc
+	}
+	return p
 }
 
 // configuredClusterInfoProvider just provides the cluster info directly from the config file source.

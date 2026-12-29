@@ -1,7 +1,8 @@
 package scrape
 
 import (
-	"fmt"
+	"net"
+	"strconv"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/core/pkg/log"
@@ -59,9 +60,11 @@ func (n *NetworkTargetProvider) GetTargets() []target.ScrapeTarget {
 	var targets []target.ScrapeTarget
 	for _, pod := range pods {
 		if pod.Status.Phase == v1.PodRunning && isNetworkCosts(pod.Labels) {
-			log.Debugf("Network: found target for http://%s:%d/metrics", pod.Status.PodIP, n.port)
+			// JoinHostPort brackets IPv6 pod IPs, keeping the URL valid on IPv6 clusters.
+			endpoint := "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(n.port)) + "/metrics"
+			log.Debugf("Network: found target for %s", endpoint)
 
-			t := target.NewUrlTarget(fmt.Sprintf("http://%s:%d/metrics", pod.Status.PodIP, n.port))
+			t := target.NewUrlTarget(endpoint)
 			targets = append(targets, t)
 		}
 	}

@@ -1,7 +1,9 @@
-FROM alpine:latest
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+WORKDIR /
 
 ARG version=dev
 ARG	commit=HEAD
+ARG revision=HEAD
 
 LABEL org.opencontainers.image.description="Cross-cloud cost allocation models for Kubernetes workloads"
 LABEL org.opencontainers.image.documentation=https://opencost.io/docs/
@@ -9,25 +11,26 @@ LABEL org.opencontainers.image.licenses=Apache-2.0
 LABEL org.opencontainers.image.source=https://github.com/opencost/opencost
 LABEL org.opencontainers.image.title=kubecost-cost-model
 LABEL org.opencontainers.image.url=https://opencost.io
+# Filled from the build args above so `docker inspect` / `crane config` show which
+# release and commit an image was built from (see #4066, #4180).
+LABEL org.opencontainers.image.version=$version
+LABEL org.opencontainers.image.revision=$revision
 
 # The prebuilt binary path. This Dockerfile assumes the binary will be built
 # outside of Docker.
 ARG binarypath
 
-RUN apk add --update --no-cache ca-certificates
+COPY --chmod=400 ./THIRD_PARTY_LICENSES.txt /THIRD_PARTY_LICENSES.txt
+COPY --chown=1001:1001 --chmod=500 ./configs/default.json /models/default.json
+COPY --chown=1001:1001 --chmod=500 ./configs/azure.json /models/azure.json
+COPY --chown=1001:1001 --chmod=500 ./configs/aws.json /models/aws.json
+COPY --chown=1001:1001 --chmod=500 ./configs/gcp.json /models/gcp.json
+COPY --chown=1001:1001 --chmod=500 ./configs/alibaba.json /models/alibaba.json
+COPY --chown=1001:1001 --chmod=500 ./configs/oracle.json /models/oracle.json
+COPY --chown=1001:1001 --chmod=500 ./configs/otc.json /models/otc.json
+COPY --chown=1001:1001 --chmod=500 ./configs/stackit.json /models/stackit.json
 
-ADD --chmod=400 ./THIRD_PARTY_LICENSES.txt /THIRD_PARTY_LICENSES.txt
-ADD --chmod=500 ./configs/default.json /models/default.json
-ADD --chmod=500 ./configs/azure.json /models/azure.json
-ADD --chmod=500 ./configs/aws.json /models/aws.json
-ADD --chmod=500 ./configs/gcp.json /models/gcp.json
-ADD --chmod=500 ./configs/alibaba.json /models/alibaba.json
-ADD --chmod=500 ./configs/oracle.json /models/oracle.json
-ADD --chmod=500 ./configs/otc.json /models/otc.json
-ADD --chmod=500 ./configs/stackit.json /models/stackit.json
-RUN chown -R 1001:1001 /models
-
-COPY ${binarypath} /go/bin/app
+COPY --chown=1001:1001 ${binarypath} /go/bin/app
 
 USER 1001
 ENTRYPOINT ["/go/bin/app"]

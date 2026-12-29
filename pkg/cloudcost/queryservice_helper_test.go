@@ -36,6 +36,13 @@ func TestParseCloudCostRequest(t *testing.T) {
 			want:    nil,
 			wantErr: true,
 		},
+		"window longer than the maximum": {
+			values: map[string][]string{
+				"window": {"2000-01-01T00:00:00Z,2024-01-01T00:00:00Z"},
+			},
+			want:    nil,
+			wantErr: true,
+		},
 		"valid window": {
 			values: map[string][]string{
 				"window": {windowStr},

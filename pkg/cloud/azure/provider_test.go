@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/services/compute/mgmt/2021-11-01/compute"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/opencost/opencost/core/pkg/util/mathutil"
 	"github.com/opencost/opencost/pkg/cloud/models"
+	"github.com/opencost/opencost/pkg/config"
 )
 
 func TestParseAzureSubscriptionID(t *testing.T) {
@@ -319,6 +321,38 @@ func TestAzurePVPricing_TierAware(t *testing.T) {
 			SizeGiB:       10,
 			StorageClassParameters: map[string]string{
 				"skuname": "Premium_LRS",
+			},
+		}
+		key.resolveSKU()
+		pv, err := az.PVPricing(key)
+		require.NoError(t, err)
+		require.Equal(t, formatPrice(effectiveGiBHourRate(2.64, 10)), pv.Cost)
+		require.Equal(t, "10", pv.Size)
+	})
+
+	t.Run("10 gib premium uses P3 effective rate with CSI driver using skuname", func(t *testing.T) {
+		key := &azurePvKey{
+			StorageDriver: "disk.csi.azure.com",
+			DefaultRegion: "centralus",
+			SizeGiB:       10,
+			StorageClassParameters: map[string]string{
+				"skuname": "Premium_LRS",
+			},
+		}
+		key.resolveSKU()
+		pv, err := az.PVPricing(key)
+		require.NoError(t, err)
+		require.Equal(t, formatPrice(effectiveGiBHourRate(2.64, 10)), pv.Cost)
+		require.Equal(t, "10", pv.Size)
+	})
+
+	t.Run("10 gib premium uses P3 effective rate with CSI driver using skuName", func(t *testing.T) {
+		key := &azurePvKey{
+			StorageDriver: "disk.csi.azure.com",
+			DefaultRegion: "centralus",
+			SizeGiB:       10,
+			StorageClassParameters: map[string]string{
+				"skuName": "Premium_LRS",
 			},
 		}
 		key.resolveSKU()
@@ -644,9 +678,10 @@ func TestAzure_findCostForDisk(t *testing.T) {
 
 func TestAzurePVKeyFeatures(t *testing.T) {
 	tests := []struct {
-		name       string
-		parameters map[string]string
-		expected   string
+		name          string
+		storageDriver string
+		parameters    map[string]string
+		expected      string
 	}{
 		{
 			name: "managed disk storageaccounttype premium",
@@ -698,6 +733,38 @@ func TestAzurePVKeyFeatures(t *testing.T) {
 			expected: "eastus,standard_smb",
 		},
 		{
+			name:          "azure files skuName remains file pricing with csi driver",
+			storageDriver: "file.csi.azure.com",
+			parameters: map[string]string{
+				"skuName": "Premium_LRS",
+			},
+			expected: "eastus,premium_smb",
+		},
+		{
+			name:          "azure files skuName standard remains file pricing with csi driver",
+			storageDriver: "file.csi.azure.com",
+			parameters: map[string]string{
+				"skuName": "Standard_LRS",
+			},
+			expected: "eastus,standard_smb",
+		},
+		{
+			name:          "azure files skuname remains file pricing with csi driver",
+			storageDriver: "file.csi.azure.com",
+			parameters: map[string]string{
+				"skuname": "Premium_LRS",
+			},
+			expected: "eastus,premium_smb",
+		},
+		{
+			name:          "azure files skuname standard remains file pricing with csi driver",
+			storageDriver: "file.csi.azure.com",
+			parameters: map[string]string{
+				"skuname": "Standard_LRS",
+			},
+			expected: "eastus,standard_smb",
+		},
+		{
 			name: "unknown skuname keeps raw legacy class key",
 			parameters: map[string]string{
 				"skuname": "Custom_LRS",
@@ -709,6 +776,7 @@ func TestAzurePVKeyFeatures(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			key := &azurePvKey{
+				StorageDriver:          tc.storageDriver,
 				StorageClassParameters: tc.parameters,
 				DefaultRegion:          "eastus",
 			}
@@ -1126,4 +1194,70 @@ func Test_extractAzureVMRetailAndSpotPrices_bodyReadError(t *testing.T) {
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "error getting response")
+}
+
+// azureMockConfig implements models.ProviderConfig for testing RefreshCustomPricing.
+type azureMockConfig struct {
+	customPricing *models.CustomPricing
+}
+
+func (m *azureMockConfig) GetCustomPricingData() (*models.CustomPricing, error) {
+	return m.customPricing, nil
+}
+
+func (m *azureMockConfig) Update(_ func(*models.CustomPricing) error) (*models.CustomPricing, error) {
+	return nil, nil
+}
+
+func (m *azureMockConfig) UpdateFromMap(_ map[string]string) (*models.CustomPricing, error) {
+	return nil, nil
+}
+
+func (m *azureMockConfig) ConfigFileManager() *config.ConfigFileManager {
+	return nil
+}
+
+func TestAzureRefreshCustomPricing(t *testing.T) {
+	cpuPrice := "0.04"
+	cp := &models.CustomPricing{CPU: cpuPrice}
+
+	node := &AzurePricing{Node: &models.Node{BaseCPUPrice: "old"}}
+	az := &Azure{
+		Config:  &azureMockConfig{customPricing: cp},
+		Pricing: map[string]*AzurePricing{"eastus,Standard_D2s_v3,ondemand": node},
+	}
+
+	if err := az.RefreshCustomPricing(); err != nil {
+		t.Fatalf("RefreshCustomPricing() unexpected error: %v", err)
+	}
+	if node.Node.BaseCPUPrice != cpuPrice {
+		t.Errorf("BaseCPUPrice = %q, want %q", node.Node.BaseCPUPrice, cpuPrice)
+	}
+}
+
+func TestAzureRefreshCustomPricingNilNode(t *testing.T) {
+	cp := &models.CustomPricing{CPU: "0.04"}
+	// A Pricing entry with nil Node should not panic.
+	az := &Azure{
+		Config:  &azureMockConfig{customPricing: cp},
+		Pricing: map[string]*AzurePricing{"key": {Node: nil}},
+	}
+	if err := az.RefreshCustomPricing(); err != nil {
+		t.Fatalf("RefreshCustomPricing() unexpected error: %v", err)
+	}
+}
+
+func TestBuildAzureRetailPricesURLEscapesInjection(t *testing.T) {
+	got := buildAzureRetailPricesURL("eastus' or 1 eq 1 or 'a' eq 'a", "Standard_D2s_v3' or armSkuName ne '", "USD&$top=5")
+	u, err := url.Parse(got)
+	require.NoError(t, err)
+	filter := u.Query().Get("$filter")
+	require.Contains(t, filter, "armRegionName eq 'eastus'' or 1 eq 1 or ''a'' eq ''a'")
+	require.Contains(t, filter, "armSkuName eq 'Standard_D2s_v3'' or armSkuName ne '''")
+	require.Empty(t, u.Query().Get("$top"), "currency code must not add query parameters")
+}
+
+func TestODataQuote(t *testing.T) {
+	require.Equal(t, "plain", odataQuote("plain"))
+	require.Equal(t, "it''s", odataQuote("it's"))
 }
