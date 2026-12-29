@@ -1063,9 +1063,11 @@ func (a *Allocation) RAMEfficiency() float64 {
 	return 1.0
 }
 
-// GPUEfficiency is the ratio of usage to request. Note that, without the NVIDIA
-// DCGM exporter providing Prometheus with usage metrics, this will always be
-// zero, as deprecatedGPUUsageAverage will be zero (the default value).
+// GPUEfficiency is the ratio of usage to request, so a requested GPU with no
+// usage is 0% efficient. If there is no request, but there is usage and cost,
+// then efficiency is 100%; otherwise it is zero. Without the NVIDIA DCGM
+// exporter providing Prometheus with usage metrics, GPUUsageAverage is nil and
+// this is always zero.
 func (a *Allocation) GPUEfficiency() float64 {
 	if a == nil {
 		return 0.0
@@ -1082,7 +1084,7 @@ func (a *Allocation) GPUEfficiency() float64 {
 		return *a.GPUAllocation.GPUUsageAverage / *a.GPUAllocation.GPURequestAverage
 	}
 
-	if *a.GPUAllocation.GPURequestAverage == 0.0 || a.GPUTotalCost() == 0.0 {
+	if *a.GPUAllocation.GPUUsageAverage == 0.0 || a.GPUTotalCost() == 0.0 {
 		return 0.0
 	}
 
@@ -1378,6 +1380,21 @@ func (a *Allocation) add(that *Allocation) {
 
 	if a.GPUAllocation == nil && that.GPUAllocation != nil {
 		a.GPUAllocation = that.GPUAllocation.Clone()
+	} else if a.GPUAllocation != nil && that.GPUAllocation != nil {
+		// Keep GPU identity when the receiver only has usage data.
+		if a.GPUAllocation.GPUDevice == "" {
+			a.GPUAllocation.GPUDevice = that.GPUAllocation.GPUDevice
+		}
+		if a.GPUAllocation.GPUModel == "" {
+			a.GPUAllocation.GPUModel = that.GPUAllocation.GPUModel
+		}
+		if a.GPUAllocation.GPUUUID == "" {
+			a.GPUAllocation.GPUUUID = that.GPUAllocation.GPUUUID
+		}
+		if a.GPUAllocation.IsGPUShared == nil && that.GPUAllocation.IsGPUShared != nil {
+			shared := *that.GPUAllocation.IsGPUShared
+			a.GPUAllocation.IsGPUShared = &shared
+		}
 	}
 
 	// Convert cumulative request and usage back into rates

@@ -13,10 +13,13 @@ type FieldValidator func(field string) (string, error)
 // WindowValidator validates a parsed autocomplete window.
 type WindowValidator func(window opencost.Window) error
 
-// DefaultWindowValidator rejects open-ended windows.
+// DefaultWindowValidator rejects open-ended windows and windows longer than MAX_QUERY_WINDOW.
 func DefaultWindowValidator(window opencost.Window) error {
 	if window.IsOpen() {
 		return fmt.Errorf("%w: invalid window: %s", ErrBadRequest, window.String())
+	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return fmt.Errorf("%w: invalid window: %w", ErrBadRequest, err)
 	}
 	return nil
 }

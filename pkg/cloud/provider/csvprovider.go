@@ -171,7 +171,7 @@ func (c *CSVProvider) DownloadPricingData() error {
 					oldPrice := nodeclasspricing[classKey]
 					oldCount := nodeclasscount[classKey]
 					newPrice := ((oldPrice * oldCount) + cost) / (oldCount + 1.0)
-					nodeclasscount[classKey] = newPrice
+					nodeclasspricing[classKey] = newPrice
 					nodeclasscount[classKey]++
 				} else {
 					nodeclasspricing[classKey] = cost
@@ -236,6 +236,11 @@ func (k *csvKey) ID() string {
 	return k.ProviderID
 }
 
+// RefreshCustomPricing is a no-op since CSVProvider pricing comes from a CSV file, not config.
+func (c *CSVProvider) RefreshCustomPricing() error {
+	return nil
+}
+
 func (c *CSVProvider) nodePricing(key models.Key) *models.Node {
 	if p, ok := c.Pricing[key.ID()]; ok {
 		return &models.Node{
@@ -266,6 +271,20 @@ func (c *CSVProvider) nodePricing(key models.Key) *models.Node {
 	return nil
 }
 
+// gpuPricing finds the price of a GPU type. DownloadPricingData keys a row that
+// carries a Region as "<region>,<InstanceID>", so the node's region is tried
+// first and a region-less row is the fallback, which is the precedence
+// nodePricing uses for node rows. gpuType must be lower case.
+func (c *CSVProvider) gpuPricing(key models.Key, gpuType string) (*price, bool) {
+	if region, _, found := strings.Cut(key.Features(), ","); found && region != "" {
+		if p, ok := c.GPUClassPricing[strings.ToLower(region)+","+gpuType]; ok {
+			return p, true
+		}
+	}
+	p, ok := c.GPUClassPricing[gpuType]
+	return p, ok
+}
+
 func (c *CSVProvider) NodePricing(key models.Key) (*models.Node, models.PricingMetadata, error) {
 	c.DownloadPricingDataLock.RLock()
 	defer c.DownloadPricingDataLock.RUnlock()
@@ -279,7 +298,7 @@ func (c *CSVProvider) NodePricing(key models.Key) (*models.Node, models.PricingM
 		count := key.GPUCount()
 		node.GPU = strconv.Itoa(count)
 		hourly := 0.0
-		if p, ok := c.GPUClassPricing[t]; ok {
+		if p, ok := c.gpuPricing(key, t); ok {
 			var err error
 			hourly, err = strconv.ParseFloat(p.MarketPriceHourly, 64)
 			if err != nil {

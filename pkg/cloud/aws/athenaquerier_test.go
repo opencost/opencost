@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -16,18 +17,16 @@ func TestAthenaQuerier_GetColumns(t *testing.T) {
 	mockClient := &MockAthenaClient{}
 
 	// Create mock querier with valid configuration
-	querier := &MockAthenaQuerier{
-		AthenaQuerier: AthenaQuerier{
-			AthenaConfiguration: AthenaConfiguration{
-				Bucket:     "test-bucket",
-				Region:     "us-east-1",
-				Database:   "test-db",
-				Table:      "test-table",
-				Account:    "123456789012",
-				Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
-			},
+	querier := &AthenaQuerier{
+		AthenaConfiguration: AthenaConfiguration{
+			Bucket:     "test-bucket",
+			Region:     "us-east-1",
+			Database:   "test-db",
+			Table:      "test-table",
+			Account:    "123456789012",
+			Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
 		},
-		mockClient: mockClient,
+		client: mockClient,
 	}
 
 	// Test successful column retrieval
@@ -108,23 +107,51 @@ func TestAthenaQuerier_GetColumns(t *testing.T) {
 	})
 }
 
+func TestAthenaQuerier_GetColumns_RejectsInvalidIdentifiers(t *testing.T) {
+	for _, bad := range []string{"x'; DROP", `x"`, "x`", "x -- y", "x/**/y", "tablé", "", strings.Repeat("a", 256)} {
+		for _, field := range []string{"database", "table"} {
+			called := false
+			mockClient := &MockAthenaClient{
+				StartQueryExecutionFunc: func(ctx context.Context, params *athena.StartQueryExecutionInput, optFns ...func(*athena.Options)) (*athena.StartQueryExecutionOutput, error) {
+					called = true
+					return nil, errors.New("must not be called")
+				},
+			}
+			cfg := AthenaConfiguration{
+				Bucket: "test-bucket", Region: "us-east-1", Database: "db", Table: "tbl", Account: "1",
+				Authorizer: &AccessKey{ID: "id", Secret: "secret"},
+			}
+			if field == "database" {
+				cfg.Database = bad
+			} else {
+				cfg.Table = bad
+			}
+			querier := &AthenaQuerier{AthenaConfiguration: cfg, client: mockClient}
+			if _, err := querier.GetColumns(); err == nil {
+				t.Errorf("%s %q must be rejected", field, bad)
+			}
+			if called {
+				t.Errorf("%s %q: query must not be sent", field, bad)
+			}
+		}
+	}
+}
+
 func TestAthenaQuerier_Query(t *testing.T) {
 	// Create mock client
 	mockClient := &MockAthenaClient{}
 
 	// Create mock querier with valid configuration
-	querier := &MockAthenaQuerier{
-		AthenaQuerier: AthenaQuerier{
-			AthenaConfiguration: AthenaConfiguration{
-				Bucket:     "test-bucket",
-				Region:     "us-east-1",
-				Database:   "test-db",
-				Table:      "test-table",
-				Account:    "123456789012",
-				Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
-			},
+	querier := &AthenaQuerier{
+		AthenaConfiguration: AthenaConfiguration{
+			Bucket:     "test-bucket",
+			Region:     "us-east-1",
+			Database:   "test-db",
+			Table:      "test-table",
+			Account:    "123456789012",
+			Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
 		},
-		mockClient: mockClient,
+		client: mockClient,
 	}
 
 	// Test successful query
@@ -171,22 +198,20 @@ func TestAthenaQuerier_Query(t *testing.T) {
 			t.Errorf("Expected 1 row to be processed, got %d", rowsProcessed)
 		}
 
-		// Check connection status is successful
-		if querier.ConnectionStatus != cloud.SuccessfulConnection {
-			t.Errorf("Expected connection status to be SuccessfulConnection, got %s", querier.ConnectionStatus)
+		// Query only records failures; the integration sets SuccessfulConnection from its results.
+		if querier.ConnectionStatus == cloud.FailedConnection {
+			t.Errorf("Expected connection status not to be FailedConnection")
 		}
 	})
 
 	// Test invalid configuration
 	t.Run("invalid_configuration", func(t *testing.T) {
-		invalidQuerier := &MockAthenaQuerier{
-			AthenaQuerier: AthenaQuerier{
-				AthenaConfiguration: AthenaConfiguration{
-					// Missing required fields
-					Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
-				},
+		invalidQuerier := &AthenaQuerier{
+			AthenaConfiguration: AthenaConfiguration{
+				// Missing required fields
+				Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
 			},
-			mockClient: mockClient,
+			client: mockClient,
 		}
 
 		err := invalidQuerier.Query(context.Background(), "SELECT * FROM test", GetAthenaQueryFunc(func(row types.Row) {}))
@@ -373,18 +398,16 @@ func TestAthenaQuerier_queryAthenaPaginated(t *testing.T) {
 	mockClient := &MockAthenaClient{}
 
 	// Create mock querier with valid configuration
-	querier := &MockAthenaQuerier{
-		AthenaQuerier: AthenaQuerier{
-			AthenaConfiguration: AthenaConfiguration{
-				Bucket:     "test-bucket",
-				Region:     "us-east-1",
-				Database:   "test-db",
-				Table:      "test-table",
-				Account:    "123456789012",
-				Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
-			},
+	querier := &AthenaQuerier{
+		AthenaConfiguration: AthenaConfiguration{
+			Bucket:     "test-bucket",
+			Region:     "us-east-1",
+			Database:   "test-db",
+			Table:      "test-table",
+			Account:    "123456789012",
+			Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
 		},
-		mockClient: mockClient,
+		client: mockClient,
 	}
 
 	// Test successful paginated query
@@ -443,19 +466,17 @@ func TestAthenaQuerier_queryAthenaPaginated(t *testing.T) {
 
 	// Test query with catalog
 	t.Run("query_with_catalog", func(t *testing.T) {
-		querierWithCatalog := &MockAthenaQuerier{
-			AthenaQuerier: AthenaQuerier{
-				AthenaConfiguration: AthenaConfiguration{
-					Bucket:     "test-bucket",
-					Region:     "us-east-1",
-					Database:   "test-db",
-					Catalog:    "test-catalog",
-					Table:      "test-table",
-					Account:    "123456789012",
-					Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
-				},
+		querierWithCatalog := &AthenaQuerier{
+			AthenaConfiguration: AthenaConfiguration{
+				Bucket:     "test-bucket",
+				Region:     "us-east-1",
+				Database:   "test-db",
+				Catalog:    "test-catalog",
+				Table:      "test-table",
+				Account:    "123456789012",
+				Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
 			},
-			mockClient: mockClient,
+			client: mockClient,
 		}
 
 		catalogSet := false
@@ -480,19 +501,17 @@ func TestAthenaQuerier_queryAthenaPaginated(t *testing.T) {
 
 	// Test query with workgroup
 	t.Run("query_with_workgroup", func(t *testing.T) {
-		querierWithWorkgroup := &MockAthenaQuerier{
-			AthenaQuerier: AthenaQuerier{
-				AthenaConfiguration: AthenaConfiguration{
-					Bucket:     "test-bucket",
-					Region:     "us-east-1",
-					Database:   "test-db",
-					Table:      "test-table",
-					Workgroup:  "test-workgroup",
-					Account:    "123456789012",
-					Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
-				},
+		querierWithWorkgroup := &AthenaQuerier{
+			AthenaConfiguration: AthenaConfiguration{
+				Bucket:     "test-bucket",
+				Region:     "us-east-1",
+				Database:   "test-db",
+				Table:      "test-table",
+				Workgroup:  "test-workgroup",
+				Account:    "123456789012",
+				Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
 			},
-			mockClient: mockClient,
+			client: mockClient,
 		}
 
 		workgroupSet := false
@@ -563,52 +582,39 @@ func TestAthenaQuerier_queryAthenaPaginated(t *testing.T) {
 
 	// Test get client failure
 	t.Run("get_client_failure", func(t *testing.T) {
-		invalidQuerier := &FailingQueryAthenaQuerier{
-			MockAthenaQuerier: MockAthenaQuerier{
-				AthenaQuerier: AthenaQuerier{
-					AthenaConfiguration: AthenaConfiguration{
-						Bucket:     "test-bucket",
-						Region:     "us-east-1",
-						Database:   "test-db",
-						Table:      "test-table",
-						Account:    "123456789012",
-						Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
-					},
-				},
-				mockClient: mockClient,
-			},
-		}
-
-		err := invalidQuerier.queryAthenaPaginated(context.Background(), "SELECT * FROM test", func(page *athena.GetQueryResultsOutput) bool { return true })
-		if err == nil {
-			t.Error("queryAthenaPaginated() should return error when client creation fails")
-		}
-
-		expectedError := "QueryAthenaPaginated: GetAthenaClient error: failed to create client"
-		if err.Error() != expectedError {
-			t.Errorf("Expected error '%s', got '%s'", expectedError, err.Error())
-		}
-	})
-}
-
-func TestAthenaQuerier_waitForQueryToComplete(t *testing.T) {
-	// Create mock client
-	mockClient := &MockAthenaClient{}
-
-	// Create mock querier
-	querier := &MockAthenaQuerier{
-		AthenaQuerier: AthenaQuerier{
+		invalidQuerier := &AthenaQuerier{
 			AthenaConfiguration: AthenaConfiguration{
 				Bucket:     "test-bucket",
 				Region:     "us-east-1",
 				Database:   "test-db",
 				Table:      "test-table",
 				Account:    "123456789012",
-				Authorizer: &AccessKey{ID: "test-key", Secret: "test-secret"},
+				Authorizer: &AccessKey{ID: "", Secret: ""}, // rejected by CreateAWSConfig
 			},
-		},
-		mockClient: mockClient,
-	}
+		}
+
+		err := invalidQuerier.queryAthenaPaginated(context.Background(), "SELECT * FROM test", func(page *athena.GetQueryResultsOutput) bool { return true })
+		if err == nil || !strings.HasPrefix(err.Error(), "QueryAthenaPaginated: GetAthenaClient error: ") {
+			t.Errorf("queryAthenaPaginated() should return a GetAthenaClient error, got %v", err)
+		}
+	})
+
+	t.Run("results_page_failure", func(t *testing.T) {
+		mockClient.StartQueryExecutionFunc = nil
+		mockClient.GetQueryExecutionFunc = nil
+		mockClient.GetQueryResultsFunc = func(ctx context.Context, params *athena.GetQueryResultsInput, optFns ...func(*athena.Options)) (*athena.GetQueryResultsOutput, error) {
+			return nil, errors.New("AccessDenied")
+		}
+
+		err := querier.queryAthenaPaginated(context.Background(), "SELECT * FROM test", func(page *athena.GetQueryResultsOutput) bool { return true })
+		if err == nil || !strings.Contains(err.Error(), "AccessDenied") {
+			t.Errorf("queryAthenaPaginated() should return the page error, got %v", err)
+		}
+	})
+}
+
+func TestAthenaQuerier_waitForQueryToComplete(t *testing.T) {
+	mockClient := &MockAthenaClient{}
 
 	// Test successful query completion
 	t.Run("successful_query_completion", func(t *testing.T) {
@@ -631,7 +637,7 @@ func TestAthenaQuerier_waitForQueryToComplete(t *testing.T) {
 			}, nil
 		}
 
-		err := querier.waitForQueryToComplete(context.Background(), mockClient, &queryID)
+		err := waitForQueryToComplete(context.Background(), mockClient, &queryID)
 		if err != nil {
 			t.Errorf("waitForQueryToComplete() returned error: %v", err)
 		}
@@ -655,7 +661,7 @@ func TestAthenaQuerier_waitForQueryToComplete(t *testing.T) {
 			}, nil
 		}
 
-		err := querier.waitForQueryToComplete(context.Background(), mockClient, &queryID)
+		err := waitForQueryToComplete(context.Background(), mockClient, &queryID)
 		if err == nil {
 			t.Error("waitForQueryToComplete() should return error when query fails")
 		}
@@ -680,7 +686,7 @@ func TestAthenaQuerier_waitForQueryToComplete(t *testing.T) {
 			}, nil
 		}
 
-		err := querier.waitForQueryToComplete(context.Background(), mockClient, &queryID)
+		err := waitForQueryToComplete(context.Background(), mockClient, &queryID)
 		if err == nil {
 			t.Error("waitForQueryToComplete() should return error when query is cancelled")
 		}
@@ -705,7 +711,7 @@ func TestAthenaQuerier_waitForQueryToComplete(t *testing.T) {
 			}, nil
 		}
 
-		err := querier.waitForQueryToComplete(context.Background(), mockClient, &queryID)
+		err := waitForQueryToComplete(context.Background(), mockClient, &queryID)
 		if err == nil {
 			t.Error("waitForQueryToComplete() should return error when query times out")
 		}
@@ -724,7 +730,7 @@ func TestAthenaQuerier_waitForQueryToComplete(t *testing.T) {
 			return nil, errors.New("failed to get query execution")
 		}
 
-		err := querier.waitForQueryToComplete(context.Background(), mockClient, &queryID)
+		err := waitForQueryToComplete(context.Background(), mockClient, &queryID)
 		if err == nil {
 			t.Error("waitForQueryToComplete() should return error when GetQueryExecution fails")
 		}
@@ -757,7 +763,7 @@ func TestAthenaQuerier_waitForQueryToComplete(t *testing.T) {
 			}
 		}
 
-		err := querier.waitForQueryToComplete(ctx, mockClient, &queryID)
+		err := waitForQueryToComplete(ctx, mockClient, &queryID)
 		if err == nil {
 			t.Error("waitForQueryToComplete() should return error when context is cancelled")
 		}
@@ -769,7 +775,7 @@ func TestAthenaQuerier_waitForQueryToComplete(t *testing.T) {
 
 	// Test with nil query execution ID
 	t.Run("nil_query_execution_id", func(t *testing.T) {
-		err := querier.waitForQueryToComplete(context.Background(), mockClient, nil)
+		err := waitForQueryToComplete(context.Background(), mockClient, nil)
 		if err == nil {
 			t.Error("waitForQueryToComplete() should return error when query execution ID is nil")
 		}
@@ -952,5 +958,55 @@ func TestParseARN(t *testing.T) {
 	result = ParseARN(id)
 	if result != id {
 		t.Errorf("ParseARN() for empty string = %v, want %v", result, id)
+	}
+}
+
+func TestReadQueryResults(t *testing.T) {
+	page := func(next *string) *athena.GetQueryResultsOutput {
+		return &athena.GetQueryResultsOutput{ResultSet: &types.ResultSet{}, NextToken: next}
+	}
+	// pagesWithFirstCall serves two pages, failing the first call with firstErr. It gives up after a few calls
+	// so a regression to retrying the failed page fails the test instead of hanging it.
+	pagesWithFirstCall := func(firstErr error, calls *int) *MockAthenaClient {
+		return &MockAthenaClient{
+			GetQueryResultsFunc: func(_ context.Context, in *athena.GetQueryResultsInput, _ ...func(*athena.Options)) (*athena.GetQueryResultsOutput, error) {
+				*calls++
+				switch {
+				case *calls > 5:
+					return page(nil), nil
+				case firstErr != nil:
+					return nil, firstErr
+				case in.NextToken == nil:
+					return page(aws.String("p2")), nil
+				default:
+					return page(nil), nil
+				}
+			},
+		}
+	}
+
+	tests := map[string]struct {
+		firstErr  error
+		fnResult  bool
+		wantErr   bool
+		wantCalls int
+		wantPages int
+	}{
+		"reads every page":                    {fnResult: true, wantCalls: 2, wantPages: 2},
+		"page error is returned, not retried": {firstErr: errors.New("AccessDenied"), fnResult: true, wantErr: true, wantCalls: 1},
+		"unprocessable page stops the read":   {fnResult: false, wantErr: true, wantCalls: 1, wantPages: 1},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			calls, pages := 0, 0
+			err := readQueryResults(context.Background(), pagesWithFirstCall(tt.firstErr, &calls), &athena.GetQueryResultsInput{},
+				func(*athena.GetQueryResultsOutput) bool { pages++; return tt.fnResult })
+			if (err != nil) != tt.wantErr {
+				t.Errorf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if calls != tt.wantCalls || pages != tt.wantPages {
+				t.Errorf("calls = %d, pages = %d, want %d and %d", calls, pages, tt.wantCalls, tt.wantPages)
+			}
+		})
 	}
 }

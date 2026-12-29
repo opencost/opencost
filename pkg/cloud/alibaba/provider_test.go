@@ -2298,3 +2298,69 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_ErrorHandling(t *testing.T)
 		}
 	})
 }
+
+func TestAlibabaRefreshCustomPricing(t *testing.T) {
+	cp := &models.CustomPricing{
+		CPU: "0.05",
+		RAM: "0.006",
+		GPU: "2.0",
+	}
+	pricingEntry := &AlibabaPricing{
+		Node: &models.Node{BaseCPUPrice: "old"},
+	}
+	a := &Alibaba{
+		Config:  &fakeProviderConfig{customPricing: cp},
+		Pricing: map[string]*AlibabaPricing{"cn-hangzhou,ecs.g6.large,linux": pricingEntry},
+	}
+	if err := a.RefreshCustomPricing(); err != nil {
+		t.Fatalf("RefreshCustomPricing() unexpected error: %v", err)
+	}
+	if pricingEntry.Node.BaseCPUPrice != cp.CPU {
+		t.Errorf("BaseCPUPrice = %q, want %q", pricingEntry.Node.BaseCPUPrice, cp.CPU)
+	}
+	if pricingEntry.Node.BaseRAMPrice != cp.RAM {
+		t.Errorf("BaseRAMPrice = %q, want %q", pricingEntry.Node.BaseRAMPrice, cp.RAM)
+	}
+	if pricingEntry.Node.BaseGPUPrice != cp.GPU {
+		t.Errorf("BaseGPUPrice = %q, want %q", pricingEntry.Node.BaseGPUPrice, cp.GPU)
+	}
+}
+
+func TestParseAlibabaAccessKey(t *testing.T) {
+	ak, err := parseAlibabaAccessKey([]byte(`{"alibaba_access_key_id":"id","alibaba_secret_access_key":"secret"}`))
+	if err != nil {
+		t.Fatalf("valid key file rejected: %v", err)
+	}
+	if ak.AccessKeyID != "id" || ak.SecretAccessKey != "secret" {
+		t.Errorf("unexpected key: %+v", ak)
+	}
+
+	if _, err := parseAlibabaAccessKey([]byte(`null`)); err == nil {
+		t.Error("an empty key file (null) must be rejected, not dereferenced")
+	}
+}
+
+// The decoder excerpts the input into its errors, and the input is the key file.
+func TestParseAlibabaAccessKey_DoesNotLeakSecret(t *testing.T) {
+	const secret = "s3cr3t-access-key-VALUE"
+	_, err := parseAlibabaAccessKey([]byte(`{"alibaba_access_key_id":"id","alibaba_secret_access_key":"` + secret + `",}`))
+	if err == nil {
+		t.Fatal("malformed key file must be rejected")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("error leaks the secret: %v", err)
+	}
+}
+
+func TestAlibabaAccessKey_FormattingRedactsSecret(t *testing.T) {
+	const secret = "s3cr3t-access-key-VALUE"
+	ak := AlibabaAccessKey{AccessKeyID: "id", SecretAccessKey: secret}
+	for _, format := range []string{"%v", "%+v", "%#v"} {
+		if out := fmt.Sprintf(format, ak); strings.Contains(out, secret) {
+			t.Errorf("%s leaks the secret: %s", format, out)
+		}
+		if out := fmt.Sprintf(format, &ak); strings.Contains(out, secret) {
+			t.Errorf("%s of a pointer leaks the secret: %s", format, out)
+		}
+	}
+}

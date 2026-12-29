@@ -207,3 +207,21 @@ func Test_GetAddConfigHandler(t *testing.T) {
 		t.Fatalf("expected 200 status code, got %v: %v", w.Code, w.Body.String())
 	}
 }
+
+func TestParseConfig_ErrorsDoNotCarryCredentials(t *testing.T) {
+	bodies := map[string]string{
+		AthenaConfigType:   `{"bucket":"b","region":"r","database":"d","table":"t","workgroup":"w","account":"a","authorizer":{"authorizerType":"AWSAccessKey","id":"AKIDFAKE","secret":"SUPERSECRETACCESSKEY"},"x" 1}`,
+		BigQueryConfigType: `{"projectID":"p","dataset":"d","table":"t","authorizer":{"authorizerType":"GCPServiceAccountKey","key":{"private_key":"SUPERSECRETPRIVATEKEY","n":5}}}`,
+		S3ConfigType:       `{"bucket":"b","authorizer":{"authorizerType":"AWSAccessKey","id":"AKIDFAKE","secret":"SUPERSECRETACCESSKEY"},"x" 1}`,
+	}
+	for configType, body := range bodies {
+		_, err := ParseConfig(configType, strings.NewReader(body))
+		if err == nil {
+			t.Errorf("%s: expected an error", configType)
+			continue
+		}
+		if strings.Contains(err.Error(), "SUPERSECRET") {
+			t.Errorf("%s: error leaks credentials: %s", configType, err)
+		}
+	}
+}

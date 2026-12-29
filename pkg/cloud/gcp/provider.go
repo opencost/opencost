@@ -16,6 +16,7 @@ import (
 	"time"
 
 	coreenv "github.com/opencost/opencost/core/pkg/env"
+	"github.com/opencost/opencost/pkg/cloud"
 	"github.com/opencost/opencost/pkg/cloud/aws"
 	"github.com/opencost/opencost/pkg/cloud/httputil"
 	"github.com/opencost/opencost/pkg/cloud/models"
@@ -158,9 +159,10 @@ func (gcp *GCP) GetConfig() (*models.CustomPricing, error) {
 // BigQueryConfig contain the required config and credentials to access OOC resources for GCP
 // Deprecated: v1.104 Use BigQueryConfiguration instead
 type BigQueryConfig struct {
-	ProjectID          string            `json:"projectID"`
-	BillingDataDataset string            `json:"billingDataDataset"`
-	Key                map[string]string `json:"key"`
+	ProjectID            string            `json:"projectID"`
+	BillingDataDataset   string            `json:"billingDataDataset"`
+	Key                  map[string]string `json:"key"`
+	ExcludePartitionTime bool              `json:"excludePartitionTime"`
 }
 
 // IsEmpty returns true if all fields in config are empty, false if not.
@@ -198,7 +200,7 @@ func (*GCP) loadGCPAuthSecret() {
 			errMessage = err.Error()
 		}
 
-		log.Warnf("Failed to load auth secret, or was not mounted: %s", errMessage)
+		log.DedupedDebugf(1, "Failed to load auth secret, or was not mounted: %s", errMessage)
 		return
 	}
 
@@ -208,7 +210,7 @@ func (*GCP) loadGCPAuthSecret() {
 		return
 	}
 
-	err = os.WriteFile(keyPath, result, 0644)
+	err = fileutil.WriteFilePrivate(keyPath, result)
 	if err != nil {
 		log.Warnf("Failed to copy auth secret to %s: %s", keyPath, err.Error())
 	}
@@ -237,7 +239,7 @@ func (gcp *GCP) UpdateConfig(r io.Reader, updateType string) (*models.CustomPric
 				}
 
 				keyPath := env.GetGCPAuthSecretFilePath()
-				err = os.WriteFile(keyPath, j, 0644)
+				err = fileutil.WriteFilePrivate(keyPath, j)
 				if err != nil {
 					return err
 				}
@@ -737,6 +739,10 @@ func (gcp *GCP) parsePage(r io.Reader, inputKeys map[string]models.Key, pvKeys m
 					instanceType = "n4standard"
 				}
 
+				if (instanceType == "ram" || instanceType == "cpu") && strings.Contains(strings.ToUpper(product.Description), "C4 INSTANCE") {
+					instanceType = "c4standard"
+				}
+
 				if (instanceType == "ram" || instanceType == "cpu") && strings.Contains(strings.ToUpper(product.Description), "A2 INSTANCE") {
 					instanceType = "a2"
 				}
@@ -996,6 +1002,27 @@ func (gcp *GCP) getBillingAPIClientAndURL(apiKey, currencyCode string) (*http.Cl
 	return googleHttpClient, url.String(), nil
 }
 
+// fetchAndParsePage fetches a single GCP Billing API page, validates the HTTP
+// status code, and parses the body. The response body is always closed before
+// returning, so paginating the full catalog no longer leaks a connection per
+// page.
+func (gcp *GCP) fetchAndParsePage(client *http.Client, reqURL string, inputKeys map[string]models.Key, pvKeys map[string]models.PVKey) (map[string]*GCPPricing, string, error) {
+	// The request URL carries the API key as a query parameter, and net/http puts the URL into its errors, so
+	// every error that leaves this function is scrubbed of the key.
+	resp, err := client.Get(reqURL)
+	if err != nil {
+		return nil, "", cloud.RedactSecrets(err, gcp.APIKey)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("GCP Billing API responded with error status code %d", resp.StatusCode)
+	}
+
+	page, token, err := gcp.parsePage(resp.Body, inputKeys, pvKeys)
+	return page, token, cloud.RedactSecrets(err, gcp.APIKey)
+}
+
 func (gcp *GCP) parsePages(inputKeys map[string]models.Key, pvKeys map[string]models.PVKey) (map[string]*GCPPricing, error) {
 	c, err := gcp.GetConfig()
 	if err != nil {
@@ -1026,11 +1053,7 @@ func (gcp *GCP) parsePagesWithClient(httpClient *http.Client, url string, inputK
 		if pageToken != "" {
 			reqURL = url + "&pageToken=" + pageToken
 		}
-		resp, err := httpClient.Get(reqURL)
-		if err != nil {
-			return err
-		}
-		page, token, err := gcp.parsePage(resp.Body, inputKeys, pvKeys)
+		page, token, err := gcp.fetchAndParsePage(httpClient, reqURL, inputKeys, pvKeys)
 		if err != nil {
 			return err
 		}
@@ -1139,7 +1162,7 @@ func (gcp *GCP) DownloadPricingData() error {
 
 	reserved, err := gcp.getReservedInstances()
 	if err != nil {
-		log.Warnf("Failed to lookup reserved instance data: %s", err.Error())
+		log.DedupedWarningf(1, "Failed to lookup reserved instance data: %s", err.Error())
 	} else {
 		gcp.ReservedInstances = reserved
 
@@ -1562,6 +1585,8 @@ func parseGCPInstanceTypeLabel(it string) string {
 			instanceType = "n2standard"
 		} else if instanceType == "n4highmem" || instanceType == "n4highcpu" {
 			instanceType = "n4standard" // N4 variants are priced the same per vCPU and RAM
+		} else if instanceType == "c4highmem" || instanceType == "c4highcpu" {
+			instanceType = "c4standard" // C4 variants are priced the same per vCPU and RAM
 		} else if instanceType == "e2highmem" || instanceType == "e2highcpu" {
 			instanceType = "e2standard"
 		} else if instanceType == "n2dhighmem" || instanceType == "n2dhighcpu" {
@@ -1594,6 +1619,21 @@ func (gcp *gcpKey) Features() string {
 	}
 
 	return region + "," + instanceType + "," + usageType
+}
+
+// RefreshCustomPricing reloads base price fields from config.
+// Avoids the full node/PV discovery and external GCP API calls in DownloadPricingData.
+func (gcp *GCP) RefreshCustomPricing() error {
+	gcp.DownloadPricingDataLock.Lock()
+	defer gcp.DownloadPricingDataLock.Unlock()
+	c, err := gcp.Config.GetCustomPricingData()
+	if err != nil {
+		return err
+	}
+	gcp.BaseCPUPrice = c.CPU
+	gcp.ProjectID = c.ProjectID
+	gcp.BillingDataDataset = c.BillingDataDataset
+	return nil
 }
 
 // AllNodePricing returns the GCP pricing objects stored
@@ -1703,7 +1743,7 @@ func sustainedUseDiscount(class string, defaultDiscount float64, isPreemptible b
 	}
 	discount := defaultDiscount
 	switch class {
-	case "e2", "f1", "g1", "n4":
+	case "e2", "f1", "g1", "n4", "c4":
 		discount = 0.0
 	case "n2", "n2d":
 		discount = 0.2

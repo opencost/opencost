@@ -51,6 +51,24 @@ func StreamingGet(ctx context.Context, url string) (*http.Response, error) {
 	return StreamingClient().Do(req)
 }
 
+// StreamingGetWithRedirectCheck is StreamingGet for downloads whose redirect targets must be
+// vetted. checkRedirect is called for every redirect with the request about to be sent and
+// the requests already made, as http.Client.CheckRedirect does; returning an error aborts the
+// download. A nil checkRedirect behaves like StreamingGet, which follows up to 10 redirects
+// to any location.
+func StreamingGetWithRedirectCheck(ctx context.Context, url string, checkRedirect func(req *http.Request, via []*http.Request) error) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{
+		// Share the streaming client's transport (and connection pool) and its timeouts.
+		Transport:     StreamingClient().Transport,
+		CheckRedirect: checkRedirect,
+	}
+	return client.Do(req)
+}
+
 // newStreamingClient builds the streaming client from a base RoundTripper. It
 // takes the base transport as a parameter so the fallback path can be exercised
 // by tests; production passes http.DefaultTransport.

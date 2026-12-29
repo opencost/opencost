@@ -72,8 +72,11 @@ func NewClusterStorageWith(config ClusterConfig) (*ClusterStorage, error) {
 	}
 
 	cs := &ClusterStorage{
-		host:   config.Host,
-		port:   config.Port,
+		host: config.Host,
+		port: config.Port,
+		// No http.Client.Timeout: it covers reading the response body, which would cut off a large
+		// download over a slow link. An unresponsive peer is still bounded by the transport, which
+		// has a dial timeout and the configured response header timeout (2 minutes by default).
 		client: &http.Client{Transport: dt},
 	}
 
