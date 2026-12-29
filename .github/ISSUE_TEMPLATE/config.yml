@@ -3,7 +3,7 @@ contact_links:
   - name: Questions & Support (GitHub Discussions)
     url: https://github.com/opencost/opencost/discussions
     about: Ask questions about installing, configuring, or using OpenCost.
-  - name: Community Chat (CNCF Slack #opencost)
+  - name: "Community Chat (CNCF Slack #opencost)"
     url: https://cloud-native.slack.com/archives/C03D56FPD4G
     about: Chat with maintainers and community members on CNCF Slack (sign up at https://slack.cncf.io/).
   - name: OpenCost UI Issues
