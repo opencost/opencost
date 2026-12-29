@@ -30,18 +30,22 @@ IDs and removes the `azure://` prefix from Azure provider IDs; other provider
 IDs are used as-is. Use the same `InstanceIDField` for all node rows because
 the provider uses one field to look up nodes.
 
-The CSV can also price GPUs and persistent volumes. Use `gpu` for a GPU type:
+The CSV can also price GPUs and persistent volumes. A `gpu` row adds a charge
+to a matching node price. Include the `node` row in the same file and keep
+only one header when combining examples.
 
 ```csv
 EndTimestamp,InstanceID,Region,AssetClass,InstanceIDField,InstanceType,MarketPriceHourly,Version
+,worker-a,,node,metadata.name,,0.24,
 ,Quadro_RTX_4000,,gpu,nvidia.com/gpu_type,,0.75,
 ```
 
-Here, `InstanceIDField` is a **node label key** and `InstanceID` is its value.
-The hourly price is per GPU; OpenCost multiplies it by the node's
-`nvidia.com/gpu` capacity and adds it to the node price. A `gpulabel` row uses
-the same label key and value but provides a GPU price through the separate
-GPU-label lookup.
+In the `gpu` row, `InstanceIDField` is a **node label key** and `InstanceID`
+is its value. OpenCost multiplies the hourly GPU price by the node's
+`nvidia.com/gpu` capacity. For example, if `worker-a` has the label
+`nvidia.com/gpu_type=Quadro_RTX_4000` and two GPUs, its hourly cost is
+`0.24 + 2 × 0.75 = 1.74`. A `gpulabel` row uses the same label key and value
+but provides a GPU price through the separate GPU-label lookup.
 
 Use `pv` to price a persistent volume, for example by its name:
 
