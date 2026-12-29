@@ -238,13 +238,18 @@ The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (5m), `WriteTimeou
 `AWS_PRICING_CACHE_ENABLED=true` the file is stored and revalidated with `If-None-Match`,
 so an unchanged file costs one conditional request instead of a few hundred MB.
 
-It is off by default because it needs local storage roughly the size of the offer file
-(~436 MB for a single region), which counts against the pod's `ephemeral-storage`. Set
-`AWS_PRICING_CACHE_DIR` to a volume if the writable layer is not the right place for it.
+It is off by default because it needs local storage, which counts against the pod's
+`ephemeral-storage` unless `AWS_PRICING_CACHE_DIR` is on a volume. Allow for two copies of
+the offer file, because the old one is kept until its replacement has downloaded: about
+1 GB for a single region. If the file does not fit, it is downloaded again without being
+cached and caching is retried after an hour.
 
-The all-region offer file — requested when nodes span regions, when a node is missing its
-region label, or at startup before the cluster cache is populated — is around 9 GB and is
-never cached regardless of this setting.
+When OpenCost chooses the URL itself, it requests the all-region offer file (around 9 GB)
+if nodes span regions, if a node is missing its region label, or at startup before the
+cluster cache is populated. That file is never cached. A file set with `AWS_PRICING_URL` is
+cached whatever its size, so a single-region cluster should set it to that region's offer
+file, and a cluster that does want the all-region file cached can set it to that one and
+allow about 20 GB.
 
 ### Prometheus Settings
 
