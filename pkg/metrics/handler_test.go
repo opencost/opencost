@@ -1,18 +1,24 @@
 package metrics
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	coreerrors "github.com/opencost/opencost/core/pkg/errors"
 	"github.com/opencost/opencost/core/pkg/log"
+	"github.com/opencost/opencost/pkg/util/httpserver"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -89,7 +95,7 @@ func newTestMetricsHandler(t *testing.T, collectors ...prometheus.Collector) htt
 	for _, c := range collectors {
 		require.NoError(t, registry.Register(c))
 	}
-	return newMetricsHandler(registry, registry)
+	return newMetricsHandler(registry, registry, maxMetricsRequestsInFlight, metricsWriteTimeout)
 }
 
 func scrape(h http.Handler) *httptest.ResponseRecorder {
@@ -140,7 +146,7 @@ func TestMetricsHandler_NoErrorWithoutCollectorError(t *testing.T) {
 	require.Equal(t, http.StatusOK, reply.Code)
 	assert.Contains(t, reply.Body.String(), `test_good{id="b"} 1`)
 	assert.Contains(t, reply.Body.String(), `promhttp_metric_handler_errors_total{cause="gathering"} 0`)
-	assert.Empty(t, logs.messages(t, "metrics handler"))
+	assert.Empty(t, logs.messages(t, "metrics handler: error"))
 }
 
 func TestMetricsHandler_KeepsInstrumentation(t *testing.T) {
@@ -250,4 +256,252 @@ func TestMetricsHandler_WriteErrorsHaveTheirOwnLimit(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, scrape(h).Code)
 	assert.Len(t, logs.messages(t, "metrics handler: "+gatherErrorKind), 2)
+}
+
+// testWait is how long a test waits for something that should happen at once.
+const testWait = 10 * time.Second
+
+// blockingCollector holds every gather until release is closed.
+type blockingCollector struct {
+	desc    *prometheus.Desc
+	started chan struct{}
+	release chan struct{}
+}
+
+func newBlockingCollector() *blockingCollector {
+	return &blockingCollector{
+		desc:    prometheus.NewDesc("test_blocking", "A gauge that is slow to collect.", nil, nil),
+		started: make(chan struct{}, 16),
+		release: make(chan struct{}),
+	}
+}
+
+func (c *blockingCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+func (c *blockingCollector) Collect(ch chan<- prometheus.Metric) {
+	c.started <- struct{}{}
+	<-c.release
+	ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, 1)
+}
+
+// assertInFlightLimit fills h with limit requests held in c and checks that one more is
+// turned away, and that requests are served again once the others have finished.
+func assertInFlightLimit(t *testing.T, h http.Handler, c *blockingCollector, limit int) {
+	t.Helper()
+	var wg sync.WaitGroup
+	release := sync.OnceFunc(func() { close(c.release) })
+	t.Cleanup(func() {
+		release()
+		wg.Wait()
+	})
+
+	start := func() <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		wg.Go(func() { done <- scrape(h) })
+		return done
+	}
+
+	held := make([]<-chan *httptest.ResponseRecorder, 0, limit)
+	for i := range limit {
+		held = append(held, start())
+		select {
+		case <-c.started:
+		case <-time.After(testWait):
+			t.Fatalf("request %d did not reach the collector", i+1)
+		}
+	}
+
+	select {
+	case reply := <-start():
+		assert.Equal(t, http.StatusServiceUnavailable, reply.Code)
+		assert.Contains(t, reply.Body.String(), fmt.Sprintf("Limit of concurrent requests reached (%d)", limit))
+	case <-c.started:
+		t.Fatalf("request %d was let in", limit+1)
+	case <-time.After(testWait):
+		t.Fatal("the extra request got no reply")
+	}
+
+	release()
+	for _, done := range held {
+		assert.Equal(t, http.StatusOK, (<-done).Code)
+	}
+	assert.Equal(t, http.StatusOK, scrape(h).Code)
+}
+
+func TestMetricsHandler_InFlightLimit(t *testing.T) {
+	collector := newBlockingCollector()
+	registry := prometheus.NewRegistry()
+	require.NoError(t, registry.Register(collector))
+
+	assertInFlightLimit(t, newMetricsHandler(registry, registry, 1, time.Minute), collector, 1)
+}
+
+func TestNewMetricsHandler_AllowsFiveRequestsInFlight(t *testing.T) {
+	collector := newBlockingCollector()
+	require.NoError(t, prometheus.Register(collector))
+	t.Cleanup(func() { prometheus.Unregister(collector) })
+
+	assertInFlightLimit(t, NewMetricsHandler(), collector, 5)
+}
+
+// deadlineRecorder records the write deadlines a handler sets.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (r *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	r.deadlines = append(r.deadlines, deadline)
+	return nil
+}
+
+func TestNewMetricsHandler_SetsWriteDeadline(t *testing.T) {
+	logs := captureLogs(t)
+	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+
+	before := time.Now()
+	NewMetricsHandler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	after := time.Now()
+
+	require.Len(t, recorder.deadlines, 1)
+	assert.WithinRange(t, recorder.deadlines[0], before.Add(60*time.Second), after.Add(60*time.Second))
+	assert.Empty(t, logs.messages(t, "no write deadline"))
+}
+
+func TestMetricsHandler_ServesWithoutWriteDeadlineSupport(t *testing.T) {
+	logs := captureLogs(t)
+	h := newTestMetricsHandler(t, metricList{gauge("test_good", "a")})
+
+	// A recorder has no connection to set a deadline on.
+	for range 3 {
+		reply := scrape(h)
+		require.Equal(t, http.StatusOK, reply.Code)
+		assert.Contains(t, reply.Body.String(), `test_good{id="a"} 1`)
+	}
+
+	assert.Len(t, logs.messages(t, "no write deadline"), 1)
+}
+
+// largeCollector returns series that make a reply of about 4 MB, far more than the
+// socket buffers set by newMetricsServer can take.
+func largeCollector() metricList {
+	padding := strings.Repeat("p", 4096)
+	var series metricList
+	for i := range 1000 {
+		series = append(series, gauge(fmt.Sprintf("test_large_%04d", i), padding))
+	}
+	return series
+}
+
+// newMetricsServer serves h behind the middleware of the API server. A value is sent on the
+// returned channel each time a request has been through the whole chain.
+func newMetricsServer(t *testing.T, h http.Handler) (*httptest.Server, <-chan struct{}) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", h)
+	telemetry := ResponseMetricMiddleware(mux, NewRouteResolver(mux, nil))
+	cors := httpserver.CORSMiddleware([]string{"https://ui.example.com"})(telemetry)
+	chain := coreerrors.PanicHandlerMiddleware(cors)
+
+	returned := make(chan struct{}, 16)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { returned <- struct{}{} }()
+		chain.ServeHTTP(w, r)
+	}))
+	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if tcp, ok := conn.(*net.TCPConn); ok && state == http.StateNew {
+			_ = tcp.SetWriteBuffer(4096)
+		}
+	}
+	server.Start()
+	t.Cleanup(server.Close)
+	return server, returned
+}
+
+// sendScrape opens a connection to server and asks for /metrics without reading the reply.
+func sendScrape(t *testing.T, server *httptest.Server) net.Conn {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), testWait)
+	require.NoError(t, err)
+	// Registered after the server's cleanup so that it runs first and frees any held write.
+	t.Cleanup(func() { _ = conn.Close() })
+
+	require.NoError(t, conn.(*net.TCPConn).SetReadBuffer(4096))
+	require.NoError(t, conn.SetDeadline(time.Now().Add(testWait)))
+	_, err = io.WriteString(conn, "GET /metrics HTTP/1.1\r\nHost: metrics\r\nOrigin: https://ui.example.com\r\n\r\n")
+	require.NoError(t, err)
+	return conn
+}
+
+func TestMetricsHandler_WriteDeadlineThroughMiddleware(t *testing.T) {
+	logs := captureLogs(t)
+	registry := prometheus.NewRegistry()
+	require.NoError(t, registry.Register(largeCollector()))
+	server, returned := newMetricsServer(t, newMetricsHandler(registry, registry, 1, 200*time.Millisecond))
+
+	conn := sendScrape(t, server)
+
+	select {
+	case <-returned:
+	case <-time.After(testWait):
+		t.Fatal("the handler is still writing to a client that reads nothing")
+	}
+	assert.Empty(t, logs.messages(t, "no write deadline"))
+
+	// The server closes the connection, so what the client can still read is cut short.
+	reply, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err == nil {
+		defer func() { _ = reply.Body.Close() }()
+		_, err = io.Copy(io.Discard, reply.Body)
+	}
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the connection was left open")
+}
+
+// A request keeps its in-flight slot until the reply is written, not only while it gathers.
+func TestMetricsHandler_SlotHeldWhileReplyIsWritten(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	require.NoError(t, registry.Register(largeCollector()))
+	server, returned := newMetricsServer(t, newMetricsHandler(registry, registry, 1, time.Minute))
+
+	stalled := sendScrape(t, server)
+	// The status line shows that gathering is over and the reply is being written.
+	status, err := bufio.NewReader(stalled).ReadString('\n')
+	require.NoError(t, err)
+	require.Contains(t, status, "200 OK")
+
+	client := server.Client()
+	client.Timeout = testWait
+	reply, err := client.Get(server.URL + "/metrics")
+	require.NoError(t, err)
+	require.NoError(t, reply.Body.Close())
+	assert.Equal(t, http.StatusServiceUnavailable, reply.StatusCode)
+
+	require.NoError(t, stalled.Close())
+	for range 2 {
+		select {
+		case <-returned:
+		case <-time.After(testWait):
+			t.Fatal("a request did not finish")
+		}
+	}
+}
+
+func TestMetricsHandler_ReadingClientGetsWholeReply(t *testing.T) {
+	logs := captureLogs(t)
+	registry := prometheus.NewRegistry()
+	require.NoError(t, registry.Register(largeCollector()))
+	server, _ := newMetricsServer(t, newMetricsHandler(registry, registry, 1, time.Minute))
+
+	client := server.Client()
+	client.Timeout = testWait
+	reply, err := client.Get(server.URL + "/metrics")
+	require.NoError(t, err)
+	defer func() { _ = reply.Body.Close() }()
+	body, err := io.ReadAll(reply.Body)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusOK, reply.StatusCode)
+	assert.Contains(t, string(body), "test_large_0999{")
+	assert.Empty(t, logs.messages(t, "metrics handler"))
 }

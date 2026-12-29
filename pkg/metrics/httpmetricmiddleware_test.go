@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -190,5 +191,28 @@ func TestRouterPattern_ParameterValuesRepeatingStaticText(t *testing.T) {
 		if got := routerPattern(router, "GET", tt.path); got != tt.want {
 			t.Errorf("routerPattern(%q) = %q, want %q", tt.path, got, tt.want)
 		}
+	}
+}
+
+func TestResponseWriterAdapter_Unwrap(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	var adapter http.ResponseWriter = &responseWriterAdapter{w: recorder}
+
+	unwrapper, ok := adapter.(interface{ Unwrap() http.ResponseWriter })
+	if !ok {
+		t.Fatal("the adapter has no Unwrap method")
+	}
+	if unwrapper.Unwrap() != http.ResponseWriter(recorder) {
+		t.Error("Unwrap did not return the wrapped writer")
+	}
+
+	if err := http.NewResponseController(adapter).Flush(); err != nil || !recorder.Flushed {
+		t.Errorf("flush through the adapter: err = %v, flushed = %v", err, recorder.Flushed)
+	}
+
+	// The adapter must not add anything the wrapped writer cannot do.
+	err := http.NewResponseController(adapter).SetWriteDeadline(time.Now())
+	if !errors.Is(err, http.ErrNotSupported) {
+		t.Errorf("SetWriteDeadline on a recorder: err = %v, want http.ErrNotSupported", err)
 	}
 }
