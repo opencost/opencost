@@ -296,6 +296,10 @@ func (rlpc *RateLimitedPrometheusClient) worker() {
 			var status []*RateLimitResponseStatus
 			var retries int = retryOpts.MaxRetries
 			var defaultWait time.Duration = retryOpts.DefaultRetryWait
+			if req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
+				// A streaming body cannot be replayed. Return the rate limit error.
+				retries = 0
+			}
 
 			for retries > 0 && res != nil && httputil.IsRateLimited(res, body) {
 				// calculate amount of time to wait before retry, in the event the default wait is used,
@@ -317,6 +321,15 @@ func (rlpc *RateLimitedPrometheusClient) worker() {
 				case <-ctx.Done():
 					res, body, err = nil, nil, ctx.Err()
 				case <-time.After(retryAfter):
+					if req.GetBody != nil {
+						// Prometheus sends queries as POST forms. Each attempt needs a fresh body.
+						req = req.Clone(req.Context())
+						req.Body, err = req.GetBody()
+						if err != nil {
+							res, body = nil, nil
+							break
+						}
+					}
 					res, body, err = rlpc.client.Do(ctx, req)
 				}
 			}

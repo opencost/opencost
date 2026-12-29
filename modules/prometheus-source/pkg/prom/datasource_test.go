@@ -76,8 +76,18 @@ func TestDetectRangeOffset(t *testing.T) {
 func TestRateLimitedRangeProbe(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if requests.Add(1) == 1 {
+		if got := r.PostFormValue("query"); got != rangeSemanticsProbe {
+			t.Errorf("probe form query = %q, want %q", got, rangeSemanticsProbe)
+		}
+		switch requests.Add(1) {
+		case 1:
 			w.Header().Set("Retry-After", "3")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		case 2:
+			// Force a fresh connection so transport-level retries cannot mask an empty form.
+			w.Header().Set("Connection", "close")
+			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
@@ -105,9 +115,9 @@ func TestRateLimitedRangeProbe(t *testing.T) {
 		t.Fatal("probe waited for Retry-After despite its deadline")
 	}
 
-	// The only worker must be available for the next request.
+	// The only worker must handle the next probe and resend its form on retry.
 	offset, err = detectRangeOffset(api, "r409-4d1cd395", time.Second)
-	if !offset || err != nil || requests.Load() != 2 {
+	if !offset || err != nil || requests.Load() != 3 {
 		t.Fatalf("next probe returned (%t, %v) after %d requests", offset, err, requests.Load())
 	}
 }
