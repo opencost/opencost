@@ -24,8 +24,6 @@ import (
 	"github.com/opencost/opencost/pkg/metrics"
 	"github.com/opencost/opencost/pkg/util/httpserver"
 
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -161,7 +159,7 @@ func Execute(opts *AgentOpts) error {
 
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/healthz", Healthz)
-	rootMux.Handle("/metrics", promhttp.Handler())
+	rootMux.Handle("/metrics", metrics.NewMetricsHandler())
 	telemetryHandler := metrics.ResponseMetricMiddleware(rootMux, metrics.NewRouteResolver(rootMux, nil))
 	handler := httpserver.CORSMiddleware(env.GetCORSAllowedOrigins())(telemetryHandler)
 

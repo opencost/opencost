@@ -15,7 +15,6 @@ import (
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/pkg/cloudcost"
 	"github.com/opencost/opencost/pkg/customcost"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	mcp_sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/opencost/opencost/core/pkg/errors"
@@ -120,7 +119,7 @@ func execute(ctx context.Context, conf *Config) error {
 
 	rootMux := http.NewServeMux()
 	rootMux.Handle("/", router)
-	rootMux.Handle("/metrics", promhttp.Handler())
+	rootMux.Handle("/metrics", metrics.NewMetricsHandler())
 	telemetryHandler := metrics.ResponseMetricMiddleware(rootMux, metrics.NewRouteResolver(rootMux, router))
 	handler := httpserver.CORSMiddleware(env.GetCORSAllowedOrigins())(telemetryHandler)
 
