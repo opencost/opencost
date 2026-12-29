@@ -279,11 +279,13 @@ func TestExporter_CostPerMillionTokensRequiresTokens(t *testing.T) {
 	tests := []struct {
 		name             string
 		promptTokens     float64
+		cachedTokens     float64
 		generationTokens float64
 		wantPhases       []string
 	}{
 		{name: "idle window", wantPhases: nil},
 		{name: "prompt tokens only", promptTokens: 1000, wantPhases: []string{"", "prompt"}},
+		{name: "prompt tokens only, all cached", promptTokens: 1000, cachedTokens: 1000, wantPhases: []string{"", "prompt"}},
 		{name: "generation tokens only", generationTokens: 1000, wantPhases: []string{"", "generation"}},
 		{name: "both", promptTokens: 1000, generationTokens: 1000, wantPhases: []string{"", "generation", "prompt"}},
 	}
@@ -296,7 +298,8 @@ func TestExporter_CostPerMillionTokensRequiresTokens(t *testing.T) {
 
 			ic := sampleMetric("")
 			ic.PromptTokens = tt.promptTokens
-			ic.EffectiveInputTokens = tt.promptTokens
+			ic.CachedTokens = tt.cachedTokens
+			ic.EffectiveInputTokens = tt.promptTokens - tt.cachedTokens
 			ic.GenerationTokens = tt.generationTokens
 			ic.TotalTokens = tt.promptTokens + tt.generationTokens
 			NewCalculator(&Config{AllocationMode: AllocationModeMultiplier}).CalculateCosts([]*InferenceCost{ic})
