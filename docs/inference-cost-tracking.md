@@ -94,6 +94,8 @@ The `phase` label distinguishes between:
 - `prompt` — Input/prompt token cost
 - `generation` — Output/generation token cost
 
+A series is only exported when tokens of that kind were processed in the window. A model with no tokens has no `llm_cost_per_million_tokens` series, because its cost per token is undefined; its cost still appears in `llm_total_hourly_cost`.
+
 The `allocation_method` label (present only when `phase` is set) indicates how the input/output split was calculated:
 
 | Value | Meaning |
@@ -101,7 +103,7 @@ The `allocation_method` label (present only when `phase` is set) indicates how t
 | `compute_time` | Cost split proportionally by vLLM prefill/decode time. KV cache utilization is reported separately in `llm_cache_savings_fraction`. |
 | `prefix_caching_off` | Same time-based split but prefix caching is explicitly disabled on the vLLM instance — `llm_cache_savings_fraction` will be zero by configuration. |
 | `multiplier` | Fixed output/input cost ratio (vLLM timing metrics unavailable; default ratio 2.5×). |
-| *(empty)* | No tokens processed or total cost is zero (allocation join failed — see [Labeling Requirements](#labeling-requirements)). |
+| *(empty)* | Total cost is zero (allocation join failed — see [Labeling Requirements](#labeling-requirements)). |
 
 ```promql
 # Current blended cost per 1M tokens
