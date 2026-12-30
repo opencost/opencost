@@ -7,10 +7,17 @@ import (
 	"github.com/opencost/opencost/core/pkg/opencost"
 )
 
-func newResultPodKey(cluster string, namespace string, pod string) (podKey, error) {
+// resultCluster returns the cluster of a query result. Results without a
+// cluster label belong to the local cluster.
+func resultCluster(cluster string) string {
 	if cluster == "" {
-		cluster = coreenv.GetClusterID()
+		return coreenv.GetClusterID()
 	}
+	return cluster
+}
+
+func newResultPodKey(cluster string, namespace string, pod string) (podKey, error) {
+	cluster = resultCluster(cluster)
 
 	if namespace == "" {
 		return podKey{}, fmt.Errorf("namespace is required")

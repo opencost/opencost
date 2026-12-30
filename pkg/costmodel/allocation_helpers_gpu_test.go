@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
@@ -412,6 +413,52 @@ func TestApplyGPUsAllocated(t *testing.T) {
 			if alloc.GPUAllocation.GPUUsageAverage != nil {
 				t.Errorf("expected nil GPUUsageAverage, got %f", *alloc.GPUAllocation.GPUUsageAverage)
 			}
+		})
+	}
+
+	t.Run("allocated results only replace requests of the same cluster", func(t *testing.T) {
+		otherKey := newPodKey("cluster2", "namespace1", "pod1")
+		podMap := map[podKey]*pod{
+			podKey1:  newGPUTestPod(podKey1, 24*time.Hour),
+			otherKey: newGPUTestPod(otherKey, 24*time.Hour),
+		}
+		otherRequested := &source.GPUsRequestedResult{Cluster: "cluster2", Namespace: "namespace1", Pod: "pod1", Container: "container1", Data: gpuTestData(2)}
+
+		applyGPUsAllocated(podMap, []*source.GPUsRequestedResult{result(4), otherRequested}, []*source.GPUsAllocatedResult{result(1)}, nil)
+
+		for key, wantRequest := range map[podKey]float64{podKey1: 1, otherKey: 2} {
+			alloc := podMap[key].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil {
+				t.Errorf("%s: expected allocation with GPUAllocation, got %+v", key, alloc)
+				continue
+			}
+			if wantHours := wantRequest * 24; !util.IsApproximately(alloc.GPUHours, wantHours) {
+				t.Errorf("%s: expected GPUHours %f, got %f", key, wantHours, alloc.GPUHours)
+			}
+			assertFloatPtr(t, key.String()+" GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, wantRequest)
+		}
+	})
+
+	for name, labels := range map[string]struct{ requested, allocated string }{
+		"unlabeled requests are replaced by labeled allocated results": {requested: "", allocated: "cluster1"},
+		"labeled requests are replaced by unlabeled allocated results": {requested: "cluster1", allocated: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(coreenv.ClusterIDEnvVar, "cluster1")
+			podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+			requested, allocated := result(4), result(1)
+			requested.Cluster, allocated.Cluster = labels.requested, labels.allocated
+
+			applyGPUsAllocated(podMap, []*source.GPUsRequestedResult{requested}, []*source.GPUsAllocatedResult{allocated}, nil)
+
+			alloc := podMap[podKey1].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil {
+				t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
+			}
+			if !util.IsApproximately(alloc.GPUHours, 24) {
+				t.Errorf("expected GPUHours 24, got %f", alloc.GPUHours)
+			}
+			assertFloatPtr(t, "GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, 1)
 		})
 	}
 

@@ -3,6 +3,7 @@ package costmodel
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -886,10 +887,20 @@ func applyGPUInfo(podMap map[podKey]*pod, resGPUInfo []*source.GPUInfoResult, po
 }
 
 func applyGPUsAllocated(podMap map[podKey]*pod, resGPUsRequested []*source.GPUsRequestedResult, resGPUsAllocated []*source.GPUsAllocatedResult, podUIDKeyMap map[podKey][]podKey) {
-	if len(resGPUsAllocated) > 0 { // Use the new query, when it's become available in a window
-		resGPUsRequested = resGPUsAllocated
+	// Use the new query, when it's become available in a window. A window can span
+	// several clusters, so requests are only replaced for clusters that report it.
+	clustersWithAllocated := map[string]struct{}{}
+	for _, res := range resGPUsAllocated {
+		clustersWithAllocated[resultCluster(res.Cluster)] = struct{}{}
 	}
+	results := slices.Clone(resGPUsAllocated)
 	for _, res := range resGPUsRequested {
+		if _, ok := clustersWithAllocated[resultCluster(res.Cluster)]; !ok {
+			results = append(results, res)
+		}
+	}
+
+	for _, res := range results {
 		key, err := newResultPodKey(res.Cluster, res.Namespace, res.Pod)
 		if err != nil {
 			log.DedupedWarningf(10, "CostModel.ComputeAllocation: GPU request result missing field: %s", err)
