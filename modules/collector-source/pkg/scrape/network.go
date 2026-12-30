@@ -26,7 +26,7 @@ func newNetworkScraper(
 }
 
 func newNetworkTargetScraper(provider target.TargetProvider) *TargetScraper {
-	return newTargetScrapper(
+	s := newTargetScrapper(
 		event.NetworkCostsScraperName,
 		provider,
 		[]string{
@@ -35,6 +35,11 @@ func newNetworkTargetScraper(provider target.TargetProvider) *TargetScraper {
 		},
 		true,
 		nil)
+	s.maxReplyBytes = maxTargetReplyBytes
+	// Several series are summed into one counter per pod. Without one of them the sum falls, and the next difference
+	// counts the whole value again.
+	s.onInvalidSample = discardReply
+	return s
 }
 
 type NetworkTargetProvider struct {
