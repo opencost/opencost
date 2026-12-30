@@ -251,11 +251,11 @@ func (ccs *CustomCostSet) Aggregate(aggregateBy []CustomCostProperty) error {
 
 	aggMap := make(map[string]*CustomCost)
 	for _, cc := range ccs.CustomCosts {
-		aggKey, err := generateAggKey(cc, aggregateBy)
+		aggKey, aggLabel, err := generateAggKey(cc, aggregateBy)
 		if err != nil {
 			return fmt.Errorf("failed to aggregate CustomCostSet: %w", err)
 		}
-		cc.Aggregate = aggKey
+		cc.Aggregate = aggLabel
 
 		if existing, ok := aggMap[aggKey]; ok {
 			existing.Add(cc)
@@ -273,8 +273,9 @@ func (ccs *CustomCostSet) Aggregate(aggregateBy []CustomCostProperty) error {
 	return nil
 }
 
-func generateAggKey(cc *CustomCost, aggregateBy []CustomCostProperty) (string, error) {
+func generateAggKey(cc *CustomCost, aggregateBy []CustomCostProperty) (string, string, error) {
 	var aggKeys []string
+	var groupKey strings.Builder
 	for _, agg := range aggregateBy {
 		var aggKey string
 		if agg == CustomCostZoneProp {
@@ -298,17 +299,19 @@ func generateAggKey(cc *CustomCost, aggregateBy []CustomCostProperty) (string, e
 		} else if agg == CustomCostCostSourceProp {
 			aggKey = cc.CostSource
 		} else {
-			return "", fmt.Errorf("unsupported aggregation type: %s", agg)
+			return "", "", fmt.Errorf("unsupported aggregation type: %s", agg)
 		}
 
 		if len(aggKey) == 0 {
 			aggKey = opencost.UnallocatedSuffix
 		}
 		aggKeys = append(aggKeys, aggKey)
+		// Length-prefix values to avoid collisions between property combinations.
+		fmt.Fprintf(&groupKey, "%d:%s", len(aggKey), aggKey)
 	}
 	aggKey := strings.Join(aggKeys, "/")
 
-	return aggKey, nil
+	return groupKey.String(), aggKey, nil
 }
 
 func (ccs *CustomCostSet) Sort(sortBy SortProperty, sortDirection SortDirection) {
