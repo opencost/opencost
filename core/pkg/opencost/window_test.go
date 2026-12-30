@@ -19,6 +19,37 @@ const (
 	UtcOffsetEnvVarName     = "UTC_OFFSET"
 )
 
+func TestWeeklyRounding(t *testing.T) {
+	for _, loc := range []*time.Location{
+		time.UTC,
+		time.FixedZone("IST", 5*3600+30*60),
+		time.FixedZone("MST", -7*3600),
+	} {
+		t.Run(loc.String(), func(t *testing.T) {
+			start := time.Date(2024, time.March, 10, 0, 0, 0, 0, loc)
+			input := start.Add(30 * time.Minute)
+			if got := RoundBack(input, timeutil.Week); got != start {
+				t.Errorf("RoundBack = %v, want %v", got, start)
+			}
+			if got := RoundForward(start, timeutil.Week); got != start {
+				t.Errorf("RoundForward at boundary = %v, want %v", got, start)
+			}
+		})
+	}
+}
+
+func TestWeeklyRoundingAcrossDST(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	input := time.Date(2024, time.March, 11, 12, 0, 0, 0, loc)
+	want := time.Date(2024, time.March, 17, 0, 0, 0, 0, loc)
+	if got := RoundForward(input, timeutil.Week); got != want {
+		t.Errorf("RoundForward = %v, want %v", got, want)
+	}
+}
+
 func TestRoundBack(t *testing.T) {
 	boulder := time.FixedZone("Boulder", -7*60*60)
 	beijing := time.FixedZone("Beijing", 8*60*60)

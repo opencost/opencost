@@ -50,9 +50,10 @@ func utcOffset() time.Duration {
 // in the given time's timezone.
 // e.g. 2020-01-01T12:37:48-0700, 24h = 2020-01-01T00:00:00-0700
 func RoundBack(t time.Time, resolution time.Duration) time.Time {
-	// if the duration is a week - roll back to the following Sunday
+	// Weeks start at Sunday midnight in the input location.
 	if resolution == timeutil.Week {
-		return timeutil.RoundToStartOfWeek(t)
+		year, month, day := t.Date()
+		return time.Date(year, month, day-int(t.Weekday()), 0, 0, 0, 0, t.Location())
 	}
 	_, offSec := t.Zone()
 	return t.Add(time.Duration(offSec) * time.Second).Truncate(resolution).Add(-time.Duration(offSec) * time.Second)
@@ -66,6 +67,10 @@ func RoundForward(t time.Time, resolution time.Duration) time.Time {
 	if back.Equal(t) {
 		// The given time is exactly a multiple of the given resolution
 		return t
+	}
+	if resolution == timeutil.Week {
+		// A local week can span a daylight saving transition.
+		return back.AddDate(0, 0, 7)
 	}
 	return back.Add(resolution)
 }
