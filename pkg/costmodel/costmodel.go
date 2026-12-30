@@ -985,6 +985,10 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 			}
 		}
 
+		// The GPU price that the provider included in the node cost. The
+		// annotation below can replace cnode.GPUCost, but not the node cost.
+		pricedGPUCost := cnode.GPUCost
+
 		if cost, found := n.Annotations[annotationNodeCPUCost]; found && cm.costIsValid(cost) {
 			log.Infof("Found custom CPU cost from annotation for Node %s: %s", n.Name, cost)
 			cnode.VCPUCost = cost
@@ -1315,13 +1319,22 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 					log.Warnf("Could not parse total node price")
 					return nil, err
 				}
-				if newCnode.GPUCost != "" {
-					gpuPrice, err := strconv.ParseFloat(newCnode.GPUCost, 64)
+				if pricedGPUCost == "" {
+					// The provider has no separate GPU price, so the annotation
+					// is the best estimate of the GPU part of the node cost.
+					pricedGPUCost = newCnode.GPUCost
+				}
+				if pricedGPUCost != "" {
+					gpuPrice, err := strconv.ParseFloat(pricedGPUCost, 64)
 					if err != nil {
 						log.Warnf("Could not parse node gpu price")
 						return nil, err
 					}
 					nodePrice = nodePrice - gpuPrice*pricedGPUs // remove the price of all GPUs from the total, we're just costing out RAM and CPU.
+					if nodePrice < 0 {
+						log.Warnf("GPU price of node %s is higher than its total price. Setting CPU and RAM price to 0.", name)
+						nodePrice = 0
+					}
 				}
 			} else if newCnode.VCPUCost != "" {
 				nodePrice, err = strconv.ParseFloat(newCnode.VCPUCost, 64) // all the price was allocated to the CPU

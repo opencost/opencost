@@ -686,10 +686,24 @@ func TestGetNodeCostCSVProviderSubtractsAllGPUs(t *testing.T) {
 	require.NoError(t, os.WriteFile(csvPath, []byte(csv), 0o600))
 
 	tests := []struct {
-		name     string
-		labels   map[string]string
-		capacity v1.ResourceList
+		name        string
+		labels      map[string]string
+		annotations map[string]string
+		capacity    v1.ResourceList
+		wantGPUCost float64
 	}{
+		{
+			name:        "4 GPUs with a higher price from the annotation",
+			annotations: map[string]string{annotationNodeGPUCost: "3"},
+			capacity:    v1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")},
+			wantGPUCost: 3.0,
+		},
+		{
+			name:        "4 GPUs with a lower price from the annotation",
+			annotations: map[string]string{annotationNodeGPUCost: "0.5"},
+			capacity:    v1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")},
+			wantGPUCost: 0.5,
+		},
 		{
 			name:     "1 GPU",
 			capacity: v1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
@@ -737,9 +751,10 @@ func TestGetNodeCostCSVProviderSubtractsAllGPUs(t *testing.T) {
 				Cache: &clustercache.MockClusterCache{
 					Nodes: []*clustercache.Node{
 						{
-							Name:   "gpu-node",
-							Labels: labels,
-							Status: v1.NodeStatus{Capacity: tt.capacity},
+							Name:        "gpu-node",
+							Labels:      labels,
+							Annotations: tt.annotations,
+							Status:      v1.NodeStatus{Capacity: tt.capacity},
 						},
 					},
 				},
@@ -757,9 +772,76 @@ func TestGetNodeCostCSVProviderSubtractsAllGPUs(t *testing.T) {
 			gpuCost, err := strconv.ParseFloat(node.GPUCost, 64)
 			require.NoError(t, err)
 
-			assert.InDelta(t, 2.0, gpuCost, 1e-6)
+			wantGPUCost := tt.wantGPUCost
+			if wantGPUCost == 0 {
+				wantGPUCost = 2.0
+			}
+			assert.InDelta(t, wantGPUCost, gpuCost, 1e-6)
 			// The $1.00 node price is all that is left for CPU and RAM.
 			assert.InDelta(t, 1.0, cpuCost*8+ramCost*32, 1e-3)
+		})
+	}
+}
+
+// totalPriceProvider returns a node price without a separate GPU price, like AWS.
+type totalPriceProvider struct {
+	*provider.CustomProvider
+	node models.Node
+}
+
+func (p *totalPriceProvider) NodePricing(models.Key) (*models.Node, models.PricingMetadata, error) {
+	node := p.node
+	return &node, models.PricingMetadata{}, nil
+}
+
+func TestGetNodeCostGPUAnnotationWithTotalPrice(t *testing.T) {
+	tests := []struct {
+		name       string
+		annotation string
+		want       float64
+	}{
+		{name: "GPUs are part of the node price", annotation: "3", want: 12.0},
+		{name: "GPUs cost more than the node price", annotation: "10", want: 0.0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(coreenv.ConfigPathEnvVar, t.TempDir())
+			confMan := config.NewConfigFileManager(storage.NewFileStorage("/"))
+			costModel := &CostModel{
+				Provider: &totalPriceProvider{
+					CustomProvider: &provider.CustomProvider{
+						Config: provider.NewProviderConfig(confMan, "default.json"),
+					},
+					node: models.Node{Cost: "24.0", VCPU: "8", GPU: "4"},
+				},
+				Cache: &clustercache.MockClusterCache{
+					Nodes: []*clustercache.Node{
+						{
+							Name:        "gpu-node",
+							Labels:      map[string]string{"kubernetes.io/arch": "amd64"},
+							Annotations: map[string]string{annotationNodeGPUCost: tt.annotation},
+							Status: v1.NodeStatus{Capacity: v1.ResourceList{
+								v1.ResourceCPU:    resource.MustParse("8"),
+								v1.ResourceMemory: resource.MustParse("32Gi"),
+								"nvidia.com/gpu":  resource.MustParse("4"),
+							}},
+						},
+					},
+				},
+			}
+
+			nodes, err := costModel.GetNodeCost()
+			require.NoError(t, err)
+			node := nodes["gpu-node"]
+			require.NotNil(t, node)
+
+			cpuCost, err := strconv.ParseFloat(node.VCPUCost, 64)
+			require.NoError(t, err)
+			ramCost, err := strconv.ParseFloat(node.RAMCost, 64)
+			require.NoError(t, err)
+			assert.Equal(t, tt.annotation, node.GPUCost)
+			assert.InDelta(t, tt.want, cpuCost*8+ramCost*32, 1e-3)
 		})
 	}
 }
