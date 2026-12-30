@@ -336,6 +336,8 @@ type JobTicker struct {
 	ch     chan time.Time
 	closed bool
 	mx     sync.Mutex
+	done   chan struct{}
+	ticks  sync.WaitGroup
 }
 
 // NewJobTicker instantiates a new JobTicker.
@@ -343,9 +345,9 @@ func NewJobTicker() *JobTicker {
 	c := make(chan time.Time)
 
 	return &JobTicker{
-		Ch:     c,
-		ch:     c,
-		closed: false,
+		Ch:   c,
+		ch:   c,
+		done: make(chan struct{}),
 	}
 }
 
@@ -359,43 +361,42 @@ func (jt *JobTicker) Close() {
 	}
 
 	jt.closed = true
+	close(jt.done)
+	jt.ticks.Wait()
 	close(jt.ch)
 }
 
 // TickAt schedules the next tick of the ticker for the given time in the
 // future. If the time is not in the future, the ticker will tick immediately.
 func (jt *JobTicker) TickAt(t time.Time) {
-	go func(t time.Time) {
-		n := time.Now()
-		if t.After(n) {
-			time.Sleep(t.Sub(n))
-		}
-
-		jt.mx.Lock()
-		defer jt.mx.Unlock()
-
-		if !jt.closed {
-			jt.ch <- time.Now()
-		}
-	}(t)
+	jt.TickIn(time.Until(t))
 }
 
 // TickIn schedules the next tick of the ticker for the given duration into
 // the future. If the duration is less than or equal to zero, the ticker will
 // tick immediately.
 func (jt *JobTicker) TickIn(d time.Duration) {
-	go func(d time.Duration) {
+	jt.mx.Lock()
+	defer jt.mx.Unlock()
+	if jt.closed {
+		return
+	}
+
+	// Register each sender before Close can start waiting for it.
+	jt.ticks.Go(func() {
 		if d > 0 {
-			time.Sleep(d)
+			select {
+			case <-jt.done:
+				return
+			case <-time.After(d):
+			}
 		}
 
-		jt.mx.Lock()
-		defer jt.mx.Unlock()
-
-		if !jt.closed {
-			jt.ch <- time.Now()
+		select {
+		case <-jt.done:
+		case jt.ch <- time.Now():
 		}
-	}(d)
+	})
 }
 
 // NOTE: The following functions were lifted from the go std library to support the ParseDuration enhancement

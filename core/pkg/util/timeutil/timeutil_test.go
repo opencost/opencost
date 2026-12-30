@@ -2,6 +2,7 @@ package timeutil
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -415,4 +416,36 @@ func TestRoundToStartOfFollowingWeek(t *testing.T) {
 	if roundedFromTuesday.Month() != 4 || roundedFromTuesday.Day() != 2 || roundedFromTuesday.Weekday() != time.Sunday {
 		t.Errorf("expected date to be rounded to the same sunday, got: %d, %s", roundedFromTuesday.Day(), roundedFromTuesday.Weekday().String())
 	}
+}
+
+func TestJobTickerCloseWithUnreadTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		jt := NewJobTicker()
+		jt.TickIn(0)
+		synctest.Wait() // The sender is waiting for a receiver.
+
+		jt.Close()
+		if _, ok := <-jt.Ch; ok {
+			t.Error("received an unread tick after Close")
+		}
+	})
+}
+
+func TestJobTickerCloseWithScheduledTicks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		jt := NewJobTicker()
+		now := time.Now()
+		jt.TickAt(now.Add(time.Second))
+		jt.TickIn(time.Hour)
+		if got := <-jt.Ch; !got.Equal(now.Add(time.Second)) {
+			t.Fatalf("first tick at %v, want %v", got, now.Add(time.Second))
+		}
+
+		jt.Close()
+		jt.TickIn(0)
+		jt.Close()
+		if _, ok := <-jt.Ch; ok {
+			t.Error("expected a closed channel")
+		}
+	})
 }
