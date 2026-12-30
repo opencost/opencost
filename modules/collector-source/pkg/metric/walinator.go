@@ -7,6 +7,7 @@ import (
 	"io"
 	"path"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +22,14 @@ import (
 )
 
 const CollectorEventName = "collector"
+
+// walVersionMetric is an entry added to each saved update set, whose value is the walVersion it was
+// saved with. Update sets without it were saved before walVersion 1. It is an ordinary update, rather
+// than a new codec version, so that earlier releases can still read the files after a rollback.
+const walVersionMetric = "wal_version"
+
+// walVersion 1 added PodResourcesReserved.
+const walVersion = 1
 
 type fileInfo struct {
 	name      string
@@ -152,7 +161,7 @@ func addMissingPodResourcesReserved(updateSet *UpdateSet) {
 	var reserved []Update
 	for _, update := range updateSet.Updates {
 		switch update.Name {
-		case PodResourcesReserved:
+		case walVersionMetric:
 			return
 		case KubePodContainerStatusRunning:
 			reserved = append(reserved, Update{
@@ -212,7 +221,11 @@ func (w *Walinator) Update(
 	// run update
 	w.updater.Update(updateSet)
 
-	err := w.exporter.Export(updateSet.Timestamp, updateSet)
+	saved := &UpdateSet{
+		Timestamp: updateSet.Timestamp,
+		Updates:   append(slices.Clip(updateSet.Updates), Update{Name: walVersionMetric, Value: walVersion}),
+	}
+	err := w.exporter.Export(saved.Timestamp, saved)
 	if err != nil {
 		log.Errorf("failed to export update results: %s", err.Error())
 	}

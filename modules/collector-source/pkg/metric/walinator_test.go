@@ -510,11 +510,13 @@ func TestWalinator_restorePodResourcesReserved(t *testing.T) {
 	}
 	tests := []struct {
 		name    string
+		legacy  bool
 		updates []Update
 		want    []string
 	}{
-		{name: "saved before the metric existed", updates: []Update{running("a"), running("b")}, want: []string{"a", "b"}},
+		{name: "saved before the metric existed", legacy: true, updates: []Update{running("a"), running("b")}, want: []string{"a", "b"}},
 		{name: "saved with the metric", updates: []Update{reserved("a"), running("b")}, want: []string{"a"}},
+		{name: "saved with only a finished pod", updates: []Update{running("a")}, want: nil},
 		{name: "no pods", updates: []Update{{Name: TestMetric}}, want: nil},
 	}
 	for _, tt := range tests {
@@ -533,7 +535,15 @@ func TestWalinator_restorePodResourcesReserved(t *testing.T) {
 				t.Fatalf("failed to create walinator: %s", err)
 			}
 			timestamp := time.Now().UTC().Truncate(timeutil.Day)
-			wal.Update(&UpdateSet{Timestamp: timestamp, Updates: tt.updates})
+			updateSet := &UpdateSet{Timestamp: timestamp, Updates: tt.updates}
+			if tt.legacy {
+				err = wal.exporter.Export(timestamp, updateSet)
+				if err != nil {
+					t.Fatalf("failed to save update set: %s", err)
+				}
+			} else {
+				wal.Update(updateSet)
+			}
 
 			restored := newRepo()
 			wal.updater = restored
