@@ -677,6 +677,29 @@ func applyRAMBytesUsedMax(podMap map[podKey]*pod, resRAMBytesUsedMax []*source.R
 	}
 }
 
+// gpuMetricPods matches a GPU metric to the pod that produced it. Only
+// samples without a UID can apply to multiple lifetimes of the same pod name.
+func gpuMetricPods(podMap map[podKey]*pod, podUIDKeyMap map[podKey][]podKey, key podKey, uid string) []*pod {
+	if p, ok := podMap[key]; ok {
+		// Pods are keyed by name when UID ingestion is disabled or unavailable.
+		return []*pod{p}
+	}
+	if uid != "" {
+		key.Pod += " " + uid
+		if p, ok := podMap[key]; ok {
+			return []*pod{p}
+		}
+		return nil
+	}
+	var pods []*pod
+	for _, uidKey := range podUIDKeyMap[key] {
+		if p, ok := podMap[uidKey]; ok {
+			pods = append(pods, p)
+		}
+	}
+	return pods
+}
+
 // apply gpu usage average to allocations
 func applyGPUUsageAvg(podMap map[podKey]*pod, resGPUUsageAvg []*source.GPUsUsageAvgResult, podUIDKeyMap map[podKey][]podKey) {
 	// Example PromQueryResult: {container="dcgmproftester12", namespace="gpu", pod="dcgmproftester3-deployment-fc89c8dd6-ph7z5"} 0.997307
@@ -687,23 +710,7 @@ func applyGPUUsageAvg(podMap map[podKey]*pod, resGPUUsageAvg []*source.GPUsUsage
 			continue
 		}
 
-		var pods []*pod
-		if thisPod, ok := podMap[key]; !ok {
-			if uidKeys, ok := podUIDKeyMap[key]; ok {
-				for _, uidKey := range uidKeys {
-					thisPod, ok = podMap[uidKey]
-					if ok {
-						pods = append(pods, thisPod)
-					}
-				}
-			} else {
-				continue
-			}
-		} else {
-			pods = []*pod{thisPod}
-		}
-
-		for _, thisPod := range pods {
+		for _, thisPod := range gpuMetricPods(podMap, podUIDKeyMap, key, res.UID) {
 			container := res.Container
 			if container == "" {
 				log.DedupedWarningf(10, "CostModel.ComputeAllocation: GPU usage avg query result missing 'container': %s", key)
@@ -732,23 +739,7 @@ func applyGPUUsageMax(podMap map[podKey]*pod, resGPUUsageMax []*source.GPUsUsage
 			continue
 		}
 
-		var pods []*pod
-		if thisPod, ok := podMap[key]; !ok {
-			if uidKeys, ok := podUIDKeyMap[key]; ok {
-				for _, uidKey := range uidKeys {
-					thisPod, ok = podMap[uidKey]
-					if ok {
-						pods = append(pods, thisPod)
-					}
-				}
-			} else {
-				continue
-			}
-		} else {
-			pods = []*pod{thisPod}
-		}
-
-		for _, thisPod := range pods {
+		for _, thisPod := range gpuMetricPods(podMap, podUIDKeyMap, key, res.UID) {
 			container := res.Container
 			if container == "" {
 				log.DedupedWarningf(10, "CostModel.ComputeAllocation: GPU usage max query result missing 'container': %s", key)
@@ -779,23 +770,7 @@ func applyGPUUsageShared(podMap map[podKey]*pod, resIsGPUShared []*source.IsGPUS
 			continue
 		}
 
-		var pods []*pod
-		if thisPod, ok := podMap[key]; !ok {
-			if uidKeys, ok := podUIDKeyMap[key]; ok {
-				for _, uidKey := range uidKeys {
-					thisPod, ok = podMap[uidKey]
-					if ok {
-						pods = append(pods, thisPod)
-					}
-				}
-			} else {
-				continue
-			}
-		} else {
-			pods = []*pod{thisPod}
-		}
-
-		for _, thisPod := range pods {
+		for _, thisPod := range gpuMetricPods(podMap, podUIDKeyMap, key, res.UID) {
 			container := res.Container
 			if container == "" {
 				log.DedupedWarningf(10, "CostModel.ComputeAllocation: GPU is shared query result missing 'container': %s", key)
@@ -843,23 +818,7 @@ func applyGPUInfo(podMap map[podKey]*pod, resGPUInfo []*source.GPUInfoResult, po
 			continue
 		}
 
-		var pods []*pod
-		if thisPod, ok := podMap[key]; !ok {
-			if uidKeys, ok := podUIDKeyMap[key]; ok {
-				for _, uidKey := range uidKeys {
-					thisPod, ok = podMap[uidKey]
-					if ok {
-						pods = append(pods, thisPod)
-					}
-				}
-			} else {
-				continue
-			}
-		} else {
-			pods = []*pod{thisPod}
-		}
-
-		for _, thisPod := range pods {
+		for _, thisPod := range gpuMetricPods(podMap, podUIDKeyMap, key, res.UID) {
 			container := res.Container
 			if container == "" {
 				log.DedupedWarningf(10, "CostModel.ComputeAllocation: GPU Info query result missing 'container': %s", key)
@@ -902,24 +861,7 @@ func applyGPUsAllocated(podMap map[podKey]*pod, resGPUsRequested []*source.GPUsR
 			continue
 		}
 
-		var pods []*pod
-		if thisPod, ok := podMap[key]; !ok {
-			if uidKeys, ok := podUIDKeyMap[key]; ok {
-				for _, uidKey := range uidKeys {
-					thisPod, ok = podMap[uidKey]
-					if ok {
-						pods = append(pods, thisPod)
-					}
-				}
-			} else {
-				continue
-			}
-		} else {
-			pods = []*pod{thisPod}
-		}
-
-		for _, thisPod := range pods {
-
+		for _, thisPod := range gpuMetricPods(podMap, podUIDKeyMap, key, res.UID) {
 			if _, ok := thisPod.Allocations[container]; !ok {
 				thisPod.appendContainer(container)
 			}
