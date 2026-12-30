@@ -46,14 +46,26 @@ func utcOffset() time.Duration {
 	return *utcOffsetDur
 }
 
+// sundayBoundary returns local Sunday midnight for this week (0) or the next (1).
+// If a clock change skips midnight, use the first valid instant on Sunday.
+func sundayBoundary(t time.Time, weeksAhead int) time.Time {
+	year, month, day := t.Date()
+	sunday := time.Date(year, month, day-int(t.Weekday())+7*weeksAhead, 0, 0, 0, 0, t.Location())
+	// time.Date can normalize a missing midnight back into Saturday.
+	if sunday.Weekday() == time.Saturday {
+		_, transition := sunday.ZoneBounds()
+		return transition
+	}
+	return sunday
+}
+
 // RoundBack rounds the given time back to a multiple of the given resolution
 // in the given time's timezone.
 // e.g. 2020-01-01T12:37:48-0700, 24h = 2020-01-01T00:00:00-0700
 func RoundBack(t time.Time, resolution time.Duration) time.Time {
 	// Weeks start at Sunday midnight in the input location.
 	if resolution == timeutil.Week {
-		year, month, day := t.Date()
-		return time.Date(year, month, day-int(t.Weekday()), 0, 0, 0, 0, t.Location())
+		return sundayBoundary(t, 0)
 	}
 	_, offSec := t.Zone()
 	return t.Add(time.Duration(offSec) * time.Second).Truncate(resolution).Add(-time.Duration(offSec) * time.Second)
@@ -70,7 +82,7 @@ func RoundForward(t time.Time, resolution time.Duration) time.Time {
 	}
 	if resolution == timeutil.Week {
 		// A local week can span a daylight saving transition.
-		return back.AddDate(0, 0, 7)
+		return sundayBoundary(t, 1)
 	}
 	return back.Add(resolution)
 }

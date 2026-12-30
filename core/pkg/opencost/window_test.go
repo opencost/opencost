@@ -50,6 +50,28 @@ func TestWeeklyRoundingAcrossDST(t *testing.T) {
 	}
 }
 
+func TestWeeklyRoundingSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Skip(err)
+	}
+	// On September 8 the clock jumps from Saturday 23:59:59 to Sunday 01:00.
+	start := time.Date(2024, time.September, 8, 1, 0, 0, 0, loc)
+	late := time.Date(2024, time.September, 14, 23, 30, 0, 0, loc)
+	next := time.Date(2024, time.September, 15, 0, 0, 0, 0, loc)
+	if got := RoundBack(late, timeutil.Week); !got.Equal(start) {
+		t.Errorf("RoundBack = %v, want %v", got, start)
+	}
+	if got := RoundForward(late, timeutil.Week); !got.Equal(next) {
+		t.Errorf("RoundForward = %v, want %v", got, next)
+	}
+	for _, input := range []time.Time{start.Add(-time.Minute), start} {
+		if got := RoundForward(input, timeutil.Week); !got.Equal(start) {
+			t.Errorf("RoundForward(%v) = %v, want %v", input, got, start)
+		}
+	}
+}
+
 func TestRoundBack(t *testing.T) {
 	boulder := time.FixedZone("Boulder", -7*60*60)
 	beijing := time.FixedZone("Beijing", 8*60*60)
