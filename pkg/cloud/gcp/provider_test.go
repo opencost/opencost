@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1296,6 +1297,125 @@ func TestGCP_DownloadPricingData(t *testing.T) {
 	// This will fail due to missing API key, but we can test the function structure
 	err := gcp.DownloadPricingData()
 	assert.Error(t, err) // Expect error due to missing API key
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Nodes with the same machine type and different GPUs each get the price of their own GPU, whichever node is listed last.
+func TestGCP_NodePricing_SameMachineTypeDifferentGPUs(t *testing.T) {
+	sku := func(desc, group, units string, nanos int) string {
+		return fmt.Sprintf(`{"description":%q,"category":{"resourceGroup":%q,"usageType":"OnDemand"},"serviceRegions":["us-central1"],"pricingInfo":[{"pricingExpression":{"tieredRates":[{"unitPrice":{"units":%q,"nanos":%d}}]}}]}`, desc, group, units, nanos)
+	}
+	page := func(next string, skus ...string) string {
+		return `{"skus":[` + strings.Join(skus, ",") + `],"nextPageToken":"` + next + `"}`
+	}
+	t4Price := sku("Nvidia Tesla T4 GPU running in Americas", "GPU", "0", 350000000)
+	v100Price := sku("Nvidia Tesla V100 GPU running in Americas", "GPU", "2", 480000000)
+	firstPage := page("2", t4Price, v100Price)
+	secondPage := page("",
+		sku("N1 Predefined Instance Core running in Americas", "N1Standard", "0", 31611000),
+		sku("N1 Predefined Instance Ram running in Americas", "N1Standard", "0", 4237000),
+		sku("Custom Instance Core running in Americas", "CPU", "0", 33191550),
+		sku("Custom Instance Ram running in Americas", "RAM", "0", 4446000))
+
+	downloads := 0
+	transport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "cloudbilling.googleapis.com" {
+			return nil, fmt.Errorf("unexpected request to %s", r.URL.Host)
+		}
+		body := secondPage
+		if r.URL.Query().Get("pageToken") == "" {
+			downloads++
+			body = firstPage
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+
+	node := func(instanceType, gpu string) *clustercache.Node {
+		return &clustercache.Node{Name: instanceType + " " + gpu, Labels: map[string]string{
+			"topology.kubernetes.io/region":    "us-central1",
+			"node.kubernetes.io/instance-type": instanceType,
+			GKE_GPU_TAG:                        gpu,
+		}}
+	}
+	t4, v100 := node("n1-standard-8", "nvidia-tesla-t4"), node("n1-standard-8", "nvidia-tesla-v100")
+	unlisted, custom := node("n1-standard-8", "nvidia-unlisted"), node("custom-8-30720", "nvidia-tesla-t4")
+	type cost struct{ vcpu, ram, gpu string }
+	want := map[*clustercache.Node]cost{
+		t4:       {"0.031611", "0.004237", "0.35000000000000003"},
+		v100:     {"0.031611", "0.004237", "2.48"},
+		unlisted: {"0.031611", "0.004237", ""},
+		custom:   {"0.03319155", "0.004446", "0.35000000000000003"},
+	}
+
+	for name, tc := range map[string]struct {
+		atStart, later []*clustercache.Node
+		downloads      int
+	}{
+		"V100 listed last":          {atStart: []*clustercache.Node{t4, v100}, downloads: 1},
+		"T4 listed last":            {atStart: []*clustercache.Node{v100, t4}, downloads: 1},
+		"V100 added later":          {atStart: []*clustercache.Node{t4}, later: []*clustercache.Node{v100}, downloads: 2},
+		"GPU without a price":       {atStart: []*clustercache.Node{t4, unlisted}, downloads: 1},
+		"GPU without a price first": {atStart: []*clustercache.Node{unlisted, t4}, downloads: 1},
+		"custom machine, same GPU":  {atStart: []*clustercache.Node{custom, t4, v100}, downloads: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			downloads = 0
+			cache := &clustercache.MockClusterCache{Nodes: tc.atStart}
+			gcp := &GCP{Config: &mockConfig{}, Clientset: cache, APIKey: "key"}
+			if err := gcp.DownloadPricingData(); err != nil {
+				t.Fatalf("DownloadPricingData: %v", err)
+			}
+			cache.Nodes = append(append([]*clustercache.Node{}, tc.atStart...), tc.later...)
+
+			for range 2 { // the second time, every price is known
+				prices := map[*clustercache.Node]*models.Node{}
+				for _, n := range cache.Nodes {
+					price, _, err := gcp.NodePricing(gcp.GetKey(n.Labels, n))
+					if err != nil {
+						t.Fatalf("NodePricing for %s: %v", n.Name, err)
+					}
+					prices[n] = price
+				}
+				for n, got := range prices {
+					if c := (cost{got.VCPUCost, got.RAMCost, got.GPUCost}); c != want[n] {
+						t.Errorf("%s: got %+v, want %+v", n.Name, c, want[n])
+					}
+				}
+			}
+			if downloads != tc.downloads {
+				t.Errorf("price list read %d times, want %d", downloads, tc.downloads)
+			}
+		})
+	}
+
+	t.Run("GPU price withdrawn later", func(t *testing.T) {
+		gcp := &GCP{Config: &mockConfig{}, Clientset: &clustercache.MockClusterCache{Nodes: []*clustercache.Node{t4, v100}}, APIKey: "key"}
+		if err := gcp.DownloadPricingData(); err != nil {
+			t.Fatalf("DownloadPricingData: %v", err)
+		}
+		firstPage = page("2", t4Price)
+		if err := gcp.DownloadPricingData(); err != nil {
+			t.Fatalf("DownloadPricingData: %v", err)
+		}
+		downloads = 0
+		for range 2 {
+			price, _, err := gcp.NodePricing(gcp.GetKey(v100.Labels, v100))
+			if err != nil {
+				t.Fatalf("NodePricing: %v", err)
+			}
+			if price.VCPUCost != want[v100].vcpu || price.GPUCost != "" {
+				t.Errorf("got vCPU %q, GPU %q, want vCPU %q and no GPU price", price.VCPUCost, price.GPUCost, want[v100].vcpu)
+			}
+		}
+		if downloads != 0 {
+			t.Errorf("price list read %d more times, want 0", downloads)
+		}
+	})
 }
 
 func TestGCP_String(t *testing.T) {
