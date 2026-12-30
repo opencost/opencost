@@ -1626,57 +1626,6 @@ func (sasr *SummaryAllocationSetRange) Each(f func(int, *SummaryAllocationSet)) 
 	}
 }
 
-// InsertExternalAllocations takes all allocations in the given
-// AllocationSetRange (they should all be considered "external") and inserts
-// them into the receiving SummaryAllocationSetRange.
-// TODO:CLEANUP replace this with a better idea (or get rid of external
-// allocations, as such, altogether)
-func (sasr *SummaryAllocationSetRange) InsertExternalAllocations(that *AllocationSetRange) error {
-	if sasr == nil {
-		return fmt.Errorf("cannot insert range into nil AllocationSetRange")
-	}
-
-	// keys maps window to index in range
-	keys := map[string]int{}
-	for i, as := range sasr.SummaryAllocationSets {
-		if as == nil {
-			continue
-		}
-		keys[as.Window.String()] = i
-	}
-
-	// Nothing to merge, so simply return
-	if len(keys) == 0 {
-		return nil
-	}
-
-	var err error
-	for _, thatAS := range that.Allocations {
-		if thatAS == nil || err != nil {
-			continue
-		}
-
-		// Find matching AllocationSet in asr
-		i, ok := keys[thatAS.Window.String()]
-		if !ok {
-			err = fmt.Errorf("cannot merge AllocationSet into window that does not exist: %s", thatAS.Window.String())
-			continue
-		}
-		sas := sasr.SummaryAllocationSets[i]
-
-		// Insert each Allocation from the given set
-		for _, alloc := range thatAS.Allocations {
-			externalSA := NewSummaryAllocation(alloc, true, true)
-			// This error will be returned below
-			// TODO:CLEANUP should Each have early-error-return functionality?
-			err = sas.Insert(externalSA)
-		}
-	}
-
-	// err might be nil
-	return err
-}
-
 func (sasr *SummaryAllocationSetRange) TotalCost() float64 {
 	if sasr == nil {
 		return 0.0

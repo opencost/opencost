@@ -107,15 +107,6 @@ type PVKey interface {
 	ID() string
 }
 
-// OutOfClusterAllocation represents a cloud provider cost not associated with kubernetes
-type OutOfClusterAllocation struct {
-	Aggregator  string  `json:"aggregator"`
-	Environment string  `json:"environment"`
-	Service     string  `json:"service"`
-	Cost        float64 `json:"cost"`
-	Cluster     string  `json:"cluster"`
-}
-
 type CustomPricing struct {
 	Provider    string `json:"provider"`
 	Description string `json:"description"`
