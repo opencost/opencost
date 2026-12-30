@@ -422,7 +422,12 @@ func (s3 *S3Storage) Exists(name string) (bool, error) {
 
 	ctx := context.Background()
 
-	_, err := s3.client.StatObject(ctx, s3.name, name, minio.StatObjectOptions{})
+	sse, err := s3.getServerSideEncryption(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	_, err = s3.client.StatObject(ctx, s3.name, name, minio.StatObjectOptions{ServerSideEncryption: sse})
 	if err != nil {
 		if s3.isDoesNotExist(err) {
 			return false, nil
@@ -502,7 +507,12 @@ func (s3 *S3Storage) Stat(name string) (*StorageInfo, error) {
 	log.Debugf("S3Storage::Stat::%s(%s)", s3.protocol(), name)
 	ctx := context.Background()
 
-	objInfo, err := s3.client.StatObject(ctx, s3.name, name, minio.StatObjectOptions{})
+	sse, err := s3.getServerSideEncryption(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	objInfo, err := s3.client.StatObject(ctx, s3.name, name, minio.StatObjectOptions{ServerSideEncryption: sse})
 	if err != nil {
 		if s3.isDoesNotExist(err) {
 			return nil, DoesNotExistError
