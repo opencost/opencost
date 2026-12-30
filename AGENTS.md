@@ -251,6 +251,11 @@ cached whatever its size, so a single-region cluster should set it to that regio
 file, and a cluster that does want the all-region file cached can set it to that one and
 allow about 20 GB.
 
+Give each OpenCost instance its own cache directory. Two instances writing to the same one
+can leave the wrong ETag beside a file, and stale pricing in use until the offer file next
+changes. If the directory is on a persistent volume, use the `Recreate` deployment strategy
+so that the old and new pods do not overlap during a rollout.
+
 ### Prometheus Settings
 
 | Variable | Default | Description |
