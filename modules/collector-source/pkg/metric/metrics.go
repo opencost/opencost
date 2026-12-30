@@ -7,6 +7,7 @@ const (
 	NodeResourceCapacities                                = "node_resource_capacities"
 	NodeResourcesAllocatable                              = "node_resources_allocatable"
 	PodInfo                                               = "pod_info"
+	PodResourcesReserved                                  = "pod_resources_reserved"
 	PodPVCVolume                                          = "pod_pvc_volume"
 	KubeNodeStatusCapacityCPUCores                        = "kube_node_status_capacity_cpu_cores"
 	KubeNodeStatusCapacityMemoryBytes                     = "kube_node_status_capacity_memory_bytes"

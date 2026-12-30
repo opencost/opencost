@@ -787,6 +787,19 @@ func Test_kubernetesScraper_scrapePods(t *testing.T) {
 					},
 				},
 				{
+					Name: metric.PodResourcesReserved,
+					Labels: map[string]string{
+						source.UIDLabel:          "uuid1",
+						source.PodLabel:          "pod1",
+						source.NamespaceUIDLabel: "",
+						source.NodeUIDLabel:      "",
+						source.NamespaceLabel:    "namespace1",
+						source.NodeLabel:         "node1",
+						source.InstanceLabel:     "node1",
+					},
+					Value: 0,
+				},
+				{
 					Name: metric.KubePodContainerStatusRunning,
 					Labels: map[string]string{
 						source.UIDLabel:          "uuid1",
@@ -988,6 +1001,19 @@ func Test_kubernetesScraper_scrapePods(t *testing.T) {
 					AdditionalInfo: map[string]string{},
 				},
 				{
+					Name: metric.PodResourcesReserved,
+					Labels: map[string]string{
+						source.UIDLabel:          "uuid1",
+						source.PodLabel:          "pod1",
+						source.NamespaceUIDLabel: "ns-uuid1",
+						source.NodeUIDLabel:      "",
+						source.NamespaceLabel:    "namespace1",
+						source.NodeLabel:         "node1",
+						source.InstanceLabel:     "node1",
+					},
+					Value: 0,
+				},
+				{
 					Name: metric.KubePodContainerStatusRunning,
 					Labels: map[string]string{
 						source.UIDLabel:          "uuid1",
@@ -1106,6 +1132,55 @@ func Test_kubernetesScraper_scrapePods(t *testing.T) {
 				if !reflect.DeepEqual(expected, got) {
 					t.Errorf("Result did not match expected at index %d: got %v, want %v", i, got, expected)
 				}
+			}
+		})
+	}
+}
+
+// A pod holds its resources on the node from when it is scheduled until it has finished, whether or
+// not a container is running.
+func Test_kubernetesScraper_scrapePods_resourcesReserved(t *testing.T) {
+	waiting := v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}
+	running := v1.ContainerState{Running: &v1.ContainerStateRunning{}}
+	terminated := v1.ContainerState{Terminated: &v1.ContainerStateTerminated{}}
+
+	tests := []struct {
+		name     string
+		nodeName string
+		phase    v1.PodPhase
+		state    v1.ContainerState
+		reserved bool
+	}{
+		{name: "not scheduled", nodeName: "", phase: v1.PodPending, state: waiting, reserved: false},
+		{name: "scheduled, container waiting", nodeName: "node1", phase: v1.PodPending, state: waiting, reserved: true},
+		{name: "running", nodeName: "node1", phase: v1.PodRunning, state: running, reserved: true},
+		{name: "running, container waiting to restart", nodeName: "node1", phase: v1.PodRunning, state: waiting, reserved: true},
+		{name: "succeeded", nodeName: "node1", phase: v1.PodSucceeded, state: terminated, reserved: false},
+		{name: "failed", nodeName: "node1", phase: v1.PodFailed, state: terminated, reserved: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &clustercache.Pod{
+				Name:      "pod1",
+				Namespace: "namespace1",
+				UID:       "uuid1",
+				Spec:      clustercache.PodSpec{NodeName: tt.nodeName},
+				Status: clustercache.PodStatus{
+					Phase:             tt.phase,
+					ContainerStatuses: []v1.ContainerStatus{{Name: "container1", State: tt.state}},
+				},
+			}
+			ks := &ClusterCacheScraper{}
+			updates := ks.scrapePods([]*clustercache.Pod{pod}, nil, map[string]types.UID{}, map[string]types.UID{}, map[pvcKey]types.UID{})
+
+			reserved := false
+			for _, update := range updates {
+				if update.Name == metric.PodResourcesReserved {
+					reserved = true
+				}
+			}
+			if reserved != tt.reserved {
+				t.Errorf("reserved = %t, want %t", reserved, tt.reserved)
 			}
 		})
 	}

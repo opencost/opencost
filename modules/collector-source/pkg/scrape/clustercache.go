@@ -445,6 +445,15 @@ func (ccs *ClusterCacheScraper) scrapePods(
 			})
 		}
 
+		// The scheduler counts the requests of every pod on the node until the pod has finished
+		if pod.Status.Phase != v1.PodSucceeded && pod.Status.Phase != v1.PodFailed {
+			scrapeResults = append(scrapeResults, metric.Update{
+				Name:   metric.PodResourcesReserved,
+				Labels: maps.Clone(podInfo),
+				Value:  0,
+			})
+		}
+
 		// Container Status
 		for _, status := range pod.Status.ContainerStatuses {
 			if status.State.Running != nil {

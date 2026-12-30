@@ -134,6 +134,7 @@ func (w *Walinator) restore() {
 		if updateSet.Timestamp.IsZero() {
 			updateSet.Timestamp = fi.timestamp
 		}
+		addMissingPodResourcesReserved(updateSet)
 
 		return updateSet
 	}
@@ -142,6 +143,25 @@ func (w *Walinator) restore() {
 		w.updater.Update(updateSet)
 	}
 	worker.ConcurrentOrderedProcessWith(w.restoreWorkers, workerFn, fileInfos, processFn)
+}
+
+// addMissingPodResourcesReserved adds PodResourcesReserved to update sets saved by versions that did
+// not have it, which measured the active time of a pod from its running containers. Without it, pods
+// would have no active time, and so no allocation, for the time before the upgrade.
+func addMissingPodResourcesReserved(updateSet *UpdateSet) {
+	var reserved []Update
+	for _, update := range updateSet.Updates {
+		switch update.Name {
+		case PodResourcesReserved:
+			return
+		case KubePodContainerStatusRunning:
+			reserved = append(reserved, Update{
+				Name:   PodResourcesReserved,
+				Labels: update.Labels,
+			})
+		}
+	}
+	updateSet.Updates = append(updateSet.Updates, reserved...)
 }
 
 func deserializeUpdateSet(ext string, b []byte) (*UpdateSet, error) {
