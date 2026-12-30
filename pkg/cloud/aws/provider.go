@@ -911,6 +911,9 @@ func (l *pricingCacheLatch) reset() {
 
 var pricingCacheUnusable pricingCacheLatch
 
+// pricingCacheUID is a variable so that tests can stand in for another user.
+var pricingCacheUID = os.Geteuid
+
 // pricingCacheSweep runs the orphan sweep once per process.
 var pricingCacheSweep sync.Once
 
@@ -920,7 +923,8 @@ var pricingCacheSweep sync.Once
 // deterministically from a public URL.
 func pricingCacheDir() (string, error) {
 	dir := env.GetAWSPricingCacheDir()
-	if dir == "" {
+	isDefault := dir == ""
+	if isDefault {
 		dir = filepath.Join(os.TempDir(), pricingCacheDirName)
 	}
 
@@ -937,6 +941,11 @@ func pricingCacheDir() (string, error) {
 	}
 	if !fi.IsDir() {
 		return "", fmt.Errorf("%q is not a directory", dir)
+	}
+	// Only the default is checked: a configured directory can legitimately have another
+	// owner, as on NFS with squashed UIDs.
+	if isDefault && !ownedByUID(fi, pricingCacheUID()) {
+		return "", fmt.Errorf("%q is owned by another user", dir)
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		if err := os.Chmod(dir, 0o700); err != nil {

@@ -20,3 +20,8 @@ func openPricingCacheFile(path string) (*os.File, error) {
 	}
 	return os.Open(path)
 }
+
+// ownedByUID always passes where files have no numeric owner to compare.
+func ownedByUID(os.FileInfo, int) bool {
+	return true
+}
