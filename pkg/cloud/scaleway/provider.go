@@ -40,6 +40,7 @@ type Scaleway struct {
 	ClusterRegion           string
 	ClusterAccountID        string
 	DownloadPricingDataLock sync.RWMutex
+	refreshLock             sync.Mutex // serializes DownloadPricingData refreshes
 
 	// Catalog is the catalog-backed pricing store (see catalog.go). It is
 	// swapped in atomically under DownloadPricingDataLock and is nil until
@@ -47,6 +48,24 @@ type Scaleway struct {
 	Catalog        *catalogStore
 	catalogFetched bool // true iff the last full catalog fetch completed
 	catalogError   string
+
+	// test overrides for network fetchers; nil uses the real implementation
+	catalogFetchFn func(string) (*catalogStore, error)
+	legacyFetchFn  func() (map[string]*ScalewayPricing, error)
+}
+
+func (c *Scaleway) fetchCatalog(currency string) (*catalogStore, error) {
+	if c.catalogFetchFn != nil {
+		return c.catalogFetchFn(currency)
+	}
+	return fetchCatalog(currency)
+}
+
+func (c *Scaleway) fetchLegacyPricing() (map[string]*ScalewayPricing, error) {
+	if c.legacyFetchFn != nil {
+		return c.legacyFetchFn()
+	}
+	return fetchLegacyPricing()
 }
 
 // PricingSourceSummary returns the pricing source summary for the provider.
@@ -69,35 +88,75 @@ func (c *Scaleway) PricingSourceSummary() any {
 }
 
 func (c *Scaleway) DownloadPricingData() error {
-	c.DownloadPricingDataLock.Lock()
-	defer c.DownloadPricingDataLock.Unlock()
+	c.refreshLock.Lock()
+	defer c.refreshLock.Unlock()
 
 	// The Product Catalog is the primary pricing source. It is re-fetched on
 	// every download — at startup and via the manual refresh trigger (FR-001,
 	// SC-002). A failure keeps the previous store and never blocks the legacy
-	// sources below (edge case 1, FR-007).
+	// sources below (edge case 1, FR-007). Network fetches happen outside the
+	// reader lock so cached pricing stays available during a slow refresh.
 	cfg, _ := c.GetConfig()
 	currency := "EUR"
 	if cfg != nil && cfg.CurrencyCode != "" {
 		currency = cfg.CurrencyCode
 	}
-	catalog, err := fetchCatalog(currency)
-	if err != nil {
+	catalog, catalogErr := c.fetchCatalog(currency)
+
+	c.DownloadPricingDataLock.RLock()
+	needLegacy := len(c.Pricing) == 0
+	c.DownloadPricingDataLock.RUnlock()
+
+	var (
+		pricing   map[string]*ScalewayPricing
+		legacyErr error
+	)
+	if needLegacy {
+		pricing, legacyErr = c.fetchLegacyPricing()
+	}
+
+	var catalogErrorMsg string
+	c.DownloadPricingDataLock.Lock()
+	if catalogErr != nil {
 		c.catalogFetched = false
-		c.catalogError = err.Error()
-		log.Errorf("Could not fetch Scaleway Product Catalog, keeping previous pricing: %s", err)
+		c.catalogError = catalogErr.Error()
+		catalogErrorMsg = c.catalogError
+		log.Errorf("Could not fetch Scaleway Product Catalog, keeping previous pricing: %s", catalogErr)
 	} else {
 		c.Catalog = catalog
 		c.catalogFetched = true
 		c.catalogError = ""
+	}
+	if needLegacy {
+		c.Pricing = pricing
+	}
+	catalogAvailable := c.Catalog != nil
+	c.DownloadPricingDataLock.Unlock()
+
+	if catalogErr == nil {
 		registerCatalogCarbonCoefficients(catalog)
 	}
 
-	if len(c.Pricing) != 0 {
+	if !needLegacy {
 		// Legacy pricing already initialized on a previous download.
 		return nil
 	}
+	if legacyErr != nil {
+		if !catalogAvailable {
+			return fmt.Errorf("no Scaleway pricing data available: catalog fetch failed: %s; instance client creation failed: %w", catalogErrorMsg, legacyErr)
+		}
+		return legacyErr
+	}
+	if len(pricing) == 0 && !catalogAvailable {
+		return fmt.Errorf("no Scaleway pricing data available: catalog fetch failed: %s; instance API returned no zones", catalogErrorMsg)
+	}
 
+	return nil
+}
+
+// fetchLegacyPricing fetches the legacy per-zone instance pricing without
+// holding the provider's reader lock.
+func fetchLegacyPricing() (map[string]*ScalewayPricing, error) {
 	// TODO wait for an official Pricing API from Scaleway
 	// Let's use a static map and an old API
 
@@ -114,15 +173,12 @@ func (c *Scaleway) DownloadPricingData() error {
 		"pl-waw-3": 0.00011,
 	}
 
-	c.Pricing = make(map[string]*ScalewayPricing)
+	pricing := make(map[string]*ScalewayPricing)
 
 	// The endpoint we are trying to hit does not have authentication
 	client, err := scw.NewClient(scw.WithoutAuth())
 	if err != nil {
-		if c.Catalog == nil {
-			return fmt.Errorf("no Scaleway pricing data available: catalog fetch failed: %s; instance client creation failed: %w", c.catalogError, err)
-		}
-		return err
+		return pricing, err
 	}
 
 	instanceAPI := instance.NewAPI(client)
@@ -133,19 +189,15 @@ func (c *Scaleway) DownloadPricingData() error {
 			log.Errorf("Could not get Scaleway pricing data from instance API in zone %s: %+v", zone, err)
 			continue
 		}
-		c.Pricing[zone.String()] = &ScalewayPricing{
+		pricing[zone.String()] = &ScalewayPricing{
 			PVCost:     pvPrice[zone.String()],
 			NodesInfos: map[string]*instance.ServerType{},
 		}
 
-		maps.Copy(c.Pricing[zone.String()].NodesInfos, resp.Servers)
+		maps.Copy(pricing[zone.String()].NodesInfos, resp.Servers)
 	}
 
-	if len(c.Pricing) == 0 && c.Catalog == nil {
-		return fmt.Errorf("no Scaleway pricing data available: catalog fetch failed: %s; instance API returned no zones", c.catalogError)
-	}
-
-	return nil
+	return pricing, nil
 }
 
 // RefreshCustomPricing is a no-op since Scaleway pricing comes from the instance API, not config.

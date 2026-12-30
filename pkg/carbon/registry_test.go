@@ -29,6 +29,19 @@ func TestRegistry_NodeCoeff_WinsForProviderWithoutStaticRows(t *testing.T) {
 	}
 }
 
+func TestRegistry_GlobalFallback(t *testing.T) {
+	const globalCoeff = 7.5e-7
+	RegisterRuntimeNodeCoefficients(opencost.ScalewayProvider, map[NodeCoefficient]float64{
+		{Region: "global", InstanceType: "BASIC3-X2C-4G"}: globalCoeff,
+	})
+	t.Cleanup(func() { RegisterRuntimeNodeCoefficients(opencost.ScalewayProvider, nil) })
+
+	n := nodeWithLabels(opencost.ScalewayProvider, "scaleway://instance/scw-1234", "fr-par", "BASIC3-X2C-4G", 60)
+	if got := lookupCarbonCoeff(n); !floatEqual(got, globalCoeff) {
+		t.Fatalf("lookupCarbonCoeff = %g, want %g (global fallback)", got, globalCoeff)
+	}
+}
+
 // TestRegistry_MissFallsThroughToZero verifies that a registry miss for a
 // provider without static rows keeps the existing zero behavior.
 func TestRegistry_MissFallsThroughToZero(t *testing.T) {

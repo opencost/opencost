@@ -47,6 +47,9 @@ func runtimeNodeCoefficient(provider, region, instanceType string) (float64, boo
 	if !ok {
 		return 0, false
 	}
-	coeff, ok := coeffs[NodeCoefficient{Region: region, InstanceType: instanceType}]
+	if coeff, ok := coeffs[NodeCoefficient{Region: region, InstanceType: instanceType}]; ok {
+		return coeff, true
+	}
+	coeff, ok := coeffs[NodeCoefficient{Region: "global", InstanceType: instanceType}]
 	return coeff, ok
 }

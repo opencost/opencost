@@ -164,13 +164,31 @@ func fetchCatalog(clusterCurrency string) (*catalogStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return buildStore(products, clusterCurrency), nil
+	return buildUsableStore(products, clusterCurrency)
+}
+
+// buildUsableStore parses products into a store and rejects stores with no
+// price entry that pricing lookups can use.
+func buildUsableStore(products []*productcatalog.PublicCatalogProduct, clusterCurrency string) (*catalogStore, error) {
+	store := buildStore(products, clusterCurrency)
+	if !store.hasUsablePricing() {
+		return nil, fmt.Errorf("catalog returned no usable pricing entries (%d products dropped)", len(products))
+	}
+	return store, nil
+}
+
+// hasUsablePricing reports whether the store holds at least one price entry
+// that pricing lookups can actually use.
+func (s *catalogStore) hasUsablePricing() bool {
+	return len(s.instances) > 0 || len(s.volumes) > 0 ||
+		len(s.loadBalancers) > 0 || len(s.controlPlanes) > 0
 }
 
 // fetchAllProducts paginates the in-scope catalog until the accumulated
 // product count reaches the first response's TotalCount (research R3, R12;
-// FR-001, FR-009). A page that is empty or repeats the previous page before
-// reaching TotalCount is a hard error — no infinite loop, no partial store.
+// FR-001, FR-009). A page that is empty, repeats the previous page, or repeats
+// a SKU seen on an earlier page before reaching TotalCount is a hard error —
+// no infinite loop, no partial store.
 func fetchAllProducts(list listProductsFn, pageSize uint32) ([]*productcatalog.PublicCatalogProduct, error) {
 	var (
 		products   []*productcatalog.PublicCatalogProduct
@@ -178,6 +196,7 @@ func fetchAllProducts(list listProductsFn, pageSize uint32) ([]*productcatalog.P
 		page       int32  = 1
 		prevLast   string // last SKU of the previous page (anomaly detection, R12)
 		haveTotal  bool
+		seen       = map[string]struct{}{}
 	)
 
 	for {
@@ -202,6 +221,12 @@ func fetchAllProducts(list listProductsFn, pageSize uint32) ([]*productcatalog.P
 		// Anomalous pagination: the page repeats the previous page's last SKU.
 		if prevLast != "" && resp.Products[0].Sku == prevLast {
 			return nil, fmt.Errorf("repeated page detected at page %d (first SKU %s equals previous last SKU)", page, prevLast)
+		}
+		for _, p := range resp.Products {
+			if _, ok := seen[p.Sku]; ok {
+				return nil, fmt.Errorf("duplicate SKU %s detected at page %d", p.Sku, page)
+			}
+			seen[p.Sku] = struct{}{}
 		}
 		products = append(products, resp.Products...)
 		prevLast = resp.Products[len(resp.Products)-1].Sku
@@ -379,8 +404,10 @@ func (s *catalogStore) add(p *catalogProduct) {
 	}
 
 	price := p.Price
+	impact := p.KgCo2ePerUnit
 	if p.UnitSize > 0 {
 		price = p.Price / float64(p.UnitSize)
+		impact = p.KgCo2ePerUnit / float64(p.UnitSize)
 	}
 
 	switch p.ProductType {
@@ -388,16 +415,16 @@ func (s *catalogStore) add(p *catalogProduct) {
 		key := instanceKey{Locality: p.LocalityValue, OfferID: p.OfferID}
 		s.instancesSet(key, price, p.SKU)
 		// Carbon section: only for hourly-priced instances with impact data (R11).
-		if p.KgCo2ePerUnit > 0 && p.Unit == "hour" {
+		if impact > 0 && p.Unit == "hour" {
 			region := p.LocalityValue
 			if p.Locality == localityZone {
 				region = regionFromZone(region)
 			}
 			ck := carbonKey{Region: region, OfferID: p.OfferID}
-			if prev, ok := s.carbon[ck]; ok && math.Abs(prev-p.KgCo2ePerUnit) > 1e-12 {
-				log.DedupedWarningf(10, "Scaleway catalog: conflicting carbon impact for %s in region %s (%g vs %g kg/h); keeping %s", p.OfferID, region, prev, p.KgCo2ePerUnit, p.SKU)
+			if prev, ok := s.carbon[ck]; ok && math.Abs(prev-impact) > 1e-12 {
+				log.DedupedWarningf(10, "Scaleway catalog: conflicting carbon impact for %s in region %s (%g vs %g kg/h); keeping %s", p.OfferID, region, prev, impact, p.SKU)
 			} else {
-				s.carbon[ck] = p.KgCo2ePerUnit
+				s.carbon[ck] = impact
 			}
 		}
 	case "block_storage":

@@ -771,6 +771,43 @@ func TestCatalogCarbonCoefficients(t *testing.T) {
 	}
 }
 
+func TestBuildStoreNormalizesImpactByUnitSize(t *testing.T) {
+	const kgPerUnit = 0.0005840293
+	product := productFixture(func(p *productcatalog.PublicCatalogProduct) {
+		p.UnitOfMeasure.Size = 2
+		impact(p, kgPerUnit, 0)
+	})
+	store := buildStore([]*productcatalog.PublicCatalogProduct{product}, "EUR")
+
+	got, ok := store.carbon[carbonKey{Region: "fr-par", OfferID: "BASIC3-X2C-4G"}]
+	if !ok || !closeEnough(got, kgPerUnit/2) {
+		t.Fatalf("carbon = (%v, %v), want (%v, true)", got, ok, kgPerUnit/2)
+	}
+}
+
+func TestCatalogStoreHasUsablePricing(t *testing.T) {
+	if newCatalogStore().hasUsablePricing() {
+		t.Fatal("empty store must not report usable pricing")
+	}
+	snapshotOnly := productFixture(func(p *productcatalog.PublicCatalogProduct) {
+		p.Sku = "/storage/block/snapshot/fr-par-1"
+		p.Properties = &productcatalog.PublicCatalogProductProperties{
+			BlockStorage: &productcatalog.PublicCatalogProductPropertiesBlockStorage{
+				Snapshot: &productcatalog.PublicCatalogProductPropertiesBlockStorageSnapshotType{},
+			},
+		}
+	})
+	if buildStore([]*productcatalog.PublicCatalogProduct{snapshotOnly}, "EUR").hasUsablePricing() {
+		t.Fatal("store with only dropped pricing products must not report usable pricing")
+	}
+	if _, err := buildUsableStore([]*productcatalog.PublicCatalogProduct{snapshotOnly}, "EUR"); err == nil || !strings.Contains(err.Error(), "no usable pricing") {
+		t.Fatalf("buildUsableStore err = %v, want no-usable-pricing error", err)
+	}
+	if !buildTestStore(t).hasUsablePricing() {
+		t.Fatal("reference store must report usable pricing")
+	}
+}
+
 // skuProducts builds products with the given SKUs for pagination fixtures.
 func skuProducts(skus ...string) []*productcatalog.PublicCatalogProduct {
 	out := make([]*productcatalog.PublicCatalogProduct, 0, len(skus))
@@ -834,6 +871,19 @@ func TestFetchAllProductsPagination(t *testing.T) {
 		}, 1000)
 		if err == nil || !strings.Contains(err.Error(), "repeated page") {
 			t.Fatalf("err = %v, want repeated-page error", err)
+		}
+	})
+
+	t.Run("repeated full page is an error", func(t *testing.T) {
+		_, err := fetchAllProducts(func(req *productcatalog.PublicCatalogAPIListPublicCatalogProductsRequest) (*productcatalog.ListPublicCatalogProductsResponse, error) {
+			if *req.Page == 1 {
+				return pageResponse(4, skuProducts("/a/1")[0], skuProducts("/a/2")[0]), nil
+			}
+			// Page 2 repeats page 1 wholesale: boundary differs, SKUs repeat.
+			return pageResponse(4, skuProducts("/a/1")[0], skuProducts("/a/2")[0]), nil
+		}, 1000)
+		if err == nil || !strings.Contains(err.Error(), "duplicate SKU") {
+			t.Fatalf("err = %v, want duplicate-SKU error", err)
 		}
 	})
 

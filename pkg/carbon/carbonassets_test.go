@@ -130,6 +130,31 @@ func TestLookupCarbonCoeff_Node_ExactMatch(t *testing.T) {
 	}
 }
 
+func TestLookupCarbonCoeff_Node_SanitizedLabels(t *testing.T) {
+	cases := map[string]opencost.AssetLabels{
+		"stable sanitized": {
+			"topology_kubernetes_io_region":    "us-east-1",
+			"node_kubernetes_io_instance_type": "t4g.nano",
+		},
+		"legacy sanitized": {
+			"failure_domain_beta_kubernetes_io_region": "us-east-1",
+			"beta_kubernetes_io_instance_type":         "t4g.nano",
+		},
+	}
+	for name, labels := range cases {
+		t.Run(name, func(t *testing.T) {
+			start := time.Date(2026, time.April, 1, 0, 0, 0, 0, time.UTC)
+			end := start.Add(60 * time.Minute)
+			n := opencost.NewNode("node", "cluster", "aws:///us-east-1a/i-1", start, end, opencost.NewWindow(&start, &end))
+			n.Properties.Provider = opencost.AWSProvider
+			n.Labels = labels
+			if got := lookupCarbonCoeff(n); !floatEqual(got, awsT4gNanoUSEast1Coeff) {
+				t.Fatalf("lookupCarbonCoeff = %g, want %g", got, awsT4gNanoUSEast1Coeff)
+			}
+		})
+	}
+}
+
 func TestLookupCarbonCoeff_Node_FallsBackWhenRegionUnknown(t *testing.T) {
 	// Region is garbage; instance type is fine. Should fall back to
 	// (AWS, average-region, "") instead of returning zero.

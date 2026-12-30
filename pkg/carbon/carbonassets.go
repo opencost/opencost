@@ -9,6 +9,8 @@ import (
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util"
+	"github.com/opencost/opencost/core/pkg/util/promutil"
+	v1 "k8s.io/api/core/v1"
 )
 
 //go:embed carbonlookupdata.csv
@@ -145,8 +147,9 @@ func lookupCarbonCoeff(asset opencost.Asset) float64 {
 		return 0
 	}
 
-	region, _ := util.GetRegion(asset.GetLabels())
-	instanceType, _ := util.GetInstanceType(asset.GetLabels())
+	labels := asset.GetLabels()
+	region := regionFromLabels(labels)
+	instanceType := instanceTypeFromLabels(labels)
 
 	switch asset.Type() {
 	case opencost.NodeAssetType:
@@ -183,6 +186,35 @@ func lookupCarbonCoeff(asset opencost.Asset) float64 {
 		}
 	}
 	return 0
+}
+
+// regionFromLabels resolves the region from raw or Prometheus-sanitized
+// Kubernetes labels (stable and legacy keys).
+func regionFromLabels(labels map[string]string) string {
+	if region, ok := util.GetRegion(labels); ok {
+		return region
+	}
+	return firstLabelValue(labels, v1.LabelTopologyRegion, v1.LabelZoneRegion)
+}
+
+// instanceTypeFromLabels resolves the instance type from raw or
+// Prometheus-sanitized Kubernetes labels (stable and legacy keys).
+func instanceTypeFromLabels(labels map[string]string) string {
+	if instanceType, ok := util.GetInstanceType(labels); ok {
+		return instanceType
+	}
+	return firstLabelValue(labels, v1.LabelInstanceTypeStable, v1.LabelInstanceType)
+}
+
+// firstLabelValue returns the first present label value, accepting both raw
+// and Prometheus-sanitized keys.
+func firstLabelValue(labels map[string]string, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := promutil.LookupWithSanitizedFallback(labels, key); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 func isCarbonTrackedAsset(t opencost.AssetType) bool {

@@ -1,12 +1,102 @@
 package scaleway
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opencost/opencost/pkg/cloud/models"
+	"github.com/opencost/opencost/pkg/config"
 	instance "github.com/scaleway/scaleway-sdk-go/api/instance/v1"
 )
+
+type scalewayTestConfig struct{}
+
+func (scalewayTestConfig) ConfigFileManager() *config.ConfigFileManager { return nil }
+
+func (scalewayTestConfig) GetCustomPricingData() (*models.CustomPricing, error) {
+	return &models.CustomPricing{CurrencyCode: "EUR"}, nil
+}
+
+func (scalewayTestConfig) Update(func(*models.CustomPricing) error) (*models.CustomPricing, error) {
+	return nil, nil
+}
+
+func (scalewayTestConfig) UpdateFromMap(map[string]string) (*models.CustomPricing, error) {
+	return nil, nil
+}
+
+func TestDownloadPricingDataDoesNotBlockReaders(t *testing.T) {
+	store := buildTestStore(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	c := &Scaleway{
+		Config: scalewayTestConfig{},
+		Pricing: map[string]*ScalewayPricing{
+			"fr-par-1": {PVCost: 0.00011, NodesInfos: map[string]*instance.ServerType{}},
+		},
+		catalogFetchFn: func(string) (*catalogStore, error) {
+			close(started)
+			<-release
+			return store, nil
+		},
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- c.DownloadPricingData() }()
+	<-started
+
+	statusCh := make(chan map[string]*models.PricingSource, 1)
+	go func() { statusCh <- c.PricingSourceStatus() }()
+	select {
+	case <-statusCh:
+	case <-time.After(time.Second):
+		t.Fatal("PricingSourceStatus blocked while catalog fetch was in progress")
+	}
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("DownloadPricingData() error: %v", err)
+	}
+	if !c.PricingSourceStatus()[ProductCatalogPricing].Available {
+		t.Fatal("catalog source not available after successful fetch")
+	}
+}
+
+func TestDownloadPricingDataKeepsLastGoodCatalogOnFailure(t *testing.T) {
+	previous := buildTestStore(t)
+	legacyCalled := false
+	c := &Scaleway{
+		Config:         scalewayTestConfig{},
+		Catalog:        previous,
+		catalogFetched: true,
+		Pricing: map[string]*ScalewayPricing{
+			"fr-par-1": {PVCost: 0.00011, NodesInfos: map[string]*instance.ServerType{}},
+		},
+		catalogFetchFn: func(string) (*catalogStore, error) {
+			return nil, errors.New("network down")
+		},
+		legacyFetchFn: func() (map[string]*ScalewayPricing, error) {
+			legacyCalled = true
+			return nil, errors.New("legacy must not be fetched")
+		},
+	}
+
+	if err := c.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData() error: %v", err)
+	}
+	if c.Catalog != previous {
+		t.Fatal("catalog was replaced after a failed fetch")
+	}
+	if legacyCalled {
+		t.Fatal("legacy pricing was refetched while already initialized")
+	}
+	src := c.PricingSourceStatus()[ProductCatalogPricing]
+	if src.Available || !strings.Contains(src.Error, "network down") {
+		t.Fatalf("catalog status = %+v, want Available=false with network error", src)
+	}
+}
 
 func TestScalewayRefreshCustomPricing(t *testing.T) {
 	c := &Scaleway{}
