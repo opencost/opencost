@@ -133,6 +133,14 @@ func (orig *GPUAllocation) SanitizeNaN() {
 	}
 }
 
+// cloneScalar preserves the distinction between a missing measurement and zero.
+func cloneScalar[T bool | float64](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	return new(*value)
+}
+
 func (orig *GPUAllocation) Clone() *GPUAllocation {
 	if orig == nil {
 		return nil
@@ -142,9 +150,9 @@ func (orig *GPUAllocation) Clone() *GPUAllocation {
 		GPUDevice:         orig.GPUDevice,
 		GPUModel:          orig.GPUModel,
 		GPUUUID:           orig.GPUUUID,
-		IsGPUShared:       orig.IsGPUShared,
-		GPUUsageAverage:   orig.GPUUsageAverage,
-		GPURequestAverage: orig.GPURequestAverage,
+		IsGPUShared:       cloneScalar(orig.IsGPUShared),
+		GPUUsageAverage:   cloneScalar(orig.GPUUsageAverage),
+		GPURequestAverage: cloneScalar(orig.GPURequestAverage),
 	}
 }
 
@@ -261,7 +269,7 @@ func (r *RawAllocationOnlyData) Clone() *RawAllocationOnlyData {
 	return &RawAllocationOnlyData{
 		CPUCoreUsageMax:  r.CPUCoreUsageMax,
 		RAMBytesUsageMax: r.RAMBytesUsageMax,
-		GPUUsageMax:      r.GPUUsageMax,
+		GPUUsageMax:      cloneScalar(r.GPUUsageMax),
 	}
 }
 
