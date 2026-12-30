@@ -1819,7 +1819,7 @@ func TestPricingOfferFileCache(t *testing.T) {
 	// own: the transport rejects an invalid header value before it dials, so leaving the
 	// file in place would fail this refresh and every refresh after it.
 	t.Run("a malformed validator is discarded rather than wedging pricing", func(t *testing.T) {
-		for _, bad := range []string{"not an etag", "\"unterminated", "\"with\nnewline\"", strings.Repeat("x", maxCachedETagBytes+1)} {
+		for _, bad := range []string{"not an etag", "\"unterminated", "\"with\nnewline\"", "\"with\x01control\"", strings.Repeat("x", maxCachedETagBytes+1)} {
 			t.Run(fmt.Sprintf("%.20q", bad), func(t *testing.T) {
 				dir := prepare(t)
 				st := &serverState{etag: `"v1"`, body: bodyV1}
@@ -1834,7 +1834,9 @@ func TestPricingOfferFileCache(t *testing.T) {
 				if err := os.WriteFile(bodyPath, []byte(bodyV2), 0o600); err != nil {
 					t.Fatalf("planting cached body: %v", err)
 				}
-				if err := os.WriteFile(etagPath, []byte(bad), 0o600); err != nil {
+				// The size is right, so only the validator itself can be rejected.
+				planted := fmt.Sprintf("%s\n%d", bad, len(bodyV2))
+				if err := os.WriteFile(etagPath, []byte(planted), 0o600); err != nil {
 					t.Fatalf("planting validator: %v", err)
 				}
 
@@ -1850,7 +1852,7 @@ func TestPricingOfferFileCache(t *testing.T) {
 					t.Errorf("conditional requests = %d, want 0; the bad validator must not be sent", st.revalid)
 				}
 				if _, err := os.Stat(etagPath); err == nil {
-					if b, _ := os.ReadFile(etagPath); string(b) == bad {
+					if b, _ := os.ReadFile(etagPath); string(b) == planted {
 						t.Error("the malformed validator is still on disk; the next refresh would fail the same way")
 					}
 				}
@@ -1961,8 +1963,48 @@ func TestPricingOfferFileCache(t *testing.T) {
 		if !fi.Mode().IsRegular() {
 			t.Errorf("validator mode = %v, want a regular file", fi.Mode())
 		}
-		if got := readCachedETag(etagPath); got != st.etag {
+		if got := readCachedETag(etagPath, int64(len(bodyV1))); got != st.etag {
 			t.Errorf("stored validator = %q, want %q", got, st.etag)
+		}
+	})
+
+	t.Run("a damaged cached body is downloaded again", func(t *testing.T) {
+		for name, size := range map[string]int64{"empty": 0, "truncated": int64(len(bodyV1) / 2)} {
+			t.Run(name, func(t *testing.T) {
+				dir := prepare(t)
+				st := &serverState{etag: `"v1"`, body: bodyV1}
+				srv := newServer(st)
+				defer srv.Close()
+				t.Setenv("AWS_PRICING_URL", srv.URL)
+
+				awsTest := AWS{}
+				fetch := func() string {
+					t.Helper()
+					resp, _, err := awsTest.getRegionPricing(nil)
+					if err != nil {
+						t.Fatalf("fetch: %v", err)
+					}
+					return read(t, resp)
+				}
+				fetch()
+
+				bodyPath, _ := pricingCachePaths(dir, srv.URL)
+				if err := os.Truncate(bodyPath, size); err != nil {
+					t.Fatalf("damaging cached body: %v", err)
+				}
+
+				if got := fetch(); got != bodyV1 {
+					t.Errorf("body after damage = %q, want a full download of %q", got, bodyV1)
+				}
+				if st.fullGets != 2 {
+					t.Errorf("full downloads = %d, want 2", st.fullGets)
+				}
+
+				fetch()
+				if st.fullGets != 2 || st.notModify != 1 {
+					t.Errorf("full downloads = %d, 304s = %d; want 2 and 1, the cache should have healed", st.fullGets, st.notModify)
+				}
+			})
 		}
 	})
 

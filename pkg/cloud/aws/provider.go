@@ -988,11 +988,13 @@ func pricingCachePaths(dir, url string) (bodyPath string, etagPath string) {
 	return base + ".json", base + ".etag"
 }
 
-// readCachedETag returns a validator that is safe to send, or "" if there is not one. A
+// readCachedETag returns a validator that is safe to send, or "" if there is not one. The
+// validator is stored with the size of the body it describes, and is discarded if bodySize
+// differs: a crash can leave a truncated body, which every 304 would otherwise reuse. A
 // validator that cannot be sent is deleted rather than left in place: net/http rejects an
 // invalid header value before dialling, so keeping it would fail this refresh and every
 // refresh after it, and pricing would never update again without manual intervention.
-func readCachedETag(etagPath string) string {
+func readCachedETag(etagPath string, bodySize int64) string {
 	f, err := openPricingCacheFile(etagPath)
 	if err != nil {
 		return ""
@@ -1006,9 +1008,15 @@ func readCachedETag(etagPath string) string {
 		return ""
 	}
 
-	etag := strings.TrimSpace(string(b))
-	if !etagPattern.MatchString(etag) {
+	etag, sizeText, _ := strings.Cut(string(b), "\n")
+	size, err := strconv.ParseInt(sizeText, 10, 64)
+	if err != nil || !etagPattern.MatchString(etag) {
 		log.Warnf("discarding malformed cached pricing validator %q", etagPath)
+		os.Remove(etagPath)
+		return ""
+	}
+	if size != bodySize {
+		log.Warnf("cached pricing file is %d bytes but %d were stored; downloading it again", bodySize, size)
 		os.Remove(etagPath)
 		return ""
 	}
@@ -1039,15 +1047,14 @@ func cachedPricingResponse(req *http.Request, bodyPath string) (*http.Response, 
 func storePricingBody(req *http.Request, resp *http.Response, tmp *os.File, bodyPath, etagPath string) (*http.Response, error) {
 	tmpName := tmp.Name()
 
-	_, copyErr := io.Copy(tmp, resp.Body)
-	closeErr := tmp.Close()
+	size, err := io.Copy(tmp, resp.Body)
 	resp.Body.Close()
-	if copyErr != nil || closeErr != nil {
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err := errors.Join(err, tmp.Close()); err != nil {
 		os.Remove(tmpName)
-		if copyErr != nil {
-			return nil, copyErr
-		}
-		return nil, closeErr
+		return nil, err
 	}
 
 	// Remove the old validator before promoting the body and write the new one after, so an
@@ -1068,7 +1075,7 @@ func storePricingBody(req *http.Request, resp *http.Response, tmp *os.File, body
 		}
 		return cachedPricingResponse(req, bodyPath)
 	}
-	if err := writeCachedETag(etagPath, etag); err != nil {
+	if err := writeCachedETag(etagPath, etag, size); err != nil {
 		log.Warnf("cached the pricing file but not its ETag (%v); the next refresh will download it in full", err)
 	}
 	return cachedPricingResponse(req, bodyPath)
@@ -1076,12 +1083,12 @@ func storePricingBody(req *http.Request, resp *http.Response, tmp *os.File, body
 
 // writeCachedETag renames the validator into place because writing to etagPath directly
 // would follow a symlink planted there and overwrite its target.
-func writeCachedETag(etagPath, etag string) error {
+func writeCachedETag(etagPath, etag string, bodySize int64) error {
 	tmp, err := os.CreateTemp(filepath.Dir(etagPath), filepath.Base(etagPath)+pricingCachePartSuffix)
 	if err != nil {
 		return err
 	}
-	_, writeErr := tmp.WriteString(etag)
+	_, writeErr := fmt.Fprintf(tmp, "%s\n%d", etag, bodySize)
 	if err := errors.Join(writeErr, tmp.Close()); err != nil {
 		os.Remove(tmp.Name())
 		return err
@@ -1151,8 +1158,8 @@ func getCachedRegionPricing(pricingURL string) (*http.Response, string, error) {
 
 	cachedETag := ""
 	if tmp != nil {
-		if _, err := os.Stat(bodyPath); err == nil {
-			cachedETag = readCachedETag(etagPath)
+		if fi, err := os.Stat(bodyPath); err == nil {
+			cachedETag = readCachedETag(etagPath, fi.Size())
 		}
 	}
 
