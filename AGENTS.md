@@ -224,11 +224,37 @@ The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (5m), `WriteTimeou
 |----------|-------------|
 | `AWS_ACCESS_KEY_ID` | AWS authentication |
 | `AWS_SECRET_ACCESS_KEY` | AWS authentication |
+| `AWS_PRICING_CACHE_ENABLED` | Cache the AWS offer file on disk and revalidate it with a conditional request. Default `false` |
+| `AWS_PRICING_CACHE_DIR` | Directory for the cached offer file. Default: a private `0700` directory under `os.TempDir()` |
 | `AZURE_OFFER_ID` | Azure pricing offer ID |
 | `AZURE_BILLING_ACCOUNT` | Azure billing account |
 | `CLOUD_PROVIDER` | Force cloud provider (aws, azure, gcp, etc.) |
 | `USE_CSV_PROVIDER` | Enable CSV-based custom pricing |
 | `CSV_PATH` | Path to CSV pricing file |
+
+#### AWS pricing offer file cache
+
+`DownloadPricingData` re-fetches the region's offer file on every refresh. With
+`AWS_PRICING_CACHE_ENABLED=true` the file is stored and revalidated with `If-None-Match`,
+so an unchanged file costs one conditional request instead of a few hundred MB.
+
+It is off by default because it needs local storage, which counts against the pod's
+`ephemeral-storage` unless `AWS_PRICING_CACHE_DIR` is on a volume. Allow for two copies of
+the offer file, because the old one is kept until its replacement has downloaded: about
+1 GB for a single region. If the file does not fit, it is downloaded again without being
+cached and caching is retried after an hour.
+
+When OpenCost chooses the URL itself, it requests the all-region offer file (around 9 GB)
+if nodes span regions, if a node is missing its region label, or at startup before the
+cluster cache is populated. That file is never cached. A file set with `AWS_PRICING_URL` is
+cached whatever its size, so a single-region cluster should set it to that region's offer
+file, and a cluster that does want the all-region file cached can set it to that one and
+allow about 20 GB.
+
+Give each OpenCost instance its own cache directory. Two instances writing to the same one
+can leave the wrong ETag beside a file, and stale pricing in use until the offer file next
+changes. If the directory is on a persistent volume, use the `Recreate` deployment strategy
+so that the old and new pods do not overlap during a rollout.
 
 ### Prometheus Settings
 
