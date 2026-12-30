@@ -60,12 +60,12 @@ func NewConfigMapWatchers(kubeClientset kubernetes.Interface, namespace string, 
 }
 
 func (cmw *ConfigMapWatchers) AddWatcher(watcher *ConfigMapWatcher) {
-	if cmw.started.Load() {
-		log.Warnf("Cannot add watcher %s after starting", watcher.ConfigMapName)
+	if watcher == nil {
 		return
 	}
 
-	if watcher == nil {
+	if cmw.started.Load() {
+		log.Warnf("Cannot add watcher %s after starting", watcher.ConfigMapName)
 		return
 	}
 

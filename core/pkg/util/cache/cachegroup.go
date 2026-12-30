@@ -3,6 +3,7 @@ package cache
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/util/interval"
@@ -23,7 +24,7 @@ type CacheGroup[T comparable] struct {
 	group            singleflight.Group
 	expirationLock   sync.Mutex
 	expirationRunner *interval.IntervalRunner
-	expiry           time.Duration
+	expirationGen    atomic.Uint64
 	max              int
 }
 
@@ -87,17 +88,19 @@ func (cg *CacheGroup[T]) WithExpiration(expiry time.Duration, evictionInterval t
 	defer cg.expirationLock.Unlock()
 
 	if cg.expirationRunner == nil {
+		gen := cg.expirationGen.Add(1)
 		cg.expirationRunner = interval.NewIntervalRunner(func() {
 			cg.lock.Lock()
 			defer cg.lock.Unlock()
 
-			cg.removeExpired()
+			if cg.expirationGen.Load() != gen {
+				return
+			}
+			cg.removeExpired(expiry)
 		}, evictionInterval)
+		cg.expirationRunner.Start()
 	}
 
-	if cg.expirationRunner.Start() {
-		cg.expiry = expiry
-	}
 	return cg
 }
 
@@ -107,7 +110,8 @@ func (cg *CacheGroup[T]) DisableExpiration() {
 	cg.expirationLock.Lock()
 	defer cg.expirationLock.Unlock()
 
-	if cg.expirationRunner == nil {
+	if cg.expirationRunner != nil {
+		cg.expirationGen.Add(1)
 		cg.expirationRunner.Stop()
 		cg.expirationRunner = nil
 	}
@@ -136,14 +140,14 @@ func (cg *CacheGroup[T]) removeOldestBeyondCapacity() {
 
 // removes any entries that have expired from the map. caller should lock prior
 // to calling
-func (cg *CacheGroup[T]) removeExpired() {
+func (cg *CacheGroup[T]) removeExpired(expiry time.Duration) {
 	if len(cg.cache) == 0 {
 		return
 	}
 
 	now := time.Now()
 	for k, v := range cg.cache {
-		if now.Sub(v.ts) >= cg.expiry {
+		if now.Sub(v.ts) >= expiry {
 			delete(cg.cache, k)
 		}
 	}

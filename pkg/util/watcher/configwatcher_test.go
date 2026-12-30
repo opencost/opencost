@@ -144,3 +144,19 @@ func TestConfigMapWatcherWithAdd(t *testing.T) {
 		t.Errorf("Failed to run configmap handler for 'third'\n")
 	}
 }
+
+func TestConfigMapWatchersAddNilWatcher(t *testing.T) {
+	w := NewConfigMapWatchers(nil, "")
+
+	w.AddWatcher(nil)
+	if len(w.watchers) != 0 {
+		t.Fatalf("expected 0 watchers after AddWatcher(nil) before start; got %d", len(w.watchers))
+	}
+
+	w.started.Store(true)
+
+	w.AddWatcher(nil)
+	if len(w.watchers) != 0 {
+		t.Fatalf("expected 0 watchers after AddWatcher(nil) after start; got %d", len(w.watchers))
+	}
+}

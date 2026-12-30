@@ -27,6 +27,9 @@ func (p *pod) equal(that *pod) bool {
 	if p == nil {
 		return that == nil
 	}
+	if that == nil {
+		return false
+	}
 
 	if !p.Window.Equal(that.Window) {
 		return false
@@ -166,6 +169,9 @@ func (p *pv) clone() *pv {
 func (p *pv) equal(that *pv) bool {
 	if p == nil {
 		return that == nil
+	}
+	if that == nil {
+		return false
 	}
 
 	if !p.Start.Equal(that.Start) {

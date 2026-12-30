@@ -1,13 +1,16 @@
 package costmodel
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
+	"github.com/opencost/opencost/pkg/cloud/models"
 )
 
 const Ki = 1024
@@ -690,4 +693,426 @@ func TestCalculateStartAndEnd(t *testing.T) {
 			}
 		})
 	}
+}
+
+type errConfigProvider struct {
+	models.Provider
+	err error
+}
+
+func (p errConfigProvider) GetConfig() (*models.CustomPricing, error) {
+	return nil, p.err
+}
+
+func TestGetNodePricingNilCustomConfig(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		node *nodePricing
+	}{
+		{
+			name: "GetConfig error with zero CPU/RAM and NaN GPU",
+			err:  errors.New("config unavailable"),
+			node: &nodePricing{
+				Name:            "node1",
+				CostPerCPUHr:    0,
+				CostPerGPUHr:    math.NaN(),
+				CostPerRAMGiBHr: 0,
+			},
+		},
+		{
+			name: "GetConfig error with NaN CPU/GPU/RAM",
+			err:  errors.New("config unavailable"),
+			node: &nodePricing{
+				Name:            "node2",
+				CostPerCPUHr:    math.NaN(),
+				CostPerGPUHr:    math.NaN(),
+				CostPerRAMGiBHr: math.NaN(),
+			},
+		},
+		{
+			name: "GetConfig returns nil config without error",
+			err:  nil,
+			node: &nodePricing{
+				Name:            "node3",
+				CostPerCPUHr:    0,
+				CostPerGPUHr:    math.NaN(),
+				CostPerRAMGiBHr: 0,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := &CostModel{
+				Provider: errConfigProvider{err: tc.err},
+			}
+			key := newNodeKey("cluster1", tc.node.Name)
+			nodeMap := map[nodeKey]*nodePricing{
+				key: tc.node,
+			}
+
+			got := cm.getNodePricing(nodeMap, key)
+			if got == nil {
+				t.Fatalf("expected non-nil nodePricing")
+			}
+			if got.CostPerCPUHr != 0.0 || math.IsNaN(got.CostPerCPUHr) {
+				t.Errorf("expected CostPerCPUHr=0.0; got %v", got.CostPerCPUHr)
+			}
+			if got.CostPerGPUHr != 0.0 || math.IsNaN(got.CostPerGPUHr) {
+				t.Errorf("expected CostPerGPUHr=0.0; got %v", got.CostPerGPUHr)
+			}
+			if got.CostPerRAMGiBHr != 0.0 || math.IsNaN(got.CostPerRAMGiBHr) {
+				t.Errorf("expected CostPerRAMGiBHr=0.0; got %v", got.CostPerRAMGiBHr)
+			}
+			if got.Source != "prometheus" {
+				t.Errorf("expected Source=%q; got %q", "prometheus", got.Source)
+			}
+		})
+	}
+}
+
+type configResult struct {
+	cfg *models.CustomPricing
+	err error
+}
+
+type sequenceConfigProvider struct {
+	models.Provider
+	results []configResult
+	calls   int
+}
+
+func (p *sequenceConfigProvider) GetConfig() (*models.CustomPricing, error) {
+	idx := p.calls
+	p.calls++
+	if idx >= len(p.results) {
+		return nil, errors.New("unexpected GetConfig call")
+	}
+	return p.results[idx].cfg, p.results[idx].err
+}
+
+func (p *sequenceConfigProvider) CombinedDiscountForNode(instanceType string, isPreemptible bool, defaultDiscount, negotiatedDiscount float64) float64 {
+	return defaultDiscount
+}
+
+func TestNodePricingMissingAndFlakyCustomConfig(t *testing.T) {
+	window := opencost.NewClosedWindow(
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC),
+	)
+
+	t.Run("missing and unmounted node with unavailable or nil config does not panic", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{name: "config error", err: errors.New("config unavailable")},
+			{name: "nil config without error", err: nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cm := &CostModel{
+					Provider: errConfigProvider{err: tc.err},
+				}
+
+				if got := cm.getCustomNodePricing(false, "prov-1"); got != nil {
+					t.Fatalf("expected nil from getCustomNodePricing; got %+v", got)
+				}
+
+				podMap := map[podKey]*pod{}
+				unmountedPod := getUnmountedPodForCluster(window, podMap, "cluster1", observedInterval{})
+				alloc := unmountedPod.Allocations[opencost.UnmountedSuffix]
+				alloc.CPUCoreHours = 2.0
+				alloc.RAMByteHours = 2 * 1024 * 1024 * 1024
+				alloc.GPUHours = 1.0
+
+				nodeMap := map[nodeKey]*nodePricing{}
+				cm.applyNodesToPod(podMap, nodeMap)
+
+				if alloc.Properties.ProviderID != "" {
+					t.Errorf("expected empty ProviderID; got %q", alloc.Properties.ProviderID)
+				}
+				if alloc.CPUCost != 0.0 || alloc.RAMCost != 0.0 || alloc.GPUCost != 0.0 {
+					t.Errorf("expected zero costs; got cpu=%v ram=%v gpu=%v", alloc.CPUCost, alloc.RAMCost, alloc.GPUCost)
+				}
+				if _, exists := nodeMap[newNodeKey("cluster1", "")]; exists {
+					t.Errorf("expected missing node entry not to be cached when custom config is unavailable")
+				}
+			})
+		}
+	})
+
+	t.Run("applyNodeDiscount handles nil config and error without panicking", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{name: "config error", err: errors.New("config unavailable")},
+			{name: "nil config without error", err: nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cm := &CostModel{
+					Provider: errConfigProvider{err: tc.err},
+				}
+				key := newNodeKey("cluster1", "node1")
+				node := &nodePricing{
+					Name:            "node1",
+					CostPerCPUHr:    0.5,
+					CostPerRAMGiBHr: 0.2,
+				}
+				nodeMap := map[nodeKey]*nodePricing{key: node}
+
+				applyNodeDiscount(nodeMap, cm)
+
+				if node.CostPerCPUHr != 0.5 || node.CostPerRAMGiBHr != 0.2 {
+					t.Errorf("expected node prices to remain unchanged; got cpu=%v ram=%v", node.CostPerCPUHr, node.CostPerRAMGiBHr)
+				}
+			})
+		}
+	})
+
+	t.Run("existing node reuses single GetConfig call even if subsequent calls would fail", func(t *testing.T) {
+		prov := &sequenceConfigProvider{
+			results: []configResult{
+				{
+					cfg: &models.CustomPricing{
+						CustomPricesEnabled: "true",
+						CPU:                 "0.04",
+						RAM:                 "0.005",
+						GPU:                 "1.25",
+					},
+				},
+				{cfg: nil, err: errors.New("second call failed")},
+				{cfg: nil, err: nil},
+			},
+		}
+		cm := &CostModel{Provider: prov}
+		key := newNodeKey("cluster1", "node1")
+		nodeMap := map[nodeKey]*nodePricing{
+			key: {
+				Name:            "node1",
+				ProviderID:      "i-12345",
+				CostPerCPUHr:    0.1,
+				CostPerRAMGiBHr: 0.01,
+				CostPerGPUHr:    0.5,
+			},
+		}
+
+		got := cm.getNodePricing(nodeMap, key)
+		if got == nil {
+			t.Fatalf("expected non-nil nodePricing")
+		}
+		if prov.calls != 1 {
+			t.Errorf("expected exactly 1 GetConfig call; got %d", prov.calls)
+		}
+		if got.Source != "custom" {
+			t.Errorf("expected Source=%q; got %q", "custom", got.Source)
+		}
+		if got.ProviderID != "i-12345" {
+			t.Errorf("expected ProviderID=%q; got %q", "i-12345", got.ProviderID)
+		}
+		if got.CostPerCPUHr != 0.04 || got.CostPerRAMGiBHr != 0.005 || got.CostPerGPUHr != 1.25 {
+			t.Errorf("unexpected custom prices: cpu=%v ram=%v gpu=%v", got.CostPerCPUHr, got.CostPerRAMGiBHr, got.CostPerGPUHr)
+		}
+	})
+
+	t.Run("missing node recovers when GetConfig becomes available", func(t *testing.T) {
+		prov := &sequenceConfigProvider{
+			results: []configResult{
+				{cfg: nil, err: errors.New("temporary failure")},
+				{
+					cfg: &models.CustomPricing{
+						CPU: "0.03",
+						RAM: "0.004",
+						GPU: "0.95",
+					},
+				},
+			},
+		}
+		cm := &CostModel{Provider: prov}
+		key := newNodeKey("cluster1", "missing-node")
+		nodeMap := map[nodeKey]*nodePricing{}
+
+		first := cm.getNodePricing(nodeMap, key)
+		if first == nil || first.CostPerCPUHr != 0.0 {
+			t.Fatalf("expected zero-cost fallback on first call; got %+v", first)
+		}
+
+		second := cm.getNodePricing(nodeMap, key)
+		if second == nil {
+			t.Fatalf("expected non-nil custom pricing on second call")
+		}
+		if second.Source != "custom" || second.CostPerCPUHr != 0.03 || second.CostPerRAMGiBHr != 0.004 || second.CostPerGPUHr != 0.95 {
+			t.Errorf("unexpected recovered custom pricing: %+v", second)
+		}
+		if nodeMap[key] != second {
+			t.Errorf("expected recovered custom pricing to be cached in nodeMap")
+		}
+	})
+
+	t.Run("valid existing node pricing and discount remain unchanged when custom pricing disabled", func(t *testing.T) {
+		prov := &sequenceConfigProvider{
+			results: []configResult{
+				{
+					cfg: &models.CustomPricing{
+						CustomPricesEnabled: "false",
+						Discount:            "10%",
+						NegotiatedDiscount:  "0%",
+						CPU:                 "0.03",
+						RAM:                 "0.004",
+						GPU:                 "0.95",
+					},
+				},
+				{
+					cfg: &models.CustomPricing{
+						CustomPricesEnabled: "false",
+						CPU:                 "0.03",
+						RAM:                 "0.004",
+						GPU:                 "0.95",
+					},
+				},
+			},
+		}
+		cm := &CostModel{Provider: prov}
+		key := newNodeKey("cluster1", "node1")
+		nodeMap := map[nodeKey]*nodePricing{
+			key: {
+				Name:            "node1",
+				ProviderID:      "i-valid",
+				CostPerCPUHr:    1.0,
+				CostPerRAMGiBHr: 0.5,
+				CostPerGPUHr:    2.0,
+			},
+		}
+
+		applyNodeDiscount(nodeMap, cm)
+		got := cm.getNodePricing(nodeMap, key)
+		if got == nil {
+			t.Fatalf("expected non-nil nodePricing")
+		}
+		if got.Source != "prometheus" {
+			t.Errorf("expected Source=%q; got %q", "prometheus", got.Source)
+		}
+		if got.CostPerCPUHr != 0.9 || got.CostPerRAMGiBHr != 0.45 || got.CostPerGPUHr != 2.0 {
+			t.Errorf("unexpected discounted prometheus prices: cpu=%v ram=%v gpu=%v", got.CostPerCPUHr, got.CostPerRAMGiBHr, got.CostPerGPUHr)
+		}
+	})
+
+	t.Run("existing node retains fallback prices returned alongside GetConfig error", func(t *testing.T) {
+		prov := &sequenceConfigProvider{
+			results: []configResult{
+				{
+					cfg: &models.CustomPricing{
+						CustomPricesEnabled: "true",
+						CPU:                 "0.021811",
+						RAM:                 "0.002923",
+						GPU:                 "0.95",
+					},
+					err: errors.New("malformed custom pricing file"),
+				},
+			},
+		}
+		cm := &CostModel{Provider: prov}
+		key := newNodeKey("cluster1", "node1")
+		nodeMap := map[nodeKey]*nodePricing{
+			key: {
+				Name:            "node1",
+				CostPerCPUHr:    0.0,
+				CostPerGPUHr:    math.NaN(),
+				CostPerRAMGiBHr: 0.0,
+			},
+		}
+
+		got := cm.getNodePricing(nodeMap, key)
+		if got == nil {
+			t.Fatalf("expected non-nil nodePricing")
+		}
+		if prov.calls != 1 {
+			t.Errorf("expected exactly 1 GetConfig call; got %d", prov.calls)
+		}
+		if got.Source != "prometheus/customCPU/customGPU/customRAM" {
+			t.Errorf("expected fallback prometheus source; got %q", got.Source)
+		}
+		if got.CostPerCPUHr != 0.021811 || got.CostPerRAMGiBHr != 0.002923 || got.CostPerGPUHr != 0.95 {
+			t.Errorf("expected fallback default prices; got cpu=%v ram=%v gpu=%v", got.CostPerCPUHr, got.CostPerRAMGiBHr, got.CostPerGPUHr)
+		}
+	})
+
+	t.Run("existing node recovers missing GPU price after temporary nil config failure", func(t *testing.T) {
+		prov := &sequenceConfigProvider{
+			results: []configResult{
+				{cfg: nil, err: errors.New("temporary config outage")},
+				{
+					cfg: &models.CustomPricing{
+						CustomPricesEnabled: "false",
+						CPU:                 "0.03",
+						RAM:                 "0.004",
+						GPU:                 "0.95",
+					},
+				},
+			},
+		}
+		cm := &CostModel{Provider: prov}
+		key := newNodeKey("cluster1", "node-gpu")
+		nodeMap := map[nodeKey]*nodePricing{
+			key: {
+				Name:            "node-gpu",
+				CostPerCPUHr:    0.0,
+				CostPerGPUHr:    math.NaN(),
+				CostPerRAMGiBHr: 0.0,
+			},
+		}
+
+		first := cm.getNodePricing(nodeMap, key)
+		if first == nil || first.CostPerCPUHr != 0.0 || first.CostPerGPUHr != 0.0 || first.CostPerRAMGiBHr != 0.0 {
+			t.Fatalf("expected sanitized zero prices on first call; got %+v", first)
+		}
+		if !math.IsNaN(nodeMap[key].CostPerGPUHr) {
+			t.Fatalf("expected shared nodeMap entry to retain NaN GPU price for later recovery; got %v", nodeMap[key].CostPerGPUHr)
+		}
+
+		second := cm.getNodePricing(nodeMap, key)
+		if second == nil {
+			t.Fatalf("expected non-nil nodePricing on second call")
+		}
+		if second.CostPerCPUHr != 0.03 || second.CostPerRAMGiBHr != 0.004 || second.CostPerGPUHr != 0.95 {
+			t.Errorf("expected recovered fallback prices; got cpu=%v ram=%v gpu=%v", second.CostPerCPUHr, second.CostPerRAMGiBHr, second.CostPerGPUHr)
+		}
+	})
+
+	t.Run("legitimate zero GPU price is not overwritten by custom GPU fallback", func(t *testing.T) {
+		prov := &sequenceConfigProvider{
+			results: []configResult{
+				{
+					cfg: &models.CustomPricing{
+						CustomPricesEnabled: "false",
+						CPU:                 "0.03",
+						RAM:                 "0.004",
+						GPU:                 "0.95",
+					},
+				},
+			},
+		}
+		cm := &CostModel{Provider: prov}
+		key := newNodeKey("cluster1", "node-no-gpu")
+		nodeMap := map[nodeKey]*nodePricing{
+			key: {
+				Name:            "node-no-gpu",
+				CostPerCPUHr:    0.1,
+				CostPerGPUHr:    0.0,
+				CostPerRAMGiBHr: 0.02,
+			},
+		}
+
+		got := cm.getNodePricing(nodeMap, key)
+		if got == nil {
+			t.Fatalf("expected non-nil nodePricing")
+		}
+		if got.CostPerGPUHr != 0.0 {
+			t.Errorf("expected legitimate zero GPU price to remain 0.0; got %v", got.CostPerGPUHr)
+		}
+		if got.Source != "prometheus" {
+			t.Errorf("expected Source=%q; got %q", "prometheus", got.Source)
+		}
+	})
 }
