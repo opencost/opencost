@@ -1703,6 +1703,11 @@ func (cm *CostModel) QueryAllocationContext(ctx context.Context, window opencost
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("allocation query stopped before %s: %w", opencost.NewClosedWindow(stepStart, stepEnd), err)
 		}
+		// Clamp the last step to the window end so that no time outside the
+		// requested window is queried or costed.
+		if stepEnd.After(*queryWindow.End()) {
+			stepEnd = *queryWindow.End()
+		}
 		allocSet, err := cm.ComputeAllocation(stepStart, stepEnd)
 		if err != nil {
 			return nil, fmt.Errorf("error computing allocations for %s: %w", opencost.NewClosedWindow(stepStart, stepEnd), err)

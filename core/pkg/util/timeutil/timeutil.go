@@ -44,24 +44,34 @@ const (
 var utcOffsetRegex = regexp.MustCompile(`^(\+|-)(\d\d):(\d\d)$`)
 
 // DurationString converts a duration to a Prometheus-compatible string in
-// terms of days, hours, minutes, or seconds.
+// terms of days, hours, minutes, seconds, or milliseconds. Positive durations
+// with a sub-second part keep it as whole milliseconds, since Prometheus
+// durations are whole numbers of a unit; sub-millisecond durations round up to
+// 1ms so a positive window never becomes an empty range.
 func DurationString(duration time.Duration) string {
-	durSecs := int64(duration.Seconds())
-
 	durStr := ""
-	if durSecs > 0 {
-		if durSecs%SecsPerDay == 0 {
-			// convert to days
-			durStr = fmt.Sprintf("%dd", durSecs/SecsPerDay)
-		} else if durSecs%SecsPerHour == 0 {
-			// convert to hours
-			durStr = fmt.Sprintf("%dh", durSecs/SecsPerHour)
-		} else if durSecs%SecsPerMin == 0 {
-			// convert to mins
-			durStr = fmt.Sprintf("%dm", durSecs/SecsPerMin)
-		} else if durSecs > 0 {
-			// default to secs, as long as duration is positive
-			durStr = fmt.Sprintf("%ds", durSecs)
+	if duration > 0 {
+		if duration%time.Second != 0 {
+			ms := duration / time.Millisecond
+			if duration%time.Millisecond != 0 {
+				ms++
+			}
+			durStr = fmt.Sprintf("%dms", ms)
+		} else {
+			durSecs := int64(duration / time.Second)
+			if durSecs%SecsPerDay == 0 {
+				// convert to days
+				durStr = fmt.Sprintf("%dd", durSecs/SecsPerDay)
+			} else if durSecs%SecsPerHour == 0 {
+				// convert to hours
+				durStr = fmt.Sprintf("%dh", durSecs/SecsPerHour)
+			} else if durSecs%SecsPerMin == 0 {
+				// convert to mins
+				durStr = fmt.Sprintf("%dm", durSecs/SecsPerMin)
+			} else {
+				// default to secs, as long as duration is positive
+				durStr = fmt.Sprintf("%ds", durSecs)
+			}
 		}
 	}
 

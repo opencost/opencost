@@ -232,7 +232,7 @@ func (ctx *Context) RawQuery(query string, t time.Time) ([]byte, error) {
 		t = time.Now()
 	}
 
-	q.Set("time", strconv.FormatInt(t.Unix(), 10))
+	q.Set("time", t.Format(time.RFC3339Nano))
 
 	u.RawQuery = q.Encode()
 

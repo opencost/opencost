@@ -42,6 +42,18 @@ func Test_DurationString(t *testing.T) {
 			duration:         24*time.Hour + time.Second,
 			expectedDuration: "86401s",
 		},
+		"500ms": {
+			duration:         500 * time.Millisecond,
+			expectedDuration: "500ms",
+		},
+		"fractional seconds keep milliseconds": {
+			duration:         1500 * time.Millisecond,
+			expectedDuration: "1500ms",
+		},
+		"sub-millisecond rounds up to 1ms": {
+			duration:         time.Microsecond,
+			expectedDuration: "1ms",
+		},
 		// Expect empty strings if durations are negative
 		"1i": {
 			duration:         -25 * time.Hour,

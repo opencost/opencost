@@ -1,6 +1,9 @@
 package prom
 
 import (
+	"context"
+	"net/http"
+	"net/url"
 	"reflect"
 	"testing"
 	"time"
@@ -8,6 +11,50 @@ import (
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/prometheus/client_golang/api"
 )
+
+type timeCaptureClient struct {
+	timeParam string
+}
+
+func (c *timeCaptureClient) URL(ep string, _ map[string]string) *url.URL {
+	return &url.URL{Scheme: "http", Host: "prometheus.example", Path: ep}
+}
+
+func (c *timeCaptureClient) Do(_ context.Context, req *http.Request) (*http.Response, []byte, error) {
+	c.timeParam = req.URL.Query().Get("time")
+	return &http.Response{StatusCode: http.StatusOK}, []byte(`{"status":"success"}`), nil
+}
+
+func TestContext_RawQueryPreservesTimePrecision(t *testing.T) {
+	tests := []struct {
+		name string
+		at   time.Time
+		want string
+	}{
+		{
+			name: "fractional second",
+			at:   time.Date(2026, 11, 1, 7, 59, 59, 500_000_000, time.UTC),
+			want: "2026-11-01T07:59:59.5Z",
+		},
+		{
+			name: "whole second",
+			at:   time.Date(2026, 11, 1, 7, 59, 59, 0, time.UTC),
+			want: "2026-11-01T07:59:59Z",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &timeCaptureClient{}
+			ctx := NewContext(client, nil)
+			if _, err := ctx.RawQuery("up", tt.at); err != nil {
+				t.Fatalf("RawQuery() error = %v", err)
+			}
+			if client.timeParam != tt.want {
+				t.Errorf("time query parameter = %q, want %q", client.timeParam, tt.want)
+			}
+		})
+	}
+}
 
 func TestWarningsFrom(t *testing.T) {
 	var results any = map[string]interface{}{

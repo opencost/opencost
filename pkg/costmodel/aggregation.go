@@ -296,6 +296,11 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 			return
 		}
 		stepEnd := stepStart.Add(step)
+		// Clamp the last step to the window end so that no time outside the
+		// requested window is queried or costed.
+		if stepEnd.After(*queryWindow.End()) {
+			stepEnd = *queryWindow.End()
+		}
 		stepWindow := opencost.NewWindow(&stepStart, &stepEnd)
 
 		as, err := a.Model.ComputeAllocation(*stepWindow.Start(), *stepWindow.End())
