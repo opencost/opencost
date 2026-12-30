@@ -155,6 +155,11 @@ type responseWriterAdapter struct {
 	size       uint64
 }
 
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (wd *responseWriterAdapter) Unwrap() http.ResponseWriter {
+	return wd.w
+}
+
 func (wd *responseWriterAdapter) Header() http.Header {
 	return wd.w.Header()
 }

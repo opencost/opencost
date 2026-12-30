@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	v1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 //--------------------------------------------------------------------------
@@ -142,8 +143,8 @@ func (kpmc KubePodCollector) Collect(ch chan<- prometheus.Metric) {
 
 		// Owner References
 		if _, disabled := disabledMetrics["kube_pod_owner"]; !disabled {
-			for _, owner := range pod.OwnerReferences {
-				ch <- newKubePodOwnerMetric("kube_pod_owner", podNS, podName, podUID, owner.Name, owner.Kind, owner.Controller != nil)
+			for _, owner := range distinctPodOwners(pod.OwnerReferences) {
+				ch <- newKubePodOwnerMetric("kube_pod_owner", podNS, podName, podUID, owner.name, owner.kind, owner.isController)
 			}
 		}
 
@@ -247,6 +248,34 @@ func (kpmc KubePodCollector) Collect(ch chan<- prometheus.Metric) {
 			}
 		}
 	}
+}
+
+//--------------------------------------------------------------------------
+//  Pod Owners
+//--------------------------------------------------------------------------
+
+// podOwner holds the parts of an owner reference that kube_pod_owner exposes.
+type podOwner struct {
+	name         string
+	kind         string
+	isController bool
+}
+
+// distinctPodOwners returns one podOwner per kube_pod_owner series for refs, keeping their order.
+// References can differ only in fields the metric leaves out, such as the UID, and the registry
+// rejects a series that is emitted twice.
+func distinctPodOwners(refs []metav1.OwnerReference) []podOwner {
+	owners := make([]podOwner, 0, len(refs))
+	seen := make(map[podOwner]struct{}, len(refs))
+	for _, ref := range refs {
+		owner := podOwner{name: ref.Name, kind: ref.Kind, isController: ref.Controller != nil}
+		if _, ok := seen[owner]; ok {
+			continue
+		}
+		seen[owner] = struct{}{}
+		owners = append(owners, owner)
+	}
+	return owners
 }
 
 //--------------------------------------------------------------------------
