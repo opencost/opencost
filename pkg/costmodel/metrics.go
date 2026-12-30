@@ -25,7 +25,23 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
+
+// parseNodeVCPU parses a node's CPU capacity, which may be expressed as a
+// Kubernetes quantity such as "1500m" or "1k".
+func parseNodeVCPU(value string) float64 {
+	quantity, err := resource.ParseQuantity(value)
+	if err == nil {
+		return quantity.AsApproximateFloat64()
+	}
+
+	cpu, parseErr := strconv.ParseFloat(value, 64)
+	if parseErr != nil {
+		log.Warnf("Failed to parse node CPU capacity %q as a Kubernetes quantity (%v) or a float (%v)", value, err, parseErr)
+	}
+	return cpu
+}
 
 //--------------------------------------------------------------------------
 //  ClusterInfoCollector
@@ -540,7 +556,7 @@ func (cmme *CostModelMetricsEmitter) Start() bool {
 						cpuCost = 0
 					}
 				}
-				cpu, _ := strconv.ParseFloat(node.VCPU, 64)
+				cpu := parseNodeVCPU(node.VCPU)
 				if math.IsNaN(cpu) || math.IsInf(cpu, 0) {
 					cpu = 1 // Assume 1 CPU
 				}
