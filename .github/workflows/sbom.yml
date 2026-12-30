@@ -170,6 +170,7 @@ jobs:
             opencost-container-sbom.spdx.json
             opencost-container-sbom.cyclonedx.json
           fail_on_unmatched_files: false
+          overwrite_files: false
 
       # Create a summary of the SBOM generation
       - name: Generate Summary
@@ -190,5 +191,5 @@ jobs:
           fi
           echo "" >> $GITHUB_STEP_SUMMARY
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "📦 SBOMs have been attached to the GitHub release" >> $GITHUB_STEP_SUMMARY
+            echo "Generated SBOMs are available as workflow artifacts. Existing release assets were preserved." >> $GITHUB_STEP_SUMMARY
           fi
