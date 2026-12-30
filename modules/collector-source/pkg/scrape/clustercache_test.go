@@ -9,6 +9,8 @@ import (
 	"github.com/opencost/opencost/core/pkg/external"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric"
+	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
+	"github.com/opencost/opencost/modules/collector-source/pkg/metric/synthetic"
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -3208,5 +3210,92 @@ func TestClusterCacheScraper_Scrape_PodRetainsUIDsOfRemovedReferents(t *testing.
 	}
 	if second[source.NamespaceUIDLabel] != "uid-ns-1" {
 		t.Errorf("expected namespace UID to be retained, got %q", second[source.NamespaceUIDLabel])
+	}
+}
+
+// A container is only charged for its usage while it runs, and for its request the whole time.
+func Test_kubernetesScraper_scrapePods_allocationWhileWaiting(t *testing.T) {
+	const gib = 1024 * 1024 * 1024
+	tests := []struct {
+		name     string
+		requests v1.ResourceList
+		want     float64
+	}{
+		{name: "no request", want: 0.5 * gib},
+		{name: "request below usage", requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")}, want: 0.625 * gib},
+		{name: "request above usage", requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")}, want: 2 * gib},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := metric.NewInMemoryMetricStore()
+			store.Register(metric.NewMetricCollector(
+				metric.RAMBytesAllocatedID,
+				metric.ContainerMemoryAllocationBytes,
+				[]string{source.NodeLabel, source.InstanceLabel, source.NamespaceLabel, source.PodLabel, source.UIDLabel, source.ContainerLabel},
+				aggregator.AverageOverTime,
+				nil,
+			))
+			synthesizers := synthetic.NewMetricSynthesizers(storeUpdater{store}, synthetic.NewContainerMemoryAllocationSynthesizer())
+
+			pod := &clustercache.Pod{
+				Name:      "pod1",
+				Namespace: "namespace1",
+				UID:       "uuid1",
+				Spec: clustercache.PodSpec{
+					NodeName:   "node1",
+					Containers: []clustercache.Container{{Name: "container1", Resources: v1.ResourceRequirements{Requests: tt.requests}}},
+				},
+			}
+			ks := &ClusterCacheScraper{}
+			start, _ := time.Parse(time.RFC3339, Start1Str)
+			// the container waits for 5 minutes, then uses 1 GiB for 5 minutes
+			for minute := range 10 {
+				isRunning := minute >= 5
+				state := v1.ContainerState{Waiting: &v1.ContainerStateWaiting{Reason: "PodInitializing"}}
+				pod.Status.Phase = v1.PodPending
+				if isRunning {
+					state = v1.ContainerState{Running: &v1.ContainerStateRunning{}}
+					pod.Status.Phase = v1.PodRunning
+				}
+				pod.Status.ContainerStatuses = []v1.ContainerStatus{{Name: "container1", State: state}}
+				updates := ks.scrapePods([]*clustercache.Pod{pod}, nil, map[string]types.UID{}, map[string]types.UID{}, map[pvcKey]types.UID{})
+				if isRunning {
+					updates = append(updates, metric.Update{
+						Name: metric.ContainerMemoryWorkingSetBytes,
+						Labels: map[string]string{
+							source.ContainerLabel: "container1",
+							source.PodLabel:       "pod1",
+							source.NamespaceLabel: "namespace1",
+							source.NodeLabel:      "node1",
+							source.InstanceLabel:  "node1",
+							source.UIDLabel:       "uuid1",
+						},
+						Value: gib,
+					})
+				}
+				synthesizers.Update(&metric.UpdateSet{Timestamp: start.Add(time.Duration(minute) * time.Minute), Updates: updates})
+			}
+
+			results, err := store.Query(metric.RAMBytesAllocatedID)
+			if err != nil {
+				t.Fatalf("failed to query: %s", err)
+			}
+			if len(results) != 1 {
+				t.Fatalf("got %d results, want 1", len(results))
+			}
+			if got := results[0].Values[0].Value; got != tt.want {
+				t.Errorf("average allocation = %.3f GiB, want %.3f GiB", got/gib, tt.want/gib)
+			}
+		})
+	}
+}
+
+type storeUpdater struct {
+	store metric.MetricStore
+}
+
+func (s storeUpdater) Update(set *metric.UpdateSet) {
+	for _, update := range set.Updates {
+		s.store.Update(update.Name, update.Labels, update.Value, set.Timestamp, update.AdditionalInfo)
 	}
 }
