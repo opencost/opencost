@@ -1,6 +1,7 @@
 package inferencecost
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -442,6 +443,32 @@ func TestParseFilter_MultiTermAnd(t *testing.T) {
 	}
 	if len(specs) != 2 {
 		t.Fatalf("expected 2 specs, got %d", len(specs))
+	}
+}
+
+func TestParseFilterQuotedSeparators(t *testing.T) {
+	want := []filterSpec{
+		{property: "model_name", value: "Llama 3+"},
+		{property: "namespace", value: "prod"},
+	}
+	for _, filter := range []string{
+		`model_name:"Llama 3+"+namespace:"prod"`,
+		`model_name:"Llama 3+" namespace:prod`,
+	} {
+		specs, err := parseFilter(filter)
+		if err != nil {
+			t.Errorf("parseFilter(%q): %v", filter, err)
+			continue
+		}
+		if !slices.Equal(specs, want) {
+			t.Errorf("parseFilter(%q) = %+v, want %+v", filter, specs, want)
+		}
+	}
+}
+
+func TestParseFilterUnterminatedQuote(t *testing.T) {
+	if _, err := parseFilter(`model_name:"Llama 3+namespace:prod`); err == nil {
+		t.Fatal("expected an unterminated quote to be rejected")
 	}
 }
 
