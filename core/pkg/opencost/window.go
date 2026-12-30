@@ -56,6 +56,18 @@ func sundayBoundary(t time.Time, weeksAhead int) time.Time {
 		_, transition := sunday.ZoneBounds()
 		return transition
 	}
+	// time.Date may choose the second midnight after a backward clock change.
+	// Try the previous offset only if it maps to the same local midnight.
+	if start, _ := sunday.ZoneBounds(); !start.IsZero() {
+		_, previous := start.Add(-time.Nanosecond).Zone()
+		_, current := sunday.Zone()
+		if previous > current {
+			earlier := sunday.Add(-time.Duration(previous-current) * time.Second)
+			if _, offset := earlier.Zone(); offset == previous {
+				return earlier
+			}
+		}
+	}
 	return sunday
 }
 
