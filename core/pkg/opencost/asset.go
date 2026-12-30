@@ -1959,7 +1959,11 @@ func (n *Node) add(that *Node) {
 	// Combining discounts, then involves weighting each discount by each
 	// respective (CPU + RAM) cost. Combining preemptible, on the other
 	// hand, is done with all three (but not Adjustment, which can change
-	// without triggering a re-computation of Preemtible).
+	// without triggering a re-computation of Preemptible).
+
+	// Weight preemptibility using each node's own discount before combining them.
+	nNoAdj := n.TotalCost() - n.Adjustment
+	thatNoAdj := that.TotalCost() - that.Adjustment
 
 	disc := (n.CPUCost+n.RAMCost)*(1.0-n.Discount) + (that.CPUCost+that.RAMCost)*(1.0-that.Discount)
 	nonDisc := (n.CPUCost + n.RAMCost) + (that.CPUCost + that.RAMCost)
@@ -1969,8 +1973,6 @@ func (n *Node) add(that *Node) {
 		n.Discount = (n.Discount + that.Discount) / 2.0
 	}
 
-	nNoAdj := n.TotalCost() - n.Adjustment
-	thatNoAdj := that.TotalCost() - that.Adjustment
 	if (nNoAdj + thatNoAdj) > 0 {
 		n.Preemptible = (nNoAdj*n.Preemptible + thatNoAdj*that.Preemptible) / (nNoAdj + thatNoAdj)
 	} else {
