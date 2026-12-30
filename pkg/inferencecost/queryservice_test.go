@@ -3,6 +3,7 @@ package inferencecost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -236,6 +237,54 @@ func TestQuery_Filter_MatchingNamespace(t *testing.T) {
 	total := accumulate(setRange.InferenceCostSets)
 	if len(total.InferenceCosts) == 0 {
 		t.Error("expected at least one entry after filtering to matching namespace, got 0")
+	}
+}
+
+type unavailableIdleQuerier struct {
+	*mockQuerier
+	err error
+}
+
+func (q *unavailableIdleQuerier) ComputeAllocationWithIdle(start, end time.Time) (*opencost.AllocationSet, error) {
+	return nil, q.err
+}
+
+func TestQuery_UsageDoesNotRequireIdleCosts(t *testing.T) {
+	start := time.Now().UTC().Truncate(time.Hour)
+	end := start.Add(time.Hour)
+	model := makeAllocation("worker", 4, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "demo"}, "ns")
+	model.Properties.Cluster = "c"
+	model.GPUAllocation = &opencost.GPUAllocation{GPUUsageAverage: gpuUsage(0.25)}
+	set := opencost.NewAllocationSet(start, end, model)
+	querier := &unavailableIdleQuerier{
+		mockQuerier: &mockQuerier{sets: []*opencost.AllocationSet{set, set.Clone()}},
+		err:         errors.New("node inventory unavailable"),
+	}
+	metrics := newMockMetricsQuerierWithInferenceMetrics(map[string]float64{"demo:ns": 1000}, nil, nil, nil, nil, nil)
+	cfg := baseConfig()
+	collector, err := NewCollector(cfg, querier, metrics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qs := NewQueryService(collector, NewCalculator(cfg))
+	win := opencost.NewClosedWindow(start, end)
+	usage, err := qs.computeStep(context.Background(), &QueryRequest{CostBasis: CostBasisUsage}, win)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usage.InferenceCosts) != 1 {
+		t.Fatalf("got %d models, want 1", len(usage.InferenceCosts))
+	}
+	for _, cost := range usage.InferenceCosts {
+		if cost.TotalCost != 1 {
+			t.Errorf("usage cost = %g, want 1", cost.TotalCost)
+		}
+	}
+
+	// A usage request must not disable idle sharing for subsequent requests.
+	_, err = qs.computeStep(context.Background(), &QueryRequest{CostBasis: CostBasisAllocation}, win)
+	if !errors.Is(err, querier.err) {
+		t.Errorf("allocation error = %v, want %v", err, querier.err)
 	}
 }
 

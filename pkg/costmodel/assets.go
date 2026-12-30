@@ -122,6 +122,12 @@ func (cm *CostModel) ComputeAssets(start, end time.Time) (*opencost.AssetSet, er
 		assetSet.Insert(cmAsset, nil)
 	}
 
+	cm.addNodeAssets(assetSet, nodeMap)
+	return assetSet, nil
+}
+
+func (cm *CostModel) addNodeAssets(assetSet *opencost.AssetSet, nodeMap map[NodeIdentifier]*Node) {
+	start, end := assetSet.Start(), assetSet.End()
 	for _, n := range nodeMap {
 		// check label, to see if node from fargate, if so ignore.
 		if n.Labels != nil {
@@ -140,7 +146,9 @@ func (cm *CostModel) ComputeAssets(start, end time.Time) (*opencost.AssetSet, er
 		hours := e.Sub(s).Hours()
 
 		node := opencost.NewNode(n.Name, n.Cluster, n.ProviderID, s, e, opencost.NewWindow(&start, &end))
-		cm.PropertiesFromCluster(node.Properties)
+		if cm.ClusterMap != nil {
+			cm.PropertiesFromCluster(node.Properties)
+		}
 		node.NodeType = n.NodeType
 		node.CPUCoreHours = n.CPUCores * hours
 		node.RAMByteHours = n.RAMBytes * hours
@@ -179,8 +187,6 @@ func (cm *CostModel) ComputeAssets(start, end time.Time) (*opencost.AssetSet, er
 		node.SetLabels(opencost.AssetLabels(n.Labels))
 		assetSet.Insert(node, nil)
 	}
-
-	return assetSet, nil
 }
 
 func (cm *CostModel) ClusterDisks(start, end time.Time) (map[DiskIdentifier]*Disk, error) {

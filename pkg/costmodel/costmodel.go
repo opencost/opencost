@@ -1733,13 +1733,8 @@ func (cm *CostModel) QueryAllocationContext(ctx context.Context, window opencost
 				}
 			}
 
-			idleSet, err := computeIdleAllocations(allocSet, assetSet, idleByNode)
-			if err != nil {
+			if err := insertIdleAllocations(allocSet, assetSet, idleByNode); err != nil {
 				return nil, fmt.Errorf("error computing idle allocations for %s: %w", opencost.NewClosedWindow(stepStart, stepEnd), err)
-			}
-
-			for _, idleAlloc := range idleSet.Allocations {
-				allocSet.Insert(idleAlloc)
 			}
 		}
 
@@ -2115,6 +2110,40 @@ func debugAssetAllocationMismatch(allocSet *opencost.AllocationSet, assetSet *op
 	log.Debugf("  Total Difference: %.4f (Asset - Allocation)", totalNodeCost-totalAllocCost)
 
 	log.Debugf("=== End Asset-Allocation Debug Analysis ===")
+}
+
+// ComputeAllocationWithIdle returns container allocations plus a separate idle
+// allocation per cluster, so callers can share idle before grouping workloads.
+func (cm *CostModel) ComputeAllocationWithIdle(start, end time.Time) (*opencost.AllocationSet, error) {
+	allocs, err := cm.ComputeAllocation(start, end)
+	if err != nil || allocs.IsEmpty() {
+		return allocs, err
+	}
+
+	// Only node assets contribute CPU, GPU and RAM idle costs.
+	nodes, err := cm.ClusterNodes(start, end)
+	if err != nil {
+		return nil, fmt.Errorf("computing node assets for idle costs: %w", err)
+	}
+	assets := opencost.NewAssetSet(start, end)
+	cm.addNodeAssets(assets, nodes)
+	if err := insertIdleAllocations(allocs, assets, false); err != nil {
+		return nil, err
+	}
+	return allocs, nil
+}
+
+func insertIdleAllocations(allocs *opencost.AllocationSet, assets *opencost.AssetSet, idleByNode bool) error {
+	idle, err := computeIdleAllocations(allocs, assets, idleByNode)
+	if err != nil {
+		return err
+	}
+	for _, a := range idle.Allocations {
+		if err := allocs.Insert(a); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func computeIdleAllocations(allocSet *opencost.AllocationSet, assetSet *opencost.AssetSet, idleByNode bool) (*opencost.AllocationSet, error) {
