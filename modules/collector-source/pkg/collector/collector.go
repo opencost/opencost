@@ -919,16 +919,12 @@ func NewClusterManagementPricePerHourMetricCollector() *metric.MetricCollector {
 	)
 }
 
-//	avg(
-//		kube_pod_container_status_running{
-//			<some_custom_filter>
-//		} != 0
-//	) by (pod, namespace, uid, cluster_id)[%s:%s]
-
+// A pod is active from the moment it is scheduled, not from when its first container runs: the
+// scheduler reserves its resources on the node while images are pulled and init containers run.
 func NewPodActiveMinutesMetricCollector() *metric.MetricCollector {
 	return metric.NewMetricCollector(
 		metric.PodActiveMinutesID,
-		metric.KubePodContainerStatusRunning,
+		metric.PodResourcesReserved,
 		[]string{
 			source.UIDLabel,
 			source.NamespaceLabel,

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -495,6 +496,74 @@ func Test_deserializeUpdateSet(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("deserializeUpdateSet() got = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWalinator_restorePodResourcesReserved(t *testing.T) {
+	running := func(pod string) Update {
+		return Update{Name: KubePodContainerStatusRunning, Labels: map[string]string{"pod": pod, "container": "main"}}
+	}
+	reserved := func(pod string) Update {
+		return Update{Name: PodResourcesReserved, Labels: map[string]string{"pod": pod}}
+	}
+	tests := []struct {
+		name    string
+		legacy  bool
+		updates []Update
+		want    []string
+	}{
+		{name: "saved before the metric existed", legacy: true, updates: []Update{running("a"), running("b")}, want: []string{"a", "b"}},
+		{name: "saved with the metric", updates: []Update{reserved("a"), running("b")}, want: []string{"a"}},
+		{name: "saved with only a finished pod", updates: []Update{running("a")}, want: nil},
+		{name: "no pods", updates: []Update{{Name: TestMetric}}, want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res1d, _ := util.NewResolution(util.ResolutionConfiguration{Interval: "1d", Retention: 3})
+			resolutions := []*util.Resolution{res1d}
+			newRepo := func() *MetricRepository {
+				return NewMetricRepository(resolutions, func() MetricStore {
+					store := NewInMemoryMetricStore()
+					store.Register(NewMetricCollector(TestActiveMinutesID, PodResourcesReserved, []string{"pod"}, aggregator.Uptime, nil))
+					return store
+				})
+			}
+			wal, err := NewWalinator("test", "test", storage.NewMemoryStorage(), resolutions, newRepo(), 1)
+			if err != nil {
+				t.Fatalf("failed to create walinator: %s", err)
+			}
+			timestamp := time.Now().UTC().Truncate(timeutil.Day)
+			updateSet := &UpdateSet{Timestamp: timestamp, Updates: tt.updates}
+			if tt.legacy {
+				err = wal.exporter.Export(timestamp, updateSet)
+				if err != nil {
+					t.Fatalf("failed to save update set: %s", err)
+				}
+			} else {
+				wal.Update(updateSet)
+			}
+
+			restored := newRepo()
+			wal.updater = restored
+			wal.restore()
+
+			collector, err := restored.GetCollector("1d", timestamp)
+			if err != nil {
+				t.Fatalf("failed to get collector: %s", err)
+			}
+			results, err := collector.Query(TestActiveMinutesID)
+			if err != nil {
+				t.Fatalf("failed to query: %s", err)
+			}
+			var got []string
+			for _, result := range results {
+				got = append(got, result.MetricLabels["pod"])
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("pods with active time = %v, want %v", got, tt.want)
 			}
 		})
 	}

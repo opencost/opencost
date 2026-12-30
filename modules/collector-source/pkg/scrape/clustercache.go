@@ -445,9 +445,21 @@ func (ccs *ClusterCacheScraper) scrapePods(
 			})
 		}
 
+		// The scheduler counts the requests of every pod on the node until the pod has finished
+		reserved := pod.Status.Phase != v1.PodSucceeded && pod.Status.Phase != v1.PodFailed
+		if reserved {
+			scrapeResults = append(scrapeResults, metric.Update{
+				Name:   metric.PodResourcesReserved,
+				Labels: maps.Clone(podInfo),
+				Value:  0,
+			})
+		}
+
 		// Container Status
+		running := make(map[string]struct{}, len(pod.Status.ContainerStatuses))
 		for _, status := range pod.Status.ContainerStatuses {
 			if status.State.Running != nil {
+				running[status.Name] = struct{}{}
 				containerInfo := maps.Clone(podInfo)
 				containerInfo[source.ContainerLabel] = status.Name
 				scrapeResults = append(scrapeResults, metric.Update{
@@ -484,6 +496,20 @@ func (ccs *ClusterCacheScraper) scrapePods(
 		for _, container := range pod.Spec.Containers {
 			containerInfo := maps.Clone(podInfo)
 			containerInfo[source.ContainerLabel] = container.Name
+
+			// A container that is not running uses nothing. Without these samples, the usage of a
+			// container without requests would also be charged for the time it was not running. A
+			// request is added to them, because it is synthesized with the same timestamp.
+			if _, ok := running[container.Name]; reserved && !ok {
+				for _, name := range []string{metric.ContainerCPUAllocation, metric.ContainerMemoryAllocationBytes} {
+					scrapeResults = append(scrapeResults, metric.Update{
+						Name:   name,
+						Labels: maps.Clone(containerInfo),
+						Value:  0,
+					})
+				}
+			}
+
 			// Requests
 			scrapeResults = scrapeResourceList(
 				metric.KubePodContainerResourceRequests,
