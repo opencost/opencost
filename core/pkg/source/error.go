@@ -13,9 +13,8 @@ import (
 // errorType used to check HasError
 var errorType = reflect.TypeOf((*error)(nil)).Elem()
 
-// NoStoreAPIWarning is a warning that we would consider an error. It returns partial data relating only to the
-// store apis which were reachable. In order to ensure integrity of data across all clusters, we'll need to identify
-// this warning and convert it to an error.
+// NoStoreAPIWarning is the Thanos warning that no store matched the query, so the result may lack data.
+// Thanos before v0.31.0 also sends it in normal conditions, so it is logged and doesn't fail the query.
 const NoStoreAPIWarning string = "No StoreAPIs matched for this query"
 
 // IsNoStoreAPIWarning checks a warning to determine if it is equivalent to a no store API query.

@@ -2,32 +2,28 @@ package prom
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/source"
+	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/prometheus/client_golang/api"
 )
 
 func TestWarningsFrom(t *testing.T) {
-	var results any = map[string]interface{}{
-		"status": "success",
-		"warnings": []string{
-			"Warning #1",
-			"Warning #2",
-		},
+	body := []byte(`{"status":"success","warnings":["Warning #1","Warning #2"]}`)
+
+	// decode as the query methods do
+	var results any
+	if err := json.Unmarshal(body, &results); err != nil {
+		t.Fatalf("Unexpected unmarshal error: %v", err)
 	}
 
 	warnings := warningsFrom(results)
-	if len(warnings) != 2 {
-		t.Errorf("Unexpected warnings length: %d, Expected 2.", len(warnings))
-	}
-
-	if warnings[0] != "Warning #1" {
-		t.Errorf("Unexpected first warning: %s", warnings[0])
-	}
-	if warnings[1] != "Warning #2" {
-		t.Errorf("Unexpected second warning: %s", warnings[1])
+	want := []string{"Warning #1", "Warning #2"}
+	if !slices.Equal(warnings, want) {
+		t.Errorf("Unexpected warnings: %q, Expected %q.", warnings, want)
 	}
 }
 
