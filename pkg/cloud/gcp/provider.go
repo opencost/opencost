@@ -635,6 +635,12 @@ func (gcp *GCP) parsePage(r io.Reader, inputKeys map[string]models.Key, pvKeys m
 				usageType := strings.ToLower(product.Category.UsageType)
 				instanceType := strings.ToLower(product.Category.ResourceGroup)
 
+				// Google lists the GPU and N1 prices of flex-start VMs ("DWS Defined Duration") as OnDemand too, for the same
+				// regions. Skip them, or on-demand nodes can get them.
+				if (instanceType == "gpu" || instanceType == "n1standard") && strings.Contains(product.Description, "DWS Defined Duration") {
+					continue
+				}
+
 				if instanceType == "ssd" && strings.Contains(product.Description, "SSD backed") && !strings.Contains(product.Description, "Regional") { // TODO: support regional
 					lastRateIndex := len(product.PricingInfo[0].PricingExpression.TieredRates) - 1
 					var nanos float64
