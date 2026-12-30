@@ -915,6 +915,14 @@ func (w Window) GetAccumulateWindows(accumOpt AccumulateOption) ([]Window, error
 	}
 }
 
+func isStartOfHour(t time.Time) bool {
+	return t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0
+}
+
+func isStartOfDay(t time.Time) bool {
+	return t.Hour() == 0 && isStartOfHour(t)
+}
+
 func (w Window) getHourlyWindow() Window {
 	origStart := w.Start()
 	origEnd := w.End()
@@ -922,7 +930,7 @@ func (w Window) getHourlyWindow() Window {
 	roundedStart := time.Date(origStart.Year(), origStart.Month(), origStart.Day(), origStart.Hour(), 0, 0, 0, origStart.Location())
 	roundedEnd := time.Date(origEnd.Year(), origEnd.Month(), origEnd.Day(), origEnd.Hour()+1, 0, 0, 0, origEnd.Location())
 	// edge case - if user has exactly specified first instant of new hour, does not need rounding
-	if origEnd.Minute() == 0 && origEnd.Second() == 0 {
+	if isStartOfHour(*origEnd) {
 		roundedEnd = *origEnd
 	}
 	return NewClosedWindow(roundedStart, roundedEnd)
@@ -953,7 +961,7 @@ func (w Window) getDailyWindow() Window {
 	roundedStart := time.Date(origStart.Year(), origStart.Month(), origStart.Day(), 0, 0, 0, 0, origStart.Location())
 	roundedEnd := time.Date(origEnd.Year(), origEnd.Month(), origEnd.Day()+1, 0, 0, 0, 0, origEnd.Location())
 	// edge case - if user has exactly specified first instant of new day, does not need rounding
-	if origEnd.Minute() == 0 && origEnd.Second() == 0 && origEnd.Hour() == 0 {
+	if isStartOfDay(*origEnd) {
 		roundedEnd = *origEnd
 	}
 	return NewClosedWindow(roundedStart, roundedEnd)
@@ -986,7 +994,7 @@ func (w Window) getWeeklyWindow() Window {
 	roundedEnd := origEnd.Add(time.Duration(6-origEnd.Weekday()) * time.Hour * 24)
 	roundedEnd = time.Date(roundedEnd.Year(), roundedEnd.Month(), roundedEnd.Day()+1, 0, 0, 0, 0, origEnd.Location())
 	// edge case - if user has exactly specified first instant of new day, does not need rounding
-	if origEnd.Weekday() == 0 && origEnd.Hour() == 0 && origEnd.Minute() == 0 && origEnd.Second() == 0 {
+	if origEnd.Weekday() == 0 && isStartOfDay(*origEnd) {
 		roundedEnd = *origEnd
 	}
 	return NewClosedWindow(roundedStart, roundedEnd)
@@ -1017,7 +1025,7 @@ func (w Window) getMonthlyWindow() Window {
 	roundedStart := time.Date(origStart.Year(), origStart.Month(), 1, 0, 0, 0, 0, origStart.Location())
 	roundedEnd := time.Date(origEnd.Year(), origEnd.Month()+1, 1, 0, 0, 0, 0, origEnd.Location())
 	// edge case - if user has exactly specified first instant of new month, does not need rounding
-	if origEnd.Day() == 1 && origEnd.Hour() == 0 && origEnd.Minute() == 0 && origEnd.Second() == 0 {
+	if origEnd.Day() == 1 && isStartOfDay(*origEnd) {
 		roundedEnd = *origEnd
 	}
 	return NewClosedWindow(roundedStart, roundedEnd)
@@ -1051,7 +1059,7 @@ func (w Window) getQuarterlyWindow() Window {
 	roundedStart := time.Date(origStart.Year(), time.Month((startQuarterNum*3)-2), 1, 0, 0, 0, 0, origStart.Location())
 	roundedEnd := time.Date(origEnd.Year(), time.Month(((endQuarterNum+1)*3)-2), 1, 0, 0, 0, 0, origEnd.Location())
 	// edge case - if user has exactly specified first instant of new quarter, does not need rounding
-	if origEnd.Month() == time.Month(((endQuarterNum)*3)-2) && origEnd.Day() == 1 && origEnd.Hour() == 0 && origEnd.Minute() == 0 && origEnd.Second() == 0 {
+	if origEnd.Month() == time.Month(((endQuarterNum)*3)-2) && origEnd.Day() == 1 && isStartOfDay(*origEnd) {
 		roundedEnd = *origEnd
 	}
 	return NewClosedWindow(roundedStart, roundedEnd)

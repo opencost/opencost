@@ -1772,3 +1772,53 @@ func TestWindow_ValidateQueryBounds_Defaults(t *testing.T) {
 		t.Error("400d window should exceed the default maximum")
 	}
 }
+
+func TestAccumulateWindowsSubsecondBoundary(t *testing.T) {
+	// January 1, 2023 was a Sunday, so all five periods start here.
+	boundary := time.Date(2023, time.January, 1, 0, 0, 0, 0, time.UTC)
+	start := boundary.Add(-time.Minute)
+	for _, tc := range []struct {
+		option AccumulateOption
+		next   time.Time
+	}{
+		{AccumulateOptionHour, boundary.Add(time.Hour)},
+		{AccumulateOptionDay, boundary.AddDate(0, 0, 1)},
+		{AccumulateOptionWeek, boundary.AddDate(0, 0, 7)},
+		{AccumulateOptionMonth, boundary.AddDate(0, 1, 0)},
+		{AccumulateOptionQuarter, boundary.AddDate(0, 3, 0)},
+	} {
+		t.Run(string(tc.option), func(t *testing.T) {
+			exact, err := NewClosedWindow(start, boundary).GetAccumulateWindows(tc.option)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(exact) != 1 || !exact[0].End().Equal(boundary) {
+				t.Fatalf("expected one window ending at the boundary, got %v", exact)
+			}
+
+			w := NewClosedWindow(start, boundary.Add(500*time.Millisecond))
+			windows, err := w.GetAccumulateWindows(tc.option)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(windows) != 2 || !windows[1].Equal(NewClosedWindow(boundary, tc.next)) {
+				t.Errorf("expected a second window from %v to %v, got %v", boundary, tc.next, windows)
+			}
+		})
+	}
+}
+
+func TestMonthToDateFirstPartialDay(t *testing.T) {
+	now := time.Date(2023, time.January, 1, 0, 0, 0, 1, time.UTC)
+	w, err := parseWindow("month", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	days, err := w.GetAccumulateWindows(AccumulateOptionDay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(days) != 1 {
+		t.Fatalf("expected one daily window for the first partial day, got %d", len(days))
+	}
+}
