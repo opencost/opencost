@@ -210,7 +210,7 @@ func (*GCP) loadGCPAuthSecret() {
 		return
 	}
 
-	err = fileutil.WriteFilePrivate(keyPath, result)
+	err = fileutil.WriteFilePrivateIn(coreenv.GetConfigPath(), keyPath, result)
 	if err != nil {
 		log.Warnf("Failed to copy auth secret to %s: %s", keyPath, err.Error())
 	}
@@ -239,7 +239,7 @@ func (gcp *GCP) UpdateConfig(r io.Reader, updateType string) (*models.CustomPric
 				}
 
 				keyPath := env.GetGCPAuthSecretFilePath()
-				err = fileutil.WriteFilePrivate(keyPath, j)
+				err = fileutil.WriteFilePrivateIn(coreenv.GetConfigPath(), keyPath, j)
 				if err != nil {
 					return err
 				}

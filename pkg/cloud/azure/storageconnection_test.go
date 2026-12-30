@@ -213,8 +213,9 @@ func TestDownloadBlobToFilePermissions(t *testing.T) {
 	blob := container.BlobItem{Name: &name, Properties: &container.BlobProperties{LastModified: &modified}}
 	sc := &StorageConnection{StorageConfiguration: StorageConfiguration{Container: "billing"}}
 
-	path := filepath.Join(t.TempDir(), "nested", "dir", "part_0.csv")
-	require.NoError(t, sc.DownloadBlobToFile(path, blob, client, context.Background()))
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "dir", "part_0.csv")
+	require.NoError(t, sc.DownloadBlobToFile(dir, path, blob, client, context.Background()))
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -250,7 +251,7 @@ func TestDownloadBlobToFileTightensExistingFile(t *testing.T) {
 		modified := time.Now().Add(time.Hour) // blob newer than the file
 		blob := container.BlobItem{Name: &name, Properties: &container.BlobProperties{LastModified: &modified}}
 
-		require.NoError(t, sc.DownloadBlobToFile(path, blob, client, context.Background()))
+		require.NoError(t, sc.DownloadBlobToFile(filepath.Dir(path), path, blob, client, context.Background()))
 
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -265,7 +266,7 @@ func TestDownloadBlobToFileTightensExistingFile(t *testing.T) {
 		modified := time.Now().Add(-time.Hour) // blob older than the file
 		blob := container.BlobItem{Name: &name, Properties: &container.BlobProperties{LastModified: &modified}}
 
-		require.NoError(t, sc.DownloadBlobToFile(path, blob, client, context.Background()))
+		require.NoError(t, sc.DownloadBlobToFile(filepath.Dir(path), path, blob, client, context.Background()))
 
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -281,3 +282,44 @@ func TestDownloadBlobToFileTightensExistingFile(t *testing.T) {
 type fakeTransport func(req *http.Request) (*http.Response, error)
 
 func (f fakeTransport) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+// The download is confined to its directory: a path that leaves it, by "..", as an absolute path
+// elsewhere, or through a symbolic link, is refused and nothing is written outside.
+func TestDownloadBlobToFileStaysInDirectory(t *testing.T) {
+	client, err := azblob.NewClientWithNoCredential("https://acct.blob.core.windows.net/", &azblob.ClientOptions{
+		ClientOptions: azcore.ClientOptions{Transport: fakeTransport(blobDownloadTransport)},
+	})
+	require.NoError(t, err)
+
+	name := "export/2024/part_0.csv"
+	modified := time.Now()
+	blob := container.BlobItem{Name: &name, Properties: &container.BlobProperties{LastModified: &modified}}
+	sc := &StorageConnection{StorageConfiguration: StorageConfiguration{Container: "billing"}}
+
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "download")
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Symlink(outside, filepath.Join(dir, "link")))
+	}
+
+	paths := map[string]string{
+		"dot-dot":       filepath.Join(dir, "..", "escaped.csv"),
+		"absolute path": filepath.Join(outside, "escaped.csv"),
+	}
+	if runtime.GOOS != "windows" {
+		paths["symlink"] = filepath.Join(dir, "link", "escaped.csv")
+	}
+	for name, path := range paths {
+		t.Run(name, func(t *testing.T) {
+			require.Error(t, sc.DownloadBlobToFile(dir, path, blob, client, context.Background()))
+		})
+	}
+
+	_, err = os.Stat(filepath.Join(parent, "escaped.csv"))
+	require.True(t, os.IsNotExist(err), "nothing may be written next to the download directory")
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	require.Empty(t, entries, "nothing may be written through the symlink or to the absolute path")
+}

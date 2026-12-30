@@ -378,7 +378,7 @@ func (a *Accesses) AddServiceKey(w http.ResponseWriter, r *http.Request, ps http
 
 	key := r.PostForm.Get("key")
 	k := []byte(key)
-	if err := fileutil.WriteFilePrivate(env.GetGCPAuthSecretFilePath(), k); err != nil {
+	if err := fileutil.WriteFilePrivateIn(sysenv.GetConfigPath(), env.GetGCPAuthSecretFilePath(), k); err != nil {
 		log.Errorf("Error writing service key: %s", err)
 		http.Error(w, "Error writing service key", http.StatusInternalServerError)
 		return

@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 
+	"github.com/opencost/opencost/core/pkg/util/fileutil"
 	"github.com/opencost/opencost/pkg/env"
 	"github.com/opencost/opencost/pkg/util/watcher"
 )
@@ -63,7 +65,7 @@ func UpdateMetricsConfig(mc *MetricsConfig) (*MetricsConfig, error) {
 		return nil, fmt.Errorf("error encoding metrics config struct: %s", err)
 	}
 
-	err = os.WriteFile(metricsFilePath, mcb, 0644)
+	err = fileutil.WriteFileIn(filepath.Dir(metricsFilePath), metricsFilePath, mcb, 0644)
 	if err != nil {
 		return nil, fmt.Errorf("error writing to metrics config file: %s", err)
 	}
