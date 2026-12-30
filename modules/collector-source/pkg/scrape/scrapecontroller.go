@@ -101,7 +101,7 @@ func NewScrapeController(
 	opencostScraper := withFilter(newOpenCostScraper(), filter)
 	scrapers = append(scrapers, opencostScraper)
 
-	statSummaryScraper := withFilter(newStatSummaryScraper(statSummaryClient, clusterCache), filter)
+	statSummaryScraper := withFilter(NewStatSummaryScraper(statSummaryClient, clusterCache), filter)
 	scrapers = append(scrapers, statSummaryScraper)
 
 	networkScraper := withFilter(newNetworkScraper(networkPort, clusterCache), filter)

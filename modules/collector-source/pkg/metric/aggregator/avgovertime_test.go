@@ -98,6 +98,27 @@ func TestAvgOverTimeAggregator_Value(t *testing.T) {
 				},
 			},
 		},
+		"ignores out-of-order older timestamp": {
+			updates: []update{
+				{
+					value:     10,
+					timestamp: time1,
+				},
+				{
+					value:     20,
+					timestamp: time2,
+				},
+				{
+					value:     999,
+					timestamp: time1,
+				},
+			},
+			want: []MetricValue{
+				{
+					Value: 15,
+				},
+			},
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

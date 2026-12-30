@@ -43,6 +43,8 @@ const (
 	NodeCPUModeTotalID                         MetricCollectorID = "NodeCPUModeTotal"
 	NodeRAMSystemUsageAverageID                MetricCollectorID = "NodeRAMSystemUsageAverage"
 	NodeRAMUserUsageAverageID                  MetricCollectorID = "NodeRAMUserUsageAverage"
+	NodeRAMSystemTotalUsageAverageID           MetricCollectorID = "NodeRAMSystemTotalUsageAverage"
+	NodeRAMUserTotalUsageAverageID             MetricCollectorID = "NodeRAMUserTotalUsageAverage"
 	NodeResourceCapacitiesID                   MetricCollectorID = "NodeResourceCapacities"
 	NodeResourcesAllocatableID                 MetricCollectorID = "NodeResourcesAllocatable"
 	LBPricePerHourID                           MetricCollectorID = "LBPricePerHour"

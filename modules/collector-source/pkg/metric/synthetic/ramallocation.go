@@ -14,6 +14,48 @@ import (
 type ContainerMemoryAllocationMetric struct {
 	requestMetric *metric.Update
 	usageMetric   *metric.Update
+	hasFreshUsage bool
+	lastSeen      time.Time
+	lastUsageSeen time.Time
+}
+
+// IsActive returns true when the container received a request or fresh usage sample in this round.
+func (cmam *ContainerMemoryAllocationMetric) IsActive() bool {
+	return cmam.requestMetric != nil || cmam.hasFreshUsage
+}
+
+// IsValid returns true when at least one request or usage sample is available to synthesize from.
+func (cmam *ContainerMemoryAllocationMetric) IsValid() bool {
+	return cmam.requestMetric != nil || cmam.usageMetric != nil
+}
+
+// IsEmpty returns true when there is no request or usage sample remaining for the container.
+func (cmam *ContainerMemoryAllocationMetric) IsEmpty() bool {
+	return cmam.requestMetric == nil && cmam.usageMetric == nil
+}
+
+// Cycle clears per-round request and freshness state while retaining prior usage samples
+// so request-only rounds on skipped stale usage scrapes do not drop below actual usage.
+func (cmam *ContainerMemoryAllocationMetric) Cycle() {
+	cmam.requestMetric = nil
+	cmam.hasFreshUsage = false
+}
+
+// ClearUsage discards retained memory usage samples once usage stops refreshing independently of requests.
+func (cmam *ContainerMemoryAllocationMetric) ClearUsage() {
+	cmam.usageMetric = nil
+	cmam.hasFreshUsage = false
+	cmam.lastUsageSeen = time.Time{}
+}
+
+// LastSeen returns the latest sample timestamp recorded for this container.
+func (cmam *ContainerMemoryAllocationMetric) LastSeen() time.Time {
+	return cmam.lastSeen
+}
+
+// LastUsageSeen returns the latest usage measurement timestamp recorded for this container.
+func (cmam *ContainerMemoryAllocationMetric) LastUsageSeen() time.Time {
+	return cmam.lastUsageSeen
 }
 
 // Synthesize returns a new ContainerMemoryAllocationBytes metric update with the max(request, usage)
@@ -78,7 +120,8 @@ func (cmam *ContainerMemoryAllocationMetric) Synthesize() metric.Update {
 // ContainerMemoryAllocationSynthesizer is a MetricSynthesizer that leverages pod uid and container name grouping
 // to match relevant request and usage metrics to build the memory allocation data.
 type ContainerMemoryAllocationSynthesizer struct {
-	byPod map[string]map[string]*ContainerMemoryAllocationMetric
+	byPod      map[string]map[string]*ContainerMemoryAllocationMetric
+	latestTime time.Time
 }
 
 // NewContainerMemoryAllocationSynthesizer creates a new ContainerMemoryAllocationSynthesizer which synthesizes
@@ -91,70 +134,50 @@ func NewContainerMemoryAllocationSynthesizer() *ContainerMemoryAllocationSynthes
 
 // Process accepts metric updates and only records updates relevant to memory allocation.
 func (cmas *ContainerMemoryAllocationSynthesizer) Process(t time.Time, update *metric.Update) {
+	advanceMaxTime(&cmas.latestTime, t)
+
 	switch update.Name {
 	case metric.KubePodContainerResourceRequests:
-		cmas.addRequestsMetric(update)
+		cmas.addRequestsMetric(t, update)
 	case metric.ContainerMemoryWorkingSetBytes:
-		cmas.addUsageMetric(update)
+		cmas.addUsageMetric(t, update)
 	}
 }
 
 // Synthesize generates all new memory allocation metrics
 func (cmas *ContainerMemoryAllocationSynthesizer) Synthesize() []metric.Update {
-	var updates []metric.Update
-
-	for _, pod := range cmas.byPod {
-		for _, synthesizer := range pod {
-			updates = append(updates, synthesizer.Synthesize())
-		}
-	}
-
-	return updates
+	return synthesizeRetained(cmas.byPod)
 }
 
-// Clear drops the current metric mapping and creates a new map ready to process next metrics collection.
+// Clear resets per-round request state and prunes containers without valid samples or recent activity.
 func (cmas *ContainerMemoryAllocationSynthesizer) Clear() {
-	cmas.byPod = make(map[string]map[string]*ContainerMemoryAllocationMetric)
+	clearRetained(cmas.byPod, cmas.latestTime)
 }
 
-func (cmas *ContainerMemoryAllocationSynthesizer) addRequestsMetric(update *metric.Update) {
+func (cmas *ContainerMemoryAllocationSynthesizer) addRequestsMetric(t time.Time, update *metric.Update) {
 	if !cmas.isValidRequests(update.Labels) {
 		return
 	}
 
 	podUID := update.Labels[source.UIDLabel]
 	container := update.Labels[source.ContainerLabel]
-	if _, ok := cmas.byPod[podUID]; !ok {
-		cmas.byPod[podUID] = make(map[string]*ContainerMemoryAllocationMetric)
-	}
-
-	if _, ok := cmas.byPod[podUID][container]; !ok {
-		cmas.byPod[podUID][container] = &ContainerMemoryAllocationMetric{
-			requestMetric: update,
-		}
-	} else {
-		cmas.byPod[podUID][container].requestMetric = update
-	}
+	allocMetric := getOrCreateContainer(cmas.byPod, podUID, container)
+	allocMetric.requestMetric = update
+	advanceMaxTime(&allocMetric.lastSeen, t)
 }
 
-func (cmas *ContainerMemoryAllocationSynthesizer) addUsageMetric(update *metric.Update) {
+func (cmas *ContainerMemoryAllocationSynthesizer) addUsageMetric(t time.Time, update *metric.Update) {
 	if !cmas.isValidUsage(update.Labels) {
 		return
 	}
 
 	podUID := update.Labels[source.UIDLabel]
 	container := update.Labels[source.ContainerLabel]
-	if _, ok := cmas.byPod[podUID]; !ok {
-		cmas.byPod[podUID] = make(map[string]*ContainerMemoryAllocationMetric)
-	}
-
-	if _, ok := cmas.byPod[podUID][container]; !ok {
-		cmas.byPod[podUID][container] = &ContainerMemoryAllocationMetric{
-			usageMetric: update,
-		}
-	} else {
-		cmas.byPod[podUID][container].usageMetric = update
-	}
+	allocMetric := getOrCreateContainer(cmas.byPod, podUID, container)
+	allocMetric.usageMetric = update
+	allocMetric.hasFreshUsage = true
+	advanceMaxTime(&allocMetric.lastSeen, t)
+	advanceMaxTime(&allocMetric.lastUsageSeen, t)
 }
 
 func (cmas *ContainerMemoryAllocationSynthesizer) isValidRequests(labels map[string]string) bool {
