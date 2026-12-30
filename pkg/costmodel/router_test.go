@@ -13,9 +13,12 @@ import (
 	"testing"
 
 	"github.com/julienschmidt/httprouter"
+	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/core/pkg/util/apiutil"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/env"
+	"github.com/stretchr/testify/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestAdminAuthMiddleware(t *testing.T) {
@@ -257,9 +260,10 @@ func TestStateChangingRoutesRequireAdminAuth(t *testing.T) {
 	}
 }
 
-// Admin routes that only read (export of configuration, Helm values) must still be admin-only.
+// Admin routes that only read (export of configuration, Helm values, whole pod objects) must
+// still be admin-only.
 func TestSensitiveReadRoutesRequireAdminAuth(t *testing.T) {
-	wantAdmin := map[string]bool{"/helmValues": true, "/cloud/config/export": true}
+	wantAdmin := map[string]bool{"/helmValues": true, "/cloud/config/export": true, "/orphanedPods": true}
 	seen := map[string]bool{}
 	for _, r := range collectRoutes(t) {
 		if wantAdmin[r.path] {
@@ -273,6 +277,47 @@ func TestSensitiveReadRoutesRequireAdminAuth(t *testing.T) {
 		if !seen[p] {
 			t.Errorf("route %s not found", p)
 		}
+	}
+}
+
+// /orphanedPods returns whole pod objects, so only the admin token may read them.
+func TestOrphanedPodsRequiresAdminToken(t *testing.T) {
+	router := httprouter.New()
+	(&Accesses{ClusterCache: &clustercache.MockClusterCache{Pods: []*clustercache.Pod{
+		{Name: "bare-pod", Annotations: map[string]string{"note": "bare-pod-annotation"}},
+		{Name: "owned-pod", OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web"}}},
+	}}}).registerRoutes(router)
+
+	for _, tc := range []struct {
+		name          string
+		adminToken    string
+		authorization string
+		wantStatus    int
+	}{
+		{"token unset", "", "Bearer anything", http.StatusServiceUnavailable},
+		{"no credential", "tok", "", http.StatusUnauthorized},
+		{"not a bearer credential", "tok", "Basic tok", http.StatusUnauthorized},
+		{"wrong token", "tok", "Bearer nope", http.StatusForbidden},
+		{"correct token", "tok", "Bearer tok", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(env.AdminTokenEnvVar, tc.adminToken)
+			req := httptest.NewRequest(http.MethodGet, "/orphanedPods", nil)
+			if tc.authorization != "" {
+				req.Header.Set("Authorization", tc.authorization)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			assert.Equal(t, tc.wantStatus, rec.Code)
+			body := rec.Body.String()
+			if tc.wantStatus == http.StatusOK {
+				assert.Contains(t, body, "bare-pod-annotation")
+				assert.NotContains(t, body, "owned-pod")
+			} else {
+				assert.NotContains(t, body, "bare-pod")
+			}
+		})
 	}
 }
 

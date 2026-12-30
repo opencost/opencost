@@ -171,6 +171,9 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 	ds := cm.DataSource
 	mq := ds.Metrics()
 
+	emitPodAnnotations := coreenv.IsEmitPodAnnotationsMetric()
+	emitNamespaceAnnotations := coreenv.IsEmitNamespaceAnnotationsMetric()
+
 	// Get Kubernetes data
 	// Pull pod information from k8s API
 	podlist := cm.Cache.GetAllPods()
@@ -289,17 +292,7 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 				}
 			}
 
-			nsAnnotations := namespaceAnnotationsMapping[ns+","+clusterID]
-			podAnnotations := maps.Clone(pod.Annotations)
-			if podAnnotations == nil {
-				podAnnotations = make(map[string]string)
-			}
-
-			for k, v := range nsAnnotations {
-				if _, ok := podAnnotations[k]; !ok {
-					podAnnotations[k] = v
-				}
-			}
+			podAnnotations := costDataAnnotations(pod.Annotations, namespaceAnnotationsMapping[ns+","+clusterID], emitPodAnnotations, emitNamespaceAnnotations)
 
 			nodeName := pod.Spec.NodeName
 			var nodeData *costAnalyzerCloud.Node
@@ -508,7 +501,7 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 			}
 			namespacelabels := namespaceLabelsMapping[c.Namespace+","+c.ClusterID]
 
-			namespaceAnnotations := namespaceAnnotationsMapping[c.Namespace+","+c.ClusterID]
+			namespaceAnnotations := costDataAnnotations(nil, namespaceAnnotationsMapping[c.Namespace+","+c.ClusterID], false, emitNamespaceAnnotations)
 
 			costs := &CostData{
 				Name:            c.ContainerName,
@@ -552,7 +545,7 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 
 	// Use unmounted pvs to create a mapping of "Unmounted-<Namespace>" containers
 	// to pass along the cost data
-	unmounted := findUnmountedPVCostData(cm.ClusterMap, unmountedPVs, namespaceLabelsMapping, namespaceAnnotationsMapping)
+	unmounted := findUnmountedPVCostData(cm.ClusterMap, unmountedPVs, namespaceLabelsMapping, namespaceAnnotationsMapping, emitNamespaceAnnotations)
 	for k, costs := range unmounted {
 		log.Debugf("Unmounted PVs in Namespace/ClusterID: %s/%s", costs.Namespace, costs.ClusterID)
 
@@ -569,6 +562,21 @@ func (cm *CostModel) ComputeCostData(start, end time.Time) (map[string]*CostData
 		log.Errorf("Error fetching historical pod data: %s", err.Error())
 	}
 	return containerNameCost, err
+}
+
+// costDataAnnotations returns the annotations reported for a CostData entry.
+// Annotations can hold sensitive values, so each source is included only when
+// its annotation setting is on. A pod annotation wins over a namespace
+// annotation with the same key. The result never aliases an input.
+func costDataAnnotations(pod, namespace map[string]string, emitPod, emitNamespace bool) map[string]string {
+	annotations := make(map[string]string)
+	if emitNamespace {
+		maps.Copy(annotations, namespace)
+	}
+	if emitPod {
+		maps.Copy(annotations, pod)
+	}
+	return annotations
 }
 
 func queryMetrics(mq source.MetricsQuerier, start, end time.Time) ([]*source.ContainerMetricResult, []*source.ContainerMetricResult, []*source.NetZoneGiBResult, []*source.NetRegionGiBResult, []*source.NetInternetGiBResult, []*source.NetNatGatewayGiBResult, []*source.NetNatGatewayIngressGiBResult, error) {
@@ -613,7 +621,7 @@ func queryMetrics(mq source.MetricsQuerier, start, end time.Time) ([]*source.Con
 	return resRAMUsage, resCPUUsage, resNetZoneRequests, resNetRegionRequests, resNetInternetRequests, resNetNatGatewayEgressRequests, resNetNatGatewayIngressRequests, nil
 }
 
-func findUnmountedPVCostData(clusterMap clusters.ClusterMap, unmountedPVs map[string][]*PersistentVolumeClaimData, namespaceLabelsMapping map[string]map[string]string, namespaceAnnotationsMapping map[string]map[string]string) map[string]*CostData {
+func findUnmountedPVCostData(clusterMap clusters.ClusterMap, unmountedPVs map[string][]*PersistentVolumeClaimData, namespaceLabelsMapping map[string]map[string]string, namespaceAnnotationsMapping map[string]map[string]string, emitNamespaceAnnotations bool) map[string]*CostData {
 	costs := make(map[string]*CostData)
 	if len(unmountedPVs) == 0 {
 		return costs
@@ -630,7 +638,7 @@ func findUnmountedPVCostData(clusterMap clusters.ClusterMap, unmountedPVs map[st
 
 		namespacelabels := namespaceLabelsMapping[ns+","+clusterID]
 
-		namespaceAnnotations := namespaceAnnotationsMapping[ns+","+clusterID]
+		namespaceAnnotations := costDataAnnotations(nil, namespaceAnnotationsMapping[ns+","+clusterID], false, emitNamespaceAnnotations)
 
 		metric := NewContainerMetricFromValues(ns, unmountedPVsContainer, unmountedPVsContainer, "", clusterID)
 		key := metric.Key()
