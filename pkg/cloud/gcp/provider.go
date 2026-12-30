@@ -826,8 +826,21 @@ func (gcp *GCP) parsePage(r io.Reader, inputKeys map[string]models.Key, pvKeys m
 							continue
 						}
 
+						// Nodes with the same machine family share one entry below, whatever their GPU is, so each GPU
+						// also gets an entry with its own price.
+						gpuKey := region + "," + gpuType + "," + usageType
+						gcp.ValidPricingKeys[gpuKey] = true
+						if _, ok := inputKeys[gpuKey]; ok {
+							gcpPricingList[gpuKey] = &GCPPricing{Node: &models.Node{
+								GPUName: gpuType,
+								GPUCost: strconv.FormatFloat(hourlyPrice, 'f', -1, 64),
+								GPU:     "1",
+							}}
+						}
+
 						for k, key := range inputKeys {
-							if key.GPUType() == gpuType+","+usageType {
+							// skip the keys of GPU prices, which are done above
+							if k == key.Features() && key.GPUType() == gpuType+","+usageType {
 								if region == strings.Split(k, ",")[0] {
 									matchedKey := key.Features()
 									log.Debugf("GCP Billing API: matched GPU to node: %s: %s", matchedKey, product.Description)
@@ -1135,6 +1148,9 @@ func (gcp *GCP) DownloadPricingData() error {
 		}
 		key := gcp.GetKey(labels, n)
 		inputkeys[key.Features()] = key
+		if gpuKey := gpuPricingKey(key); gpuKey != "" {
+			inputkeys[gpuKey] = key
+		}
 	}
 
 	pvList := gcp.Clientset.GetAllPersistentVolumes()
@@ -1180,6 +1196,14 @@ func (gcp *GCP) DownloadPricingData() error {
 		return err
 	}
 	gcp.Pricing = pages
+
+	// A GPU price that was asked for and not found is no longer in the list. Forget it, so that a node with this GPU
+	// doesn't make every lookup read the list again.
+	for k, key := range inputkeys {
+		if _, ok := pages[k]; !ok && k == gpuPricingKey(key) {
+			delete(gcp.ValidPricingKeys, k)
+		}
+	}
 	return nil
 }
 
@@ -1621,6 +1645,17 @@ func (gcp *gcpKey) Features() string {
 	return region + "," + instanceType + "," + usageType
 }
 
+// gpuPricingKey returns the key of the price of a node's GPU, for example "us-central1,nvidia-tesla-t4,ondemand", or
+// "" for a node without one.
+func gpuPricingKey(key models.Key) string {
+	gpuType := key.GPUType()
+	if gpuType == "" {
+		return ""
+	}
+	region, _, _ := strings.Cut(key.Features(), ",")
+	return region + "," + gpuType
+}
+
 // RefreshCustomPricing reloads base price fields from config.
 // Avoids the full node/PV discovery and external GCP API calls in DownloadPricingData.
 func (gcp *GCP) RefreshCustomPricing() error {
@@ -1647,7 +1682,23 @@ func (gcp *GCP) getPricing(key models.Key) (*GCPPricing, bool) {
 	gcp.DownloadPricingDataLock.RLock()
 	defer gcp.DownloadPricingDataLock.RUnlock()
 	n, ok := gcp.Pricing[key.Features()]
-	return n, ok
+	gpuKey := gpuPricingKey(key)
+	if !ok || gpuKey == "" || strings.HasPrefix(key.GPUType(), n.Node.GPUName+",") {
+		return n, ok
+	}
+
+	// The entry is shared by nodes with other GPUs and has the price of another one, so take this GPU's own price.
+	gpu, ok := gcp.Pricing[gpuKey]
+	if !ok {
+		if gcp.ValidPricingKeys[gpuKey] {
+			return nil, false // first node with this GPU: its price is in the list, but was not kept
+		}
+		gpu = &GCPPricing{Node: &models.Node{}}
+	}
+	pricing, node := *n, *n.Node
+	node.GPU, node.GPUName, node.GPUCost = gpu.Node.GPU, gpu.Node.GPUName, gpu.Node.GPUCost
+	pricing.Node = &node
+	return &pricing, true
 }
 func (gcp *GCP) isValidPricingKey(key models.Key) bool {
 	gcp.DownloadPricingDataLock.RLock()
