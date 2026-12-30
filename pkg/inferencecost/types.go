@@ -121,6 +121,15 @@ type InferenceCost struct {
 	Timestamp time.Time
 }
 
+// cachedTokensForAccounting keeps the raw hit counter intact. Only an explicit
+// disablement overrides reported hits, since the config metric may be absent.
+func (ic *InferenceCost) cachedTokensForAccounting() float64 {
+	if ic.CacheConfigKnown && !ic.PrefixCachingEnabled {
+		return 0
+	}
+	return ic.CachedTokens
+}
+
 // Config holds configuration for the inference cost collector.
 type Config struct {
 	// PrometheusURL is the Prometheus server endpoint for vLLM metric queries.
