@@ -1276,6 +1276,33 @@ func TestWindow_GetWindows(t *testing.T) {
 		expected    []Window
 		expectedErr bool
 	}{
+		"zero window size": {
+			start:       dayStart,
+			end:         dayEnd,
+			windowSize:  0,
+			expectedErr: true,
+		},
+		"negative window size": {
+			start:       dayStart,
+			end:         dayEnd,
+			windowSize:  -time.Minute,
+			expectedErr: true,
+		},
+		"sub-minute windows": {
+			start:      dayStart,
+			end:        dayStart.Add(time.Minute),
+			windowSize: 30 * time.Second,
+			expected: []Window{
+				NewClosedWindow(dayStart, dayStart.Add(30*time.Second)),
+				NewClosedWindow(dayStart.Add(30*time.Second), dayStart.Add(time.Minute)),
+			},
+		},
+		"sub-minute remainder": {
+			start:       dayStart,
+			end:         dayStart.Add(time.Hour + time.Second),
+			windowSize:  time.Hour,
+			expectedErr: true,
+		},
 		"mismatching tz": {
 			start:       dayStart,
 			end:         dayEnd.In(loc),

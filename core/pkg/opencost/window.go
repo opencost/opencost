@@ -1075,13 +1075,17 @@ func (w Window) getQuarterlyWindows() []Window {
 	return wins
 }
 
-// GetWindows returns a slice of Window with equal size between the given start and end. If windowSize does not evenly
-// divide the period between start and end, the last window is not added
+// GetWindows splits the range into equal windows. It returns an error if
+// windowSize is not positive or does not divide the range evenly.
+//
 // Deprecated: in v1.107 use Window.GetWindows() instead
 func GetWindows(start time.Time, end time.Time, windowSize time.Duration) ([]Window, error) {
-	// Ensure the range is evenly divisible into windows of the given duration
+	if windowSize <= 0 {
+		return nil, fmt.Errorf("window size must be positive: %s", windowSize)
+	}
+
 	dur := end.Sub(start)
-	if int(dur.Minutes())%int(windowSize.Minutes()) != 0 {
+	if dur%windowSize != 0 {
 		return nil, fmt.Errorf("range not divisible by window: [%s, %s] by %s", start, end, windowSize)
 	}
 
