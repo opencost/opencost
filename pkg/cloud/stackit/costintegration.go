@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/log"
@@ -15,7 +16,22 @@ import (
 
 type CostIntegration struct {
 	CostConfiguration
+	statusMu         sync.RWMutex
 	ConnectionStatus cloud.ConnectionStatus
+	clientFactory    func(opts ...config.ConfigurationOption) (*cost.APIClient, error)
+}
+
+func (ci *CostIntegration) newAPIClient(opts ...config.ConfigurationOption) (*cost.APIClient, error) {
+	if ci.clientFactory != nil {
+		return ci.clientFactory(opts...)
+	}
+	return cost.NewAPIClient(opts...)
+}
+
+func (ci *CostIntegration) setConnectionStatus(status cloud.ConnectionStatus) {
+	ci.statusMu.Lock()
+	defer ci.statusMu.Unlock()
+	ci.ConnectionStatus = status
 }
 
 func (ci *CostIntegration) GetCloudCost(start time.Time, end time.Time) (*opencost.CloudCostSetRange, error) {
@@ -24,16 +40,13 @@ func (ci *CostIntegration) GetCloudCost(start time.Time, end time.Time) (*openco
 		opts = append(opts, config.WithServiceAccountKeyPath(ci.ServiceAccountKeyPath))
 	}
 
-	client, err := cost.NewAPIClient(opts...)
+	client, err := ci.newAPIClient(opts...)
 	if err != nil {
-		ci.ConnectionStatus = cloud.FailedConnection
+		ci.setConnectionStatus(cloud.FailedConnection)
 		return nil, fmt.Errorf("creating STACKIT cost API client: %w", err)
 	}
 
-	fromStr := start.Format("2006-01-02")
-	// STACKIT Cost API uses inclusive end dates; OpenCost windows are end-exclusive,
-	// so subtract one day to align.
-	toStr := end.AddDate(0, 0, -1).Format("2006-01-02")
+	fromStr, toStr := formatDateRange(start, end)
 
 	resp, err := client.DefaultAPI.
 		GetCostsForProject(context.Background(), ci.CustomerAccountID, ci.ProjectID).
@@ -43,7 +56,7 @@ func (ci *CostIntegration) GetCloudCost(start time.Time, end time.Time) (*openco
 		Granularity("daily").
 		Execute()
 	if err != nil {
-		ci.ConnectionStatus = cloud.FailedConnection
+		ci.setConnectionStatus(cloud.FailedConnection)
 		return nil, fmt.Errorf("querying STACKIT costs: %w", err)
 	}
 
@@ -53,9 +66,11 @@ func (ci *CostIntegration) GetCloudCost(start time.Time, end time.Time) (*openco
 	}
 
 	if resp == nil || resp.ProjectCostWithDetailedServices == nil {
+		ci.statusMu.Lock()
 		if ci.ConnectionStatus != cloud.SuccessfulConnection {
 			ci.ConnectionStatus = cloud.MissingData
 		}
+		ci.statusMu.Unlock()
 		return ccsr, nil
 	}
 
@@ -159,8 +174,31 @@ func (ci *CostIntegration) GetCloudCost(start time.Time, end time.Time) (*openco
 		}
 	}
 
-	ci.ConnectionStatus = cloud.SuccessfulConnection
+	ci.setConnectionStatus(cloud.SuccessfulConnection)
 	return ccsr, nil
+}
+
+// formatDateRange converts an OpenCost end-exclusive [start, end) window into
+// UTC YYYY-MM-DD inclusive [from, to] dates for the STACKIT Cost API.
+func formatDateRange(start, end time.Time) (string, string) {
+	startUTC := start.UTC()
+	endUTC := end.UTC()
+
+	fromDate := time.Date(startUTC.Year(), startUTC.Month(), startUTC.Day(), 0, 0, 0, 0, time.UTC)
+	toDate := time.Date(endUTC.Year(), endUTC.Month(), endUTC.Day(), 0, 0, 0, 0, time.UTC)
+
+	// OpenCost windows are end-exclusive; when end falls at exact UTC midnight
+	// after start, the previous calendar day is the last inclusive day.
+	isMidnight := endUTC.Hour() == 0 && endUTC.Minute() == 0 && endUTC.Second() == 0 && endUTC.Nanosecond() == 0
+	if endUTC.After(startUTC) && isMidnight {
+		toDate = toDate.AddDate(0, 0, -1)
+	}
+
+	if toDate.Before(fromDate) {
+		toDate = fromDate
+	}
+
+	return fromDate.Format("2006-01-02"), toDate.Format("2006-01-02")
 }
 
 // parsePeriod parses start/end date strings from the STACKIT API, falling back to the given defaults.
@@ -189,15 +227,18 @@ func parsePeriod(startStr, endStr string, defaultStart, defaultEnd time.Time) (t
 }
 
 func (ci *CostIntegration) GetStatus() cloud.ConnectionStatus {
-	if ci.ConnectionStatus.String() == "" {
-		ci.ConnectionStatus = cloud.InitialStatus
+	ci.statusMu.RLock()
+	status := ci.ConnectionStatus
+	ci.statusMu.RUnlock()
+	if status.String() == "" {
+		return cloud.InitialStatus
 	}
-	return ci.ConnectionStatus
+	return status
 }
 
 func (ci *CostIntegration) RefreshStatus() cloud.ConnectionStatus {
 	log.Warn("status refresh is not supported for the STACKIT provider")
-	return ci.ConnectionStatus
+	return ci.GetStatus()
 }
 
 // extractRegionFromServiceName extracts the region suffix from a STACKIT Cost API
