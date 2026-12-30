@@ -156,3 +156,45 @@ func mapContainsValue(m map[string]string, value string) bool {
 	}
 	return false
 }
+
+func TestAsSeq2(t *testing.T) {
+	input := []string{"a", "b", "c"}
+
+	var indexes []int
+	var values []string
+	for i, v := range AsSeq2(input) {
+		indexes = append(indexes, i)
+		values = append(values, v)
+	}
+
+	if want := []int{0, 1, 2}; !slices.Equal(indexes, want) {
+		t.Errorf("expected indexes %v, got %v", want, indexes)
+	}
+	if !slices.Equal(values, input) {
+		t.Errorf("expected values %v, got %v", input, values)
+	}
+}
+
+func TestAsSeqStopsEarly(t *testing.T) {
+	var got []int
+	for v := range AsSeq([]int{1, 2, 3}) {
+		got = append(got, v)
+		break
+	}
+
+	if want := []int{1}; !slices.Equal(got, want) {
+		t.Errorf("expected %v, got %v", want, got)
+	}
+}
+
+func TestAsSeq2StopsEarly(t *testing.T) {
+	var got []int
+	for _, v := range AsSeq2([]int{1, 2, 3}) {
+		got = append(got, v)
+		break
+	}
+
+	if want := []int{1}; !slices.Equal(got, want) {
+		t.Errorf("expected %v, got %v", want, got)
+	}
+}
