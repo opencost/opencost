@@ -1200,6 +1200,30 @@ func TestWindow_GetPercentInWindow(t *testing.T) {
 		itemEnd   time.Time
 		expected  float64
 	}{
+		"open start clips at end": {
+			window:    NewWindow(nil, &dayEnd),
+			itemStart: dayEnd.Add(-6 * time.Hour),
+			itemEnd:   dayEnd.Add(18 * time.Hour),
+			expected:  0.25,
+		},
+		"open end clips at start": {
+			window:    NewWindow(&dayStart, nil),
+			itemStart: dayStart.Add(-6 * time.Hour),
+			itemEnd:   dayStart.Add(18 * time.Hour),
+			expected:  0.75,
+		},
+		"fully open contains whole item": {
+			window:    NewWindow(nil, nil),
+			itemStart: dayStart,
+			itemEnd:   dayEnd,
+			expected:  1.0,
+		},
+		"open end without overlap": {
+			window:    NewWindow(&dayEnd, nil),
+			itemStart: dayStart,
+			itemEnd:   dayEnd,
+			expected:  0.0,
+		},
 		"matching start/matching end": {
 			window:    window,
 			itemStart: dayStart,

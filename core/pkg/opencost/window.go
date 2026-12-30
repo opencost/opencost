@@ -799,10 +799,8 @@ func (w Window) DurationOffsetStrings() (string, string) {
 	return timeutil.DurationOffsetStrings(dur, off)
 }
 
-// GetPercentInWindow Determine pct of item time contained the window.
-// determined by the overlap of the start/end with the given
-// window, which will be negative if there is no overlap. If
-// there is positive overlap, compare it with the total mins.
+// GetPercentInWindow returns the fraction of the closed item window that
+// overlaps the receiver. A missing receiver bound leaves that side unbounded.
 //
 // e.g. here are the two possible scenarios as simplidied
 // 10m windows with dashes representing item's time running:
@@ -827,13 +825,13 @@ func (w Window) GetPercentInWindow(that Window) float64 {
 	}
 
 	s := *that.Start()
-	if s.Before(*w.Start()) {
-		s = *w.Start()
+	if start := w.Start(); start != nil && s.Before(*start) {
+		s = *start
 	}
 
 	e := *that.End()
-	if e.After(*w.End()) {
-		e = *w.End()
+	if end := w.End(); end != nil && e.After(*end) {
+		e = *end
 	}
 
 	mins := e.Sub(s).Minutes()
