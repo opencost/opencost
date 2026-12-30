@@ -200,12 +200,19 @@ func (c *Collector) queryAllocationCostsWithIdle(ctx context.Context, start, end
 		SharedLabels: map[string][]string{c.config.SharedInfraLabel: {c.config.SharedInfraLabelValue}},
 	}
 
-	aggregateBy := []string{"label:" + c.config.ModelLabel}
+	aggregateBy := c.aggregateBy()
 	if err := as.AggregateBy(aggregateBy, opts); err != nil {
-		return nil, fmt.Errorf("AggregateBy label:%s: %w", c.config.ModelLabel, err)
+		return nil, fmt.Errorf("AggregateBy %v: %w", aggregateBy, err)
 	}
 
 	return c.extractAllocationResults(as, true)
+}
+
+// aggregateBy returns the allocation aggregation dimensions used by the
+// inference cost collector: model label plus namespace so identical model
+// labels in different namespaces do not merge and lose their namespace.
+func (c *Collector) aggregateBy() []string {
+	return []string{"label:" + c.config.ModelLabel, opencost.AllocationNamespaceProp}
 }
 
 // queryAllocationCostsWithoutIdle queries allocations without idle or shared
@@ -232,9 +239,9 @@ func (c *Collector) queryAllocationCostsWithoutIdle(ctx context.Context, start, 
 		SharedLabels: map[string][]string{c.config.SharedInfraLabel: {c.config.SharedInfraLabelValue}},
 	}
 
-	aggregateBy := []string{"label:" + c.config.ModelLabel}
+	aggregateBy := c.aggregateBy()
 	if err := as.AggregateBy(aggregateBy, opts); err != nil {
-		return nil, fmt.Errorf("AggregateBy label:%s: %w", c.config.ModelLabel, err)
+		return nil, fmt.Errorf("AggregateBy %v: %w", aggregateBy, err)
 	}
 
 	return c.extractAllocationResults(as, false)
@@ -371,14 +378,18 @@ func (c *Collector) extractAllocationResults(as *opencost.AllocationSet, isAlloc
 	return results, nil
 }
 
-// extractModelName extracts the model name from the allocation name or label.
-// After AggregateBy("label:<key>"), the allocation Name is the label value.
+// extractModelName extracts the model name from the allocation name.
+// After AggregateBy("label:<key>", "namespace"), the allocation Name is
+// "<labelValue>/<namespace>".
 func extractModelName(alloc *opencost.Allocation, _ string) string {
 	if alloc == nil {
 		return ""
 	}
-	// AggregateBy sets the Name to the label value.
-	return alloc.Name
+	if alloc.Properties != nil {
+		return strings.TrimSuffix(alloc.Name, "/"+alloc.Properties.Namespace)
+	}
+	modelName, _, _ := strings.Cut(alloc.Name, "/")
+	return modelName
 }
 
 // canonicalModelName normalizes a model name by stripping any org/vendor prefix

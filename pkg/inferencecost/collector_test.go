@@ -1054,3 +1054,316 @@ func TestCollector_CombineMetrics_IncludesTimingOnlyKeysInUnion(t *testing.T) {
 		t.Errorf("CachedTokens want 2 got %f", m.CachedTokens)
 	}
 }
+
+// TestCollector_QueryAllocationCosts_SameModelInTwoNamespaces verifies that
+// pods sharing the same model label across different namespaces keep distinct
+// per-namespace allocation and usage costs instead of collapsing into an
+// empty-namespace entry (#4162).
+func TestCollector_QueryAllocationCosts_SameModelInTwoNamespaces(t *testing.T) {
+	cfg := baseConfig()
+	now := time.Now()
+	start := now.Add(-5 * time.Minute)
+
+	buildSet := func() *opencost.AllocationSet {
+		as := opencost.NewAllocationSet(start, now)
+		podA1 := makeAllocation("pod-a1", 2.0, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "llama-3"}, "team-a")
+		podA1.Properties.Cluster = "cluster-1"
+		podA2 := makeAllocation("pod-a2", 1.0, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "llama-3"}, "team-a")
+		podA2.Properties.Cluster = "cluster-1"
+		podB1 := makeAllocation("pod-b1", 1.0, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "llama-3"}, "team-b")
+		podB1.Properties.Cluster = "cluster-1"
+		nonModelPod := makeAllocation("other-pod", 0, 1.0, 0, 0, 0, 0, nil, "team-a")
+		nonModelPod.Properties.Cluster = "cluster-1"
+
+		for _, alloc := range []*opencost.Allocation{podA1, podA2, podB1, nonModelPod} {
+			if err := as.Set(alloc); err != nil {
+				t.Fatalf("as.Set(%s) failed: %v", alloc.Name, err)
+			}
+		}
+		return as
+	}
+
+	querier := &mockQuerier{
+		sets: []*opencost.AllocationSet{buildSet(), buildSet()},
+	}
+	collector, err := NewCollector(cfg, querier, source.NewMockMetricsQuerier())
+	if err != nil {
+		t.Fatalf("NewCollector failed: %v", err)
+	}
+
+	results, err := collector.queryAllocationCosts(context.Background(), start, now)
+	if err != nil {
+		t.Fatalf("queryAllocationCosts failed: %v", err)
+	}
+
+	if _, collapsed := results["llama-3:"]; collapsed {
+		t.Fatalf("unexpected empty-namespace entry %q; namespaces were collapsed", "llama-3:")
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 model/namespace entries, got %d (%v)", len(results), results)
+	}
+
+	resA, ok := results["llama-3:team-a"]
+	if !ok {
+		t.Fatalf("missing result for %q", "llama-3:team-a")
+	}
+	if resA.namespace != "team-a" {
+		t.Errorf("team-a namespace want %q got %q", "team-a", resA.namespace)
+	}
+	if !floatEq(resA.allocationTotalCost, 3.0) {
+		t.Errorf("team-a allocationTotalCost want 3.0 got %f", resA.allocationTotalCost)
+	}
+	if !floatEq(resA.usageTotalCost, 3.0) {
+		t.Errorf("team-a usageTotalCost want 3.0 got %f", resA.usageTotalCost)
+	}
+
+	resB, ok := results["llama-3:team-b"]
+	if !ok {
+		t.Fatalf("missing result for %q", "llama-3:team-b")
+	}
+	if resB.namespace != "team-b" {
+		t.Errorf("team-b namespace want %q got %q", "team-b", resB.namespace)
+	}
+	if !floatEq(resB.allocationTotalCost, 1.0) {
+		t.Errorf("team-b allocationTotalCost want 1.0 got %f", resB.allocationTotalCost)
+	}
+	if !floatEq(resB.usageTotalCost, 1.0) {
+		t.Errorf("team-b usageTotalCost want 1.0 got %f", resB.usageTotalCost)
+	}
+}
+
+// TestCollector_QueryAllocationCostsWithIdle_SameModelInTwoNamespacesSharedInfra
+// verifies that shared infrastructure cost distribution preserves separate
+// per-namespace allocation costs when the same model runs in two namespaces.
+func TestCollector_QueryAllocationCostsWithIdle_SameModelInTwoNamespacesSharedInfra(t *testing.T) {
+	cfg := baseConfig()
+	now := time.Now()
+	start := now.Add(-5 * time.Minute)
+
+	as := opencost.NewAllocationSet(start, now)
+	podA1 := makeAllocation("pod-a1", 2.0, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "llama-3"}, "team-a")
+	podA1.Properties.Cluster = "cluster-1"
+	podA2 := makeAllocation("pod-a2", 1.0, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "llama-3"}, "team-a")
+	podA2.Properties.Cluster = "cluster-1"
+	podB1 := makeAllocation("pod-b1", 1.0, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "llama-3"}, "team-b")
+	podB1.Properties.Cluster = "cluster-1"
+	nonModelPod := makeAllocation("other-pod", 0, 1.0, 0, 0, 0, 0, nil, "team-a")
+	nonModelPod.Properties.Cluster = "cluster-1"
+	sharedInfra := makeAllocation("epp-gateway", 0, 0.5, 0, 0, 0, 0, map[string]string{"llm_d_ai_inference_shared": "true"}, "infra")
+	sharedInfra.Properties.Cluster = "cluster-1"
+
+	for _, alloc := range []*opencost.Allocation{podA1, podA2, podB1, nonModelPod, sharedInfra} {
+		if err := as.Set(alloc); err != nil {
+			t.Fatalf("as.Set(%s) failed: %v", alloc.Name, err)
+		}
+	}
+
+	collector, err := NewCollector(cfg, &mockQuerier{set: as}, source.NewMockMetricsQuerier())
+	if err != nil {
+		t.Fatalf("NewCollector failed: %v", err)
+	}
+
+	results, err := collector.queryAllocationCostsWithIdle(context.Background(), start, now)
+	if err != nil {
+		t.Fatalf("queryAllocationCostsWithIdle failed: %v", err)
+	}
+
+	if _, collapsed := results["llama-3:"]; collapsed {
+		t.Fatalf("unexpected empty-namespace entry %q; namespaces were collapsed", "llama-3:")
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 model/namespace entries, got %d (%v)", len(results), results)
+	}
+
+	resA, ok := results["llama-3:team-a"]
+	if !ok {
+		t.Fatalf("missing result for %q", "llama-3:team-a")
+	}
+	if !floatEq(resA.allocationTotalCost, 3.3) {
+		t.Errorf("team-a allocationTotalCost want 3.3 got %f", resA.allocationTotalCost)
+	}
+
+	resB, ok := results["llama-3:team-b"]
+	if !ok {
+		t.Fatalf("missing result for %q", "llama-3:team-b")
+	}
+	if !floatEq(resB.allocationTotalCost, 1.1) {
+		t.Errorf("team-b allocationTotalCost want 1.1 got %f", resB.allocationTotalCost)
+	}
+}
+
+// TestCollector_CollectMetrics_SameModelInTwoNamespaces verifies end-to-end
+// CollectMetrics joins per-namespace token metrics with per-namespace allocation
+// costs when the same model runs in multiple namespaces (#4162).
+func TestCollector_CollectMetrics_SameModelInTwoNamespaces(t *testing.T) {
+	cfg := baseConfig()
+	now := time.Now()
+	start := now.Add(-5 * time.Minute)
+
+	buildSet := func() *opencost.AllocationSet {
+		as := opencost.NewAllocationSet(start, now)
+		podA := makeAllocation("pod-a", 3.0, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "llama-3"}, "team-a")
+		podA.Properties.Cluster = "cluster-1"
+		podB := makeAllocation("pod-b", 1.0, 0, 0, 0, 0, 0, map[string]string{"llm_d_ai_model": "llama-3"}, "team-b")
+		podB.Properties.Cluster = "cluster-1"
+		idle := makeAllocation("cluster-1/"+opencost.IdleSuffix, 2.0, 0, 0, 0, 0, 0, nil, "")
+		idle.Properties.Cluster = "cluster-1"
+		for _, alloc := range []*opencost.Allocation{podA, podB, idle} {
+			if err := as.Set(alloc); err != nil {
+				t.Fatalf("as.Set(%s) failed: %v", alloc.Name, err)
+			}
+		}
+		return as
+	}
+
+	querier := &mockQuerier{
+		sets: []*opencost.AllocationSet{buildSet(), buildSet()},
+	}
+	metricsQuerier := newMockMetricsQuerierWithInferenceMetrics(
+		map[string]float64{
+			"llama-3:team-a":     1000,
+			"org/llama-3:team-b": 500, // also verify org/model reconciliation per namespace
+		},
+		map[string]float64{
+			"llama-3:team-a":     200,
+			"org/llama-3:team-b": 100,
+		},
+		nil, nil, nil, nil,
+	)
+
+	collector, err := NewCollector(cfg, querier, metricsQuerier)
+	if err != nil {
+		t.Fatalf("NewCollector failed: %v", err)
+	}
+
+	results, err := collector.CollectMetrics(context.Background(), start, now)
+	if err != nil {
+		t.Fatalf("CollectMetrics failed: %v", err)
+	}
+
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d (%v)", len(results), results)
+	}
+
+	byNS := make(map[string]*InferenceCost, len(results))
+	for _, ic := range results {
+		byNS[ic.Properties.Namespace] = ic
+	}
+
+	if len(byNS) != 2 {
+		t.Fatalf("expected 2 namespace results, got %d (%v)", len(byNS), results)
+	}
+
+	icA, ok := byNS["team-a"]
+	if !ok {
+		t.Fatal("missing InferenceCost for team-a")
+	}
+	if icA.Properties.ModelName != "llama-3" {
+		t.Errorf("team-a ModelName want llama-3 got %q", icA.Properties.ModelName)
+	}
+	if !floatEq(icA.AllocationTotalCost, 4.5) || !floatEq(icA.UsageTotalCost, 3.0) {
+		t.Errorf("team-a costs want (4.5, 3.0) got (%f, %f)", icA.AllocationTotalCost, icA.UsageTotalCost)
+	}
+	if !floatEq(icA.PromptTokens, 1000) || !floatEq(icA.GenerationTokens, 200) {
+		t.Errorf("team-a tokens want (1000, 200) got (%f, %f)", icA.PromptTokens, icA.GenerationTokens)
+	}
+
+	icB, ok := byNS["team-b"]
+	if !ok {
+		t.Fatal("missing InferenceCost for team-b")
+	}
+	if icB.Properties.ModelName != "llama-3" {
+		t.Errorf("team-b ModelName want llama-3 got %q", icB.Properties.ModelName)
+	}
+	if !floatEq(icB.AllocationTotalCost, 1.5) || !floatEq(icB.UsageTotalCost, 1.0) {
+		t.Errorf("team-b costs want (1.5, 1.0) got (%f, %f)", icB.AllocationTotalCost, icB.UsageTotalCost)
+	}
+	if !floatEq(icB.PromptTokens, 500) || !floatEq(icB.GenerationTokens, 100) {
+		t.Errorf("team-b tokens want (500, 100) got (%f, %f)", icB.PromptTokens, icB.GenerationTokens)
+	}
+}
+
+func TestExtractModelName(t *testing.T) {
+	tests := []struct {
+		name  string
+		alloc *opencost.Allocation
+		want  string
+	}{
+		{
+			name:  "nil allocation",
+			alloc: nil,
+			want:  "",
+		},
+		{
+			name: "aggregated model and namespace",
+			alloc: &opencost.Allocation{
+				Name:       "llama-3/team-a",
+				Properties: &opencost.AllocationProperties{Namespace: "team-a"},
+			},
+			want: "llama-3",
+		},
+		{
+			name: "model name matches namespace",
+			alloc: &opencost.Allocation{
+				Name:       "team-a/team-a",
+				Properties: &opencost.AllocationProperties{Namespace: "team-a"},
+			},
+			want: "team-a",
+		},
+		{
+			name: "empty namespace",
+			alloc: &opencost.Allocation{
+				Name:       "llama-3/",
+				Properties: &opencost.AllocationProperties{Namespace: ""},
+			},
+			want: "llama-3",
+		},
+		{
+			name: "empty model",
+			alloc: &opencost.Allocation{
+				Name:       "/team-a",
+				Properties: &opencost.AllocationProperties{Namespace: "team-a"},
+			},
+			want: "",
+		},
+		{
+			name: "slash in model name with namespace suffix",
+			alloc: &opencost.Allocation{
+				Name:       "meta-llama/Llama-3/prod",
+				Properties: &opencost.AllocationProperties{Namespace: "prod"},
+			},
+			want: "meta-llama/Llama-3",
+		},
+		{
+			name: "unaggregated without slash",
+			alloc: &opencost.Allocation{
+				Name:       "llama-3",
+				Properties: &opencost.AllocationProperties{Namespace: "llm-prod"},
+			},
+			want: "llama-3",
+		},
+		{
+			name: "unaggregated with slash in model name",
+			alloc: &opencost.Allocation{
+				Name:       "meta-llama/Llama-3",
+				Properties: &opencost.AllocationProperties{Namespace: "prod"},
+			},
+			want: "meta-llama/Llama-3",
+		},
+		{
+			name: "nil properties falls back to cut on slash",
+			alloc: &opencost.Allocation{
+				Name: "llama-3/team-a",
+			},
+			want: "llama-3",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := extractModelName(tt.alloc, "llm-d.ai/model"); got != tt.want {
+				t.Errorf("extractModelName() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

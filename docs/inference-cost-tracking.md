@@ -281,6 +281,7 @@ metadata:
 If this label is missing or the value differs from `model_name` in vLLM metrics, the allocation join fails: **token counts will appear in the API response but all cost fields will be zero** and `allocationMethod` will be empty.
 
 OpenCost attempts to reconcile fully-qualified model names (e.g. `org/model`) against short names (`model`) automatically, but the namespace must always match exactly.
+The same model label value can be used across multiple namespaces; OpenCost aggregates allocation costs by model label and namespace so each namespace joins independently with its own token metrics.
 
 ### Diagnosing a labeling mismatch
 
