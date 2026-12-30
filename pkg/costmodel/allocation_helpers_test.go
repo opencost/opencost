@@ -465,6 +465,109 @@ func TestGetUnmountedPodForCluster(t *testing.T) {
 	}
 }
 
+// TestApplyLoadBalancersToPods checks that every load balancer's cost is
+// charged exactly once, to the allocations using it or else to __unmounted__.
+func TestApplyLoadBalancersToPods(t *testing.T) {
+	svc1 := newServiceKey("cluster1", "ns1", "svc1")
+	svc2 := newServiceKey("cluster1", "ns1", "svc2")
+
+	newLB := func(cost float64) *lbCost {
+		return &lbCost{TotalCost: cost, Start: windowStart, End: windowStart.Add(2 * time.Hour)}
+	}
+	newAlloc := func(start, end time.Time) *opencost.Allocation {
+		return &opencost.Allocation{Properties: &opencost.AllocationProperties{}, Start: start, End: end}
+	}
+
+	cases := []struct {
+		name string
+		lbs  map[serviceKey]*lbCost
+		// alloc, if set, is listed in allocsByService under svc1
+		alloc             *opencost.Allocation
+		expectedAllocCost float64
+		expectedUnmounted float64
+		expectedServices  []string
+	}{
+		{
+			name:              "service has no allocations",
+			lbs:               map[serviceKey]*lbCost{svc1: newLB(3)},
+			expectedUnmounted: 3,
+			expectedServices:  []string{"svc1"},
+		},
+		{
+			name:              "allocation does not overlap the load balancer",
+			lbs:               map[serviceKey]*lbCost{svc1: newLB(3)},
+			alloc:             newAlloc(windowStart.Add(3*time.Hour), windowStart.Add(4*time.Hour)),
+			expectedUnmounted: 3,
+			expectedServices:  []string{"svc1"},
+		},
+		{
+			name:              "allocation overlaps the load balancer",
+			lbs:               map[serviceKey]*lbCost{svc1: newLB(3)},
+			alloc:             newAlloc(windowStart, windowStart.Add(time.Hour)),
+			expectedAllocCost: 3,
+		},
+		{
+			name:              "two unmatched load balancers",
+			lbs:               map[serviceKey]*lbCost{svc1: newLB(3), svc2: newLB(5)},
+			expectedUnmounted: 8,
+			expectedServices:  []string{"svc1", "svc2"},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			podMap := map[podKey]*pod{}
+			allocsByService := map[serviceKey][]*opencost.Allocation{}
+			if c.alloc != nil {
+				key := newPodKey("cluster1", "ns1", "pod1")
+				podMap[key] = &pod{Key: key, Allocations: map[string]*opencost.Allocation{"app": c.alloc}}
+				allocsByService[svc1] = []*opencost.Allocation{c.alloc}
+			}
+
+			applyLoadBalancersToPods(window.Clone(), podMap, c.lbs, allocsByService)
+
+			total := 0.0
+			for _, p := range podMap {
+				for _, alloc := range p.Allocations {
+					total += alloc.LoadBalancerCost
+				}
+			}
+			expectedTotal := 0.0
+			for _, lb := range c.lbs {
+				expectedTotal += lb.TotalCost
+			}
+			if !util.IsApproximately(total, expectedTotal) {
+				t.Errorf("total load balancer cost: expected %f, got %f", expectedTotal, total)
+			}
+
+			if c.alloc != nil && !util.IsApproximately(c.alloc.LoadBalancerCost, c.expectedAllocCost) {
+				t.Errorf("allocation cost: expected %f, got %f", c.expectedAllocCost, c.alloc.LoadBalancerCost)
+			}
+
+			unmountedCost := 0.0
+			services := map[string]int{}
+			if p, ok := podMap[getUnmountedPodKey("cluster1")]; ok {
+				unmounted := p.Allocations[opencost.UnmountedSuffix]
+				unmountedCost = unmounted.LoadBalancerCost
+				for _, s := range unmounted.Properties.Services {
+					services[s]++
+				}
+			}
+			if !util.IsApproximately(unmountedCost, c.expectedUnmounted) {
+				t.Errorf("unmounted cost: expected %f, got %f", c.expectedUnmounted, unmountedCost)
+			}
+			if len(services) != len(c.expectedServices) {
+				t.Errorf("unmounted services: expected %v, got %v", c.expectedServices, services)
+			}
+			for _, s := range c.expectedServices {
+				if services[s] != 1 {
+					t.Errorf("service %s: expected to be listed once, listed %d times", s, services[s])
+				}
+			}
+		})
+	}
+}
+
 // TestApplyGPUUsageSharedResourceLabelForms guards against a regression
 // where GPU-shared detection only recognized the Prometheus-sanitized
 // resource label ("nvidia_com_gpu[_shared]") and silently ignored results

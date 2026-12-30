@@ -1684,13 +1684,7 @@ func applyLoadBalancersToPods(window opencost.Window, podMap map[podKey]*pod, lb
 		totalHours := 0.0
 		allocHours := make(map[*opencost.Allocation]float64)
 
-		allocs, ok := allocsByService[sKey]
-		// if there are no allocations using the service, add its cost to the Unmounted pod for its cluster
-		if !ok {
-			pod := getUnmountedPodForCluster(window, podMap, sKey.Cluster, lb.intervalAsOf(now))
-			pod.Allocations[opencost.UnmountedSuffix].LoadBalancerCost += lb.TotalCost
-			pod.Allocations[opencost.UnmountedSuffix].Properties.Services = append(pod.Allocations[opencost.UnmountedSuffix].Properties.Services, sKey.Service)
-		}
+		allocs := allocsByService[sKey]
 		// Add portion of load balancing cost to each allocation
 		// proportional to the total number of hours allocations used the load balancer
 		for _, alloc := range allocs {
@@ -1745,7 +1739,8 @@ func applyLoadBalancersToPods(window opencost.Window, podMap map[podKey]*pod, lb
 			}
 		}
 
-		// If there was no overlap apply to Unmounted pod
+		// If no allocation uses the service, or none overlaps the load balancer
+		// in time, add its cost to the Unmounted pod for its cluster
 		if len(allocHours) == 0 {
 			pod := getUnmountedPodForCluster(window, podMap, sKey.Cluster, lb.intervalAsOf(now))
 			pod.Allocations[opencost.UnmountedSuffix].LoadBalancerCost += lb.TotalCost
