@@ -1,10 +1,12 @@
 package ovh
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -119,6 +121,72 @@ func TestParseCatalog(t *testing.T) {
 		t.Fatal("classic volume type not found")
 	}
 	assertFloatClose(t, "classic", classic, 0.000059, 0.000001)
+}
+
+func TestParseCatalog_IgnoresLocalZonePrices(t *testing.T) {
+	addon := func(planCode string, price int64) ovhAddon {
+		return ovhAddon{
+			PlanCode: planCode,
+			Pricings: []ovhPricing{{Price: price, Type: "consumption"}},
+		}
+	}
+	// Prices from the FR catalog: the Africa Local Zone is more expensive.
+	instances := []ovhAddon{
+		addon("b3-16.consumption", 10230000),
+		addon("b3-16.consumption.3AZ", 10230000),
+		addon("b3-16.consumption.LZ.EU", 10230000),
+		addon("b3-16.consumption.LZ.AF", 18600000),
+	}
+	volumes := []ovhAddon{
+		addon("volume.classic.consumption", 5900),
+		addon("volume.classic.consumption.3AZ", 5900),
+		addon("volume.classic.consumption.LZ", 5900),
+		addon("volume.classic.consumption.LZ.AF", 11510),
+	}
+
+	planCodes := func(addons []ovhAddon) []string {
+		codes := make([]string, 0, len(addons))
+		for _, a := range addons {
+			codes = append(codes, a.PlanCode)
+		}
+		return codes
+	}
+	localZonesLast := slices.Concat(instances, volumes)
+	localZonesFirst := slices.Clone(localZonesLast)
+	slices.Reverse(localZonesFirst)
+
+	tests := map[string][]ovhAddon{
+		"local zones last":  localZonesLast,
+		"local zones first": localZonesFirst,
+	}
+	for name, addons := range tests {
+		t.Run(name, func(t *testing.T) {
+			data, err := json.Marshal(ovhCatalog{
+				Plans: []ovhPlan{{
+					PlanCode: "project.2018",
+					AddonFamilies: []ovhAddonFamily{
+						{Name: "instance", Addons: planCodes(instances)},
+						{Name: "volume", Addons: planCodes(volumes)},
+					},
+				}},
+				Addons: addons,
+			})
+			if err != nil {
+				t.Fatalf("failed to marshal catalog: %v", err)
+			}
+
+			pricing, volumePricing, err := parseCatalog(data)
+			if err != nil {
+				t.Fatalf("parseCatalog failed: %v", err)
+			}
+			flavor, ok := pricing["b3-16"]
+			if !ok {
+				t.Fatal("b3-16 flavor not found")
+			}
+			assertFloatClose(t, "b3-16 hourly", flavor.HourlyPrice, 0.1023, 0.0001)
+			assertFloatClose(t, "classic volume hourly", volumePricing["classic"], 0.000059, 0.000001)
+		})
+	}
 }
 
 func TestOVHKey(t *testing.T) {
