@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
@@ -437,6 +438,29 @@ func TestApplyGPUsAllocated(t *testing.T) {
 			assertFloatPtr(t, key.String()+" GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, wantRequest)
 		}
 	})
+
+	for name, labels := range map[string]struct{ requested, allocated string }{
+		"unlabeled requests are replaced by labeled allocated results": {requested: "", allocated: "cluster1"},
+		"labeled requests are replaced by unlabeled allocated results": {requested: "cluster1", allocated: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(coreenv.ClusterIDEnvVar, "cluster1")
+			podMap := map[podKey]*pod{podKey1: newGPUTestPod(podKey1, 24*time.Hour)}
+			requested, allocated := result(4), result(1)
+			requested.Cluster, allocated.Cluster = labels.requested, labels.allocated
+
+			applyGPUsAllocated(podMap, []*source.GPUsRequestedResult{requested}, []*source.GPUsAllocatedResult{allocated}, nil)
+
+			alloc := podMap[podKey1].Allocations["container1"]
+			if alloc == nil || alloc.GPUAllocation == nil {
+				t.Fatalf("expected allocation with GPUAllocation, got %+v", alloc)
+			}
+			if !util.IsApproximately(alloc.GPUHours, 24) {
+				t.Errorf("expected GPUHours 24, got %f", alloc.GPUHours)
+			}
+			assertFloatPtr(t, "GPURequestAverage", alloc.GPUAllocation.GPURequestAverage, 1)
+		})
+	}
 
 	t.Run("existing GPUAllocation keeps other fields", func(t *testing.T) {
 		thisPod := newGPUTestPod(podKey1, 24*time.Hour)

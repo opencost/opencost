@@ -891,11 +891,11 @@ func applyGPUsAllocated(podMap map[podKey]*pod, resGPUsRequested []*source.GPUsR
 	// several clusters, so requests are only replaced for clusters that report it.
 	clustersWithAllocated := map[string]struct{}{}
 	for _, res := range resGPUsAllocated {
-		clustersWithAllocated[res.Cluster] = struct{}{}
+		clustersWithAllocated[resultCluster(res.Cluster)] = struct{}{}
 	}
 	results := slices.Clone(resGPUsAllocated)
 	for _, res := range resGPUsRequested {
-		if _, ok := clustersWithAllocated[res.Cluster]; !ok {
+		if _, ok := clustersWithAllocated[resultCluster(res.Cluster)]; !ok {
 			results = append(results, res)
 		}
 	}
