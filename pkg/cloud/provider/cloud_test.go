@@ -986,6 +986,36 @@ func TestNodePriceFromCSVByClass(t *testing.T) {
 
 }
 
+// Label and annotation keys usually contain dots, so splitting InstanceIDField
+// on dots must not lose the ones that belong to the key.
+func TestPVValueFromMapFieldDottedKeys(t *testing.T) {
+	pv := &clustercache.PersistentVolume{
+		Labels: map[string]string{
+			v1.LabelTopologyZone: "rack-a",
+			"tier":               "fast",
+		},
+		Annotations: map[string]string{
+			"pv.kubernetes.io/provisioned-by": "nfs.csi.k8s.io",
+			"team":                            "storage",
+		},
+	}
+
+	testCases := map[string]string{
+		"metadata.labels." + v1.LabelTopologyZone:              "rack-a",
+		"metadata.labels.tier":                                 "fast",
+		"metadata.annotations.pv.kubernetes.io/provisioned-by": "nfs.csi.k8s.io",
+		"metadata.annotations.team":                            "storage",
+	}
+
+	for mapField, want := range testCases {
+		t.Run(mapField, func(t *testing.T) {
+			if got := provider.PVValueFromMapField(mapField, pv); got != want {
+				t.Errorf("PVValueFromMapField(%q) = %q, want %q", mapField, got, want)
+			}
+		})
+	}
+}
+
 func TestPVPricing_CaseInsensitive(t *testing.T) {
 	confMan := config.NewConfigFileManager(storage.NewFileStorage("./"))
 	wantPrice := "0.1337"
