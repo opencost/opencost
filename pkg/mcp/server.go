@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -18,20 +19,23 @@ import (
 	cloudcostfilter "github.com/opencost/opencost/core/pkg/filter/cloudcost"
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
+	"github.com/opencost/opencost/core/pkg/util/httputil"
 	models "github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloudcost"
 	"github.com/opencost/opencost/pkg/costmodel"
 	"github.com/opencost/opencost/pkg/env"
+	"github.com/opencost/opencost/pkg/inferencecost"
 )
 
 // QueryType defines the type of query to be executed.
 type QueryType string
 
 const (
-	AllocationQueryType QueryType = "allocation"
-	AssetQueryType      QueryType = "asset"
-	CloudCostQueryType  QueryType = "cloudcost"
-	EfficiencyQueryType QueryType = "efficiency"
+	AllocationQueryType    QueryType = "allocation"
+	AssetQueryType         QueryType = "asset"
+	CloudCostQueryType     QueryType = "cloudcost"
+	EfficiencyQueryType    QueryType = "efficiency"
+	InferenceCostQueryType QueryType = "inferencecost"
 )
 
 // Efficiency calculation constants
@@ -62,14 +66,15 @@ type QueryMetadata struct {
 
 // OpenCostQueryRequest provides a unified interface for all OpenCost query types.
 type OpenCostQueryRequest struct {
-	QueryType QueryType `json:"queryType" validate:"required,oneof=allocation asset cloudcost efficiency"`
+	QueryType QueryType `json:"queryType" validate:"required,oneof=allocation asset cloudcost efficiency inferencecost"`
 
 	Window string `json:"window" validate:"required"`
 
-	AllocationParams *AllocationQuery `json:"allocationParams,omitempty"`
-	AssetParams      *AssetQuery      `json:"assetParams,omitempty"`
-	CloudCostParams  *CloudCostQuery  `json:"cloudCostParams,omitempty"`
-	EfficiencyParams *EfficiencyQuery `json:"efficiencyParams,omitempty"`
+	AllocationParams    *AllocationQuery    `json:"allocationParams,omitempty"`
+	AssetParams         *AssetQuery         `json:"assetParams,omitempty"`
+	CloudCostParams     *CloudCostQuery     `json:"cloudCostParams,omitempty"`
+	EfficiencyParams    *EfficiencyQuery    `json:"efficiencyParams,omitempty"`
+	InferenceCostParams *InferenceCostQuery `json:"inferenceCostParams,omitempty"`
 }
 
 // AllocationQuery contains the parameters for an allocation query.
@@ -113,6 +118,14 @@ type EfficiencyQuery struct {
 	Aggregate                  string        `json:"aggregate,omitempty"`                  // Aggregation properties (e.g., "pod", "namespace", "controller")
 	Filter                     string        `json:"filter,omitempty"`                     // Filter expression for allocations (same as AllocationQuery)
 	EfficiencyBufferMultiplier *float64      `json:"efficiencyBufferMultiplier,omitempty"` // Buffer multiplier for recommendations (default: 1.2 for 20% headroom)
+}
+
+// InferenceCostQuery contains the parameters for a total inference cost query.
+type InferenceCostQuery struct {
+	CostBasis  string `json:"costBasis,omitempty"`  // "allocation" (default) or "usage"
+	Aggregate  string `json:"aggregate,omitempty"`  // Comma-separated dimensions: model_name, model_version, namespace, cluster, pod, controller, controller_kind, container, workload_type
+	Accumulate string `json:"accumulate,omitempty"` // Optional sub-window step for large windows: hour, day, week, month
+	Filter     string `json:"filter,omitempty"`     // Filter expression: prop:value[+prop:value] (AND semantics)
 }
 
 // AllocationResponse represents the allocation data returned to the AI agent.
@@ -364,20 +377,88 @@ type EfficiencyMetric struct {
 	End   time.Time `json:"end"`
 }
 
+// InferenceCostResponse represents the total inference cost data returned to the AI agent.
+type InferenceCostResponse struct {
+	InferenceCosts map[string]*InferenceCost `json:"inferenceCosts"`
+	Window         *TimeWindow               `json:"window,omitempty"`
+}
+
+// InferenceCostProperties identifies an inference cost entry.
+type InferenceCostProperties struct {
+	ModelName      string `json:"modelName,omitempty"`
+	ModelVersion   string `json:"modelVersion,omitempty"`
+	Namespace      string `json:"namespace,omitempty"`
+	Cluster        string `json:"cluster,omitempty"`
+	Pod            string `json:"pod,omitempty"`
+	Controller     string `json:"controller,omitempty"`
+	ControllerKind string `json:"controllerKind,omitempty"`
+	Container      string `json:"container,omitempty"`
+	WorkloadType   string `json:"workloadType,omitempty"`
+}
+
+// InferenceCost represents a single aggregated inference cost entry.
+type InferenceCost struct {
+	Properties                 InferenceCostProperties `json:"properties"`
+	Window                     *TimeWindow             `json:"window,omitempty"`
+	CostBasis                  string                  `json:"costBasis"`
+	TotalCost                  float64                 `json:"totalCost"`
+	PromptTokens               float64                 `json:"promptTokens"`
+	GenerationTokens           float64                 `json:"generationTokens"`
+	TotalTokens                float64                 `json:"totalTokens"`
+	CostPerMillionTokens       float64                 `json:"costPerMillionTokens"`
+	InputCost                  float64                 `json:"inputCost"`
+	OutputCost                 float64                 `json:"outputCost"`
+	InputCostPerMillionTokens  float64                 `json:"inputCostPerMillionTokens"`
+	OutputCostPerMillionTokens float64                 `json:"outputCostPerMillionTokens"`
+	CacheSavingsFraction       float64                 `json:"cacheSavingsFraction"`
+	AllocationMethod           string                  `json:"allocationMethod,omitempty"`
+}
+
+// InferenceCostQuerier executes total inference cost queries.
+type InferenceCostQuerier interface {
+	QueryTotal(ctx context.Context, req *inferencecost.QueryRequest) (*inferencecost.InferenceCostSet, error)
+}
+
+// ServerOption configures optional dependencies on MCPServer.
+type ServerOption func(*MCPServer)
+
+// WithInferenceCostQuerier configures the inference cost querier on MCPServer.
+func WithInferenceCostQuerier(querier InferenceCostQuerier) ServerOption {
+	return func(s *MCPServer) {
+		if querier == nil {
+			s.inferenceQuerier = nil
+			return
+		}
+		v := reflect.ValueOf(querier)
+		if v.Kind() == reflect.Ptr && v.IsNil() {
+			s.inferenceQuerier = nil
+			return
+		}
+		s.inferenceQuerier = querier
+	}
+}
+
 // MCPServer holds the dependencies for the MCP API server.
 type MCPServer struct {
-	costModel    *costmodel.CostModel
-	provider     models.Provider
-	cloudQuerier cloudcost.Querier
+	costModel        *costmodel.CostModel
+	provider         models.Provider
+	cloudQuerier     cloudcost.Querier
+	inferenceQuerier InferenceCostQuerier
 }
 
 // NewMCPServer creates a new MCP Server.
-func NewMCPServer(costModel *costmodel.CostModel, provider models.Provider, cloudQuerier cloudcost.Querier) *MCPServer {
-	return &MCPServer{
+func NewMCPServer(costModel *costmodel.CostModel, provider models.Provider, cloudQuerier cloudcost.Querier, opts ...ServerOption) *MCPServer {
+	s := &MCPServer{
 		costModel:    costModel,
 		provider:     provider,
 		cloudQuerier: cloudQuerier,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // ProcessMCPRequest processes an MCP request and returns an MCP response.
@@ -403,6 +484,8 @@ func (s *MCPServer) ProcessMCPRequest(ctx context.Context, request *MCPRequest) 
 		data, err = s.QueryCloudCosts(ctx, request.Query)
 	case EfficiencyQueryType:
 		data, err = s.QueryEfficiency(ctx, request.Query)
+	case InferenceCostQueryType:
+		data, err = s.QueryInferenceCosts(ctx, request.Query)
 	default:
 		return nil, fmt.Errorf("unsupported query type: %s", request.Query.QueryType)
 	}
@@ -1425,4 +1508,116 @@ func computeEfficiencyMetric(alloc *opencost.Allocation, bufferMultiplier float6
 		Start:                      alloc.Start,
 		End:                        alloc.End,
 	}
+}
+
+// QueryInferenceCosts translates an MCP query into a total inference cost query
+// and transforms the result.
+func (s *MCPServer) QueryInferenceCosts(ctx context.Context, query *OpenCostQueryRequest) (*InferenceCostResponse, error) {
+	// 1. Check if inference cost querier is available
+	if s.inferenceQuerier == nil {
+		return nil, fmt.Errorf("inference cost querier not configured - set %s=true to enable inference cost tracking", env.InferenceCostEnabledEnvVar)
+	}
+
+	// 2. Parse and validate request parameters via inferencecost.ParseInferenceCostRequest
+	values := url.Values{}
+	values.Set("window", query.Window)
+	if query.InferenceCostParams != nil {
+		if query.InferenceCostParams.CostBasis != "" {
+			values.Set("costBasis", query.InferenceCostParams.CostBasis)
+		}
+		if query.InferenceCostParams.Aggregate != "" {
+			values.Set("aggregate", query.InferenceCostParams.Aggregate)
+		}
+		if query.InferenceCostParams.Accumulate != "" {
+			values.Set("accumulate", query.InferenceCostParams.Accumulate)
+		}
+		if query.InferenceCostParams.Filter != "" {
+			values.Set("filter", query.InferenceCostParams.Filter)
+		}
+	}
+
+	icReq, err := inferencecost.ParseInferenceCostRequest(httputil.NewQueryParams(values))
+	if err != nil {
+		return nil, fmt.Errorf("invalid inference cost query: %w", err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("inference cost query aborted: %w", err)
+	}
+
+	// 3. Execute total query with configured MCP query timeout
+	queryCtx, cancel := context.WithTimeout(ctx, env.GetMCPQueryTimeout())
+	defer cancel()
+
+	set, err := s.inferenceQuerier.QueryTotal(queryCtx, icReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query inference costs: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("inference cost query aborted: %w", err)
+	}
+
+	// 4. Transform response for the MCP API
+	return transformInferenceCostSet(set), nil
+}
+
+// transformInferenceCostSet converts an inferencecost.InferenceCostSet into the
+// MCP's InferenceCostResponse format.
+func transformInferenceCostSet(set *inferencecost.InferenceCostSet) *InferenceCostResponse {
+	resp := &InferenceCostResponse{
+		InferenceCosts: make(map[string]*InferenceCost),
+	}
+	if set == nil {
+		return resp
+	}
+
+	if set.Window.Start() != nil && set.Window.End() != nil {
+		resp.Window = &TimeWindow{
+			Start: *set.Window.Start(),
+			End:   *set.Window.End(),
+		}
+	}
+
+	for key, item := range set.InferenceCosts {
+		if item == nil {
+			continue
+		}
+
+		var itemWindow *TimeWindow
+		if item.Window.Start() != nil && item.Window.End() != nil {
+			itemWindow = &TimeWindow{
+				Start: *item.Window.Start(),
+				End:   *item.Window.End(),
+			}
+		}
+
+		resp.InferenceCosts[key] = &InferenceCost{
+			Properties: InferenceCostProperties{
+				ModelName:      item.Properties.ModelName,
+				ModelVersion:   item.Properties.ModelVersion,
+				Namespace:      item.Properties.Namespace,
+				Cluster:        item.Properties.Cluster,
+				Pod:            item.Properties.Pod,
+				Controller:     item.Properties.Controller,
+				ControllerKind: item.Properties.ControllerKind,
+				Container:      item.Properties.Container,
+				WorkloadType:   item.Properties.WorkloadType,
+			},
+			Window:                     itemWindow,
+			CostBasis:                  string(item.CostBasis),
+			TotalCost:                  item.TotalCost,
+			PromptTokens:               item.PromptTokens,
+			GenerationTokens:           item.GenerationTokens,
+			TotalTokens:                item.TotalTokens,
+			CostPerMillionTokens:       item.CostPerMillionTokens,
+			InputCost:                  item.InputCost,
+			OutputCost:                 item.OutputCost,
+			InputCostPerMillionTokens:  item.InputCostPerMillionTokens,
+			OutputCostPerMillionTokens: item.OutputCostPerMillionTokens,
+			CacheSavingsFraction:       item.CacheSavingsFraction,
+			AllocationMethod:           string(item.AllocationMethod),
+		}
+	}
+
+	return resp
 }

@@ -62,17 +62,29 @@ func (qs *QueryService) GetInferenceCostTotalHandler() func(http.ResponseWriter,
 			return
 		}
 
-		setRange, err := qs.query(r.Context(), req)
+		total, err := qs.QueryTotal(r.Context(), req)
 		if err != nil {
 			protocol.WriteError(w, protocol.InternalServerError(fmt.Sprintf("InferenceCost query failed: %s", err)))
 			return
 		}
 
-		// Accumulate all step-windows into a single total set.
-		total := accumulate(setRange.InferenceCostSets)
-
 		protocol.WriteData(w, total)
 	}
+}
+
+// QueryTotal executes an inference cost query and accumulates all step-windows
+// into a single total InferenceCostSet.
+func (qs *QueryService) QueryTotal(ctx context.Context, req *QueryRequest) (*InferenceCostSet, error) {
+	if qs == nil || qs.collector == nil || qs.calculator == nil {
+		return nil, fmt.Errorf("inference cost query service not available")
+	}
+
+	setRange, err := qs.query(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return accumulate(setRange.InferenceCostSets), nil
 }
 
 // GetInferenceCostTimeseriesHandler returns an httprouter-compatible handler

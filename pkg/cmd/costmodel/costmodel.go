@@ -50,6 +50,7 @@ func execute(ctx context.Context, conf *Config) error {
 
 	router := httprouter.New()
 	var a *costmodel.Accesses
+	var inferenceCostQueryService *inferencecost.QueryService
 
 	if conf.KubernetesEnabled {
 		a = costmodel.Initialize(router)
@@ -61,7 +62,6 @@ func execute(ctx context.Context, conf *Config) error {
 		// Register inference cost routes unconditionally so clients receive 501
 		// (not 404) when INFERENCE_COST_ENABLED=false. The QueryService nil-
 		// checks in each handler produce the 501 when qs is nil.
-		var inferenceCostQueryService *inferencecost.QueryService
 		if conf.InferenceCostEnabled {
 			if err := StartInferenceCostCollector(ctx, a, &inferenceCostQueryService); err != nil {
 				log.Errorf("Failed to start inference cost collector: %v", err)
@@ -104,7 +104,12 @@ func execute(ctx context.Context, conf *Config) error {
 			cloudCostQuerier = cloudCostPipelineService.GetCloudCostQuerier()
 		}
 
-		err := StartMCPServer(ctx, a, cloudCostQuerier)
+		var mcpOpts []opencost_mcp.ServerOption
+		if inferenceCostQueryService != nil {
+			mcpOpts = append(mcpOpts, opencost_mcp.WithInferenceCostQuerier(inferenceCostQueryService))
+		}
+
+		err := StartMCPServer(ctx, a, cloudCostQuerier, mcpOpts...)
 		if err != nil {
 			log.Errorf("Failed to start MCP server: %v", err)
 		}
@@ -234,21 +239,21 @@ func StartExportWorker(ctx context.Context, model costmodel.AllocationModel) err
 }
 
 // StartMCPServer starts the MCP server as a background service
-func StartMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier) error {
+func StartMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier, opts ...opencost_mcp.ServerOption) error {
 	addr := fmt.Sprintf(":%d", env.GetMCPHTTPPort())
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen for MCP HTTP on %s: %w", addr, err)
 	}
-	startMCPServer(ctx, accesses, cloudCostQuerier, listener)
+	startMCPServer(ctx, accesses, cloudCostQuerier, listener, opts...)
 	return nil
 }
 
-func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier, listener net.Listener) <-chan struct{} {
+func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier, listener net.Listener, opts ...opencost_mcp.ServerOption) <-chan struct{} {
 	log.Info("Initializing MCP server...")
 
 	// Create MCP server using existing OpenCost dependencies
-	mcpServer := opencost_mcp.NewMCPServer(accesses.Model, accesses.CloudProvider, cloudCostQuerier)
+	mcpServer := opencost_mcp.NewMCPServer(accesses.Model, accesses.CloudProvider, cloudCostQuerier, opts...)
 
 	// Create MCP SDK server
 	sdkServer := mcp_sdk.NewServer(&mcp_sdk.Implementation{
@@ -382,6 +387,30 @@ func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 		return nil, mcpResp, nil
 	}
 
+	handleInferenceCosts := func(ctx context.Context, req *mcp_sdk.CallToolRequest, args InferenceCostArgs) (*mcp_sdk.CallToolResult, interface{}, error) {
+		queryRequest := &opencost_mcp.OpenCostQueryRequest{
+			QueryType: opencost_mcp.InferenceCostQueryType,
+			Window:    args.Window,
+			InferenceCostParams: &opencost_mcp.InferenceCostQuery{
+				CostBasis:  args.CostBasis,
+				Aggregate:  args.Aggregate,
+				Accumulate: args.Accumulate,
+				Filter:     args.Filter,
+			},
+		}
+
+		mcpReq := &opencost_mcp.MCPRequest{
+			Query: queryRequest,
+		}
+
+		mcpResp, err := mcpServer.ProcessMCPRequest(ctx, mcpReq)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to process inference cost request: %w", err)
+		}
+
+		return nil, mcpResp, nil
+	}
+
 	// Register tools
 	mcp_sdk.AddTool(sdkServer, &mcp_sdk.Tool{
 		Name:        "get_allocation_costs",
@@ -402,6 +431,11 @@ func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 		Name:        "get_efficiency",
 		Description: "Retrieves resource efficiency metrics with rightsizing recommendations and cost savings analysis. Computes CPU and memory efficiency (usage/request ratio), provides recommended resource requests, and calculates potential cost savings. Optional buffer_multiplier parameter (default: 1.2 for 20% headroom) can be set to values like 1.4 for 40% headroom.",
 	}, handleEfficiency)
+
+	mcp_sdk.AddTool(sdkServer, &mcp_sdk.Tool{
+		Name:        "get_inference_costs",
+		Description: "Retrieves total LLM/AI inference cost data including total cost, cost per million tokens, input/output cost split, token counts, and KV cache savings. Requires INFERENCE_COST_ENABLED=true.",
+	}, handleInferenceCosts)
 
 	// Create HTTP handler
 	handler := mcp_sdk.NewStreamableHTTPHandler(func(r *http.Request) *mcp_sdk.Server {
@@ -489,4 +523,12 @@ type EfficiencyArgs struct {
 	Filter           string   `json:"filter,omitempty"`            // Filter expression (same as allocation filters)
 	BufferMultiplier *float64 `json:"buffer_multiplier,omitempty"` // Buffer multiplier for recommendations (default: 1.2 for 20% headroom, e.g., 1.4 for 40%)
 	Step             string   `json:"step,omitempty"`              // Query step size (e.g., "1h", "6h"); smaller steps reduce peak memory by batching large windows, but may increase query time/requests
+}
+
+type InferenceCostArgs struct {
+	Window     string `json:"window"`               // Time window (e.g., "24h", "7d", or RFC3339 "start,end")
+	CostBasis  string `json:"cost_basis,omitempty"` // Cost basis: "allocation" (default) or "usage"
+	Aggregate  string `json:"aggregate,omitempty"`  // Comma-separated dimensions: model_name, model_version, namespace, cluster, pod, controller, controller_kind, container, workload_type
+	Accumulate string `json:"accumulate,omitempty"` // Optional sub-window step for large windows: hour, day, week, month
+	Filter     string `json:"filter,omitempty"`     // Filter expression: prop:value[+prop:value] (AND semantics)
 }
