@@ -143,13 +143,17 @@ func TestGroupCacheMany(t *testing.T) {
 
 func TestCacheGroupExpirationPolicy(t *testing.T) {
 	g := NewCacheGroup[*Obj](3).WithExpiration(2*time.Second, time.Second)
+	defer g.DisableExpiration()
 	g.Do("a", func() (*Obj, error) {
 		return &Obj{10}, nil
 	})
 
 	time.Sleep(2100 * time.Millisecond)
-	if len(g.cache) > 0 {
-		t.Errorf("Expected cache to be empty (expired). Cache length was: %d\n", len(g.cache))
+	g.lock.Lock()
+	cacheLen := len(g.cache)
+	g.lock.Unlock()
+	if cacheLen > 0 {
+		t.Errorf("Expected cache to be empty (expired). Cache length was: %d\n", cacheLen)
 	}
 }
 
@@ -175,6 +179,86 @@ func TestCacheGroupMaxRollOff(t *testing.T) {
 	if _, ok := g.cache["a"]; ok {
 		t.Errorf("Expected 'a' group cache to be evicted")
 	}
+}
+
+func TestCacheGroupDisableExpiration(t *testing.T) {
+	t.Run("disable without enabling does not panic", func(t *testing.T) {
+		g := NewCacheGroup[*Obj](3)
+		g.DisableExpiration()
+		if g.expirationRunner != nil {
+			t.Fatalf("expected expirationRunner to remain nil")
+		}
+	})
+
+	t.Run("disable after enabling stops runner and clears it", func(t *testing.T) {
+		g := NewCacheGroup[*Obj](3).WithExpiration(30*time.Millisecond, 10*time.Millisecond)
+		if g.expirationRunner == nil {
+			t.Fatalf("expected expirationRunner to be initialized")
+		}
+
+		g.DisableExpiration()
+		if g.expirationRunner != nil {
+			t.Fatalf("expected expirationRunner to be nil after DisableExpiration")
+		}
+
+		// Calling DisableExpiration a second time must also be safe.
+		g.DisableExpiration()
+
+		// Wait briefly for the stopped goroutine to exit, then confirm entries are not evicted.
+		time.Sleep(30 * time.Millisecond)
+		if _, err := g.Do("a", func() (*Obj, error) { return &Obj{Value: 42}, nil }); err != nil {
+			t.Fatalf("unexpected error from Do: %v", err)
+		}
+		time.Sleep(60 * time.Millisecond)
+
+		g.lock.Lock()
+		_, ok := g.cache["a"]
+		g.lock.Unlock()
+		if !ok {
+			t.Errorf("expected cached entry to remain after DisableExpiration")
+		}
+	})
+
+	t.Run("restart expiration while eviction is in flight", func(t *testing.T) {
+		g := NewCacheGroup[*Obj](3).WithExpiration(10*time.Millisecond, 5*time.Millisecond)
+		defer g.DisableExpiration()
+
+		if _, err := g.Do("a", func() (*Obj, error) { return &Obj{Value: 1}, nil }); err != nil {
+			t.Fatalf("unexpected error from Do: %v", err)
+		}
+
+		// Hold g.lock across multiple ticks so an eviction callback is blocked waiting
+		// on g.lock and entry "a" exceeds the initial 10ms expiry.
+		g.lock.Lock()
+		time.Sleep(30 * time.Millisecond)
+		g.DisableExpiration()
+		g.lock.Unlock()
+
+		// Immediately re-enable expiration with a much longer expiry.
+		g.WithExpiration(time.Hour, 5*time.Millisecond)
+
+		// Allow any in-flight callback from the stopped runner and new ticks to run.
+		time.Sleep(30 * time.Millisecond)
+
+		g.lock.Lock()
+		_, ok := g.cache["a"]
+		g.lock.Unlock()
+		if !ok {
+			t.Errorf("expected cached entry to survive stale eviction callback after restart")
+		}
+
+		// Restarting again with a short expiry should actively evict the entry.
+		g.DisableExpiration()
+		g.WithExpiration(15*time.Millisecond, 5*time.Millisecond)
+		time.Sleep(40 * time.Millisecond)
+
+		g.lock.Lock()
+		_, ok = g.cache["a"]
+		g.lock.Unlock()
+		if ok {
+			t.Errorf("expected cached entry to be evicted after restarting with a shorter expiry")
+		}
+	})
 }
 
 func waitChannelFor(wg *sync.WaitGroup) <-chan struct{} {

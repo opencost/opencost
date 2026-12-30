@@ -1551,6 +1551,10 @@ func (sasr *SummaryAllocationSetRange) newAccumulation() (*SummaryAllocationSet,
 	defer sasr.RUnlock()
 
 	for _, sas := range sasr.SummaryAllocationSets {
+		if sas == nil {
+			continue
+		}
+
 		// we want to clone the first summary allocation set, then just Add the others
 		// to the clone. We will eventually use the clone to create the set range.
 		if result == nil {
@@ -1558,14 +1562,7 @@ func (sasr *SummaryAllocationSetRange) newAccumulation() (*SummaryAllocationSet,
 			continue
 		}
 
-		// Copy if sas is non-nil
-		var sasCopy *SummaryAllocationSet = nil
-		if sas != nil {
-			sasCopy = sas.Clone()
-		}
-
-		// nil is ok to pass into Add
-		result, err = result.Add(sasCopy)
+		result, err = result.Add(sas.Clone())
 		if err != nil {
 			return nil, err
 		}
@@ -1740,6 +1737,9 @@ func (sasr *SummaryAllocationSetRange) accumulateByAll() (*SummaryAllocationSetR
 
 	if err != nil {
 		return nil, fmt.Errorf("error running accumulate: %s", err)
+	}
+	if result == nil {
+		return NewSummaryAllocationSetRange(), nil
 	}
 	accumulated := NewSummaryAllocationSetRange(result)
 	return accumulated, nil

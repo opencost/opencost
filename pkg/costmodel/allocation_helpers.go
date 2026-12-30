@@ -13,6 +13,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
 	"github.com/opencost/opencost/core/pkg/util/promutil"
+	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/cloud/provider"
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -1888,13 +1889,17 @@ func applyNodeSpot(nodeMap map[nodeKey]*nodePricing, resNodeIsSpot []*source.Nod
 }
 
 func applyNodeDiscount(nodeMap map[nodeKey]*nodePricing, cm *CostModel) {
-	if cm == nil {
+	if cm == nil || cm.Provider == nil {
 		return
 	}
 
 	c, err := cm.Provider.GetConfig()
 	if err != nil {
 		log.Errorf("CostModel.ComputeAllocation: applyNodeDiscount: %s", err)
+		return
+	}
+	if c == nil {
+		log.Errorf("CostModel.ComputeAllocation: applyNodeDiscount: custom pricing config is nil")
 		return
 	}
 
@@ -1911,6 +1916,9 @@ func applyNodeDiscount(nodeMap map[nodeKey]*nodePricing, cm *CostModel) {
 	}
 
 	for _, node := range nodeMap {
+		if node == nil {
+			continue
+		}
 		// TODO GKE Reserved Instances into account
 		node.Discount = cm.Provider.CombinedDiscountForNode(node.NodeType, node.Preemptible, discount, negotiatedDiscount)
 		node.CostPerCPUHr *= (1.0 - node.Discount)
@@ -1937,8 +1945,19 @@ func (cm *CostModel) applyNodesToPod(podMap map[podKey]*pod, nodeMap map[nodeKey
 // getCustomNodePricing converts the CostModel's configured custom pricing
 // values into a nodePricing instance.
 func (cm *CostModel) getCustomNodePricing(spot bool, providerID string) *nodePricing {
+	if cm == nil || cm.Provider == nil {
+		return nil
+	}
 	customPricingConfig, err := cm.Provider.GetConfig()
 	if err != nil {
+		return nil
+	}
+
+	return customNodePricingFromConfig(customPricingConfig, spot, providerID)
+}
+
+func customNodePricingFromConfig(customPricingConfig *models.CustomPricing, spot bool, providerID string) *nodePricing {
+	if customPricingConfig == nil {
 		return nil
 	}
 
@@ -1983,6 +2002,15 @@ func (cm *CostModel) getCustomNodePricing(spot bool, providerID string) *nodePri
 // not, use the pricing defined by the given key. If that doesn't exist, fall
 // back on custom pricing as a default.
 func (cm *CostModel) getNodePricing(nodeMap map[nodeKey]*nodePricing, nodeKey nodeKey) *nodePricing {
+	var customPricingConfig *models.CustomPricing
+	var customPricingErr error
+	if cm != nil && cm.Provider != nil {
+		customPricingConfig, customPricingErr = cm.Provider.GetConfig()
+		if customPricingErr != nil {
+			log.Warnf("CostModel: failed to load custom pricing: %s", customPricingErr)
+		}
+	}
+
 	// Find the relevant nodePricing, if it exists. If not, substitute the
 	// custom nodePricing as a default.
 	node, ok := nodeMap[nodeKey]
@@ -1990,20 +2018,33 @@ func (cm *CostModel) getNodePricing(nodeMap map[nodeKey]*nodePricing, nodeKey no
 		if nodeKey.Node != "" {
 			log.DedupedWarningf(5, "CostModel: failed to find node for %s", nodeKey)
 		}
+		var customNode *nodePricing
+		if customPricingErr == nil {
+			customNode = customNodePricingFromConfig(customPricingConfig, false, "")
+		}
+		if customNode == nil {
+			return &nodePricing{}
+		}
 		// since the node pricing data is not found, and this won't change for the duration of the allocation
 		// build process, we can update the node map with the defaults to prevent future failed lookups
-		nodeMap[nodeKey] = cm.getCustomNodePricing(false, "")
-		return nodeMap[nodeKey]
+		if nodeMap != nil {
+			nodeMap[nodeKey] = customNode
+		}
+		return customNode
 	}
 
 	// If custom pricing is enabled and can be retrieved, override detected
 	// node pricing with the custom values.
-	customPricingConfig, err := cm.Provider.GetConfig()
-	if err != nil {
-		log.Warnf("CostModel: failed to load custom pricing: %s", err)
+	if customPricingErr == nil && customPricingConfig != nil && customPricingConfig.CustomPricesEnabled == "true" {
+		return customNodePricingFromConfig(customPricingConfig, node.Preemptible, node.ProviderID)
 	}
-	if provider.CustomPricesEnabled(cm.Provider) && customPricingConfig != nil {
-		return cm.getCustomNodePricing(node.Preemptible, node.ProviderID)
+
+	// Avoid mutating the shared nodePricing entry when custom pricing config is
+	// unavailable so clamping NaN values to 0.0 does not prevent later fallback
+	// recovery if config retrieval subsequently succeeds.
+	if customPricingConfig == nil {
+		nodeCopy := *node
+		node = &nodeCopy
 	}
 
 	node.Source = "prometheus"
@@ -2013,7 +2054,7 @@ func (cm *CostModel) getNodePricing(nodeMap map[nodeKey]*nodePricing, nodeKey no
 	// TODO:CLEANUP can't we parse these custom prices once? why do we store
 	// them as strings like this?
 
-	if node.CostPerCPUHr == 0 || math.IsNaN(node.CostPerCPUHr) {
+	if customPricingConfig != nil && (node.CostPerCPUHr == 0 || math.IsNaN(node.CostPerCPUHr)) {
 		cpuCostStr := customPricingConfig.CPU
 		if node.Preemptible {
 			cpuCostStr = customPricingConfig.SpotCPU
@@ -2027,7 +2068,7 @@ func (cm *CostModel) getNodePricing(nodeMap map[nodeKey]*nodePricing, nodeKey no
 		node.Source += "/customCPU"
 	}
 
-	if math.IsNaN(node.CostPerGPUHr) {
+	if customPricingConfig != nil && math.IsNaN(node.CostPerGPUHr) {
 		gpuCostStr := customPricingConfig.GPU
 		if node.Preemptible {
 			gpuCostStr = customPricingConfig.SpotGPU
@@ -2041,7 +2082,7 @@ func (cm *CostModel) getNodePricing(nodeMap map[nodeKey]*nodePricing, nodeKey no
 		node.Source += "/customGPU"
 	}
 
-	if node.CostPerRAMGiBHr == 0 || math.IsNaN(node.CostPerRAMGiBHr) {
+	if customPricingConfig != nil && (node.CostPerRAMGiBHr == 0 || math.IsNaN(node.CostPerRAMGiBHr)) {
 		ramCostStr := customPricingConfig.RAM
 		if node.Preemptible {
 			ramCostStr = customPricingConfig.SpotRAM

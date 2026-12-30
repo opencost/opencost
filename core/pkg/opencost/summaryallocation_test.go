@@ -1126,3 +1126,129 @@ func TestSummaryAllocationSetRange_AccumulateBy_Month(t *testing.T) {
 		}
 	}
 }
+
+func TestSummaryAllocationSetRange_NewAccumulation_WithNilEntries(t *testing.T) {
+	yesterday := time.Now().UTC().Truncate(day).Add(-day)
+	today := time.Now().UTC().Truncate(day)
+
+	t.Run("leading nil entries are skipped and non-nil sets accumulate", func(t *testing.T) {
+		sas1 := NewMockUnitSummaryAllocationSet(yesterday, day)
+		sas1.Insert(NewMockUnitSummaryAllocation("", yesterday, day, nil))
+		sas2 := NewMockUnitSummaryAllocationSet(today, day)
+		sas2.Insert(NewMockUnitSummaryAllocation("", today, day, nil))
+
+		sasr := &SummaryAllocationSetRange{
+			SummaryAllocationSets: []*SummaryAllocationSet{nil, sas1, nil, sas2},
+		}
+
+		result, err := sasr.newAccumulation()
+		if err != nil {
+			t.Fatalf("unexpected error calling newAccumulation: %v", err)
+		}
+		if result == nil {
+			t.Fatalf("expected non-nil accumulated SummaryAllocationSet")
+		}
+
+		const key = "cluster1/namespace1/pod1/container1"
+		alloc, ok := result.SummaryAllocations[key]
+		if !ok {
+			t.Fatalf("expected summary allocation %q in result", key)
+		}
+		if alloc.Minutes() != 2880.0 {
+			t.Errorf("expected %f minutes; got %f", 2880.0, alloc.Minutes())
+		}
+		if sas1.SummaryAllocations[key].Minutes() != 1440.0 {
+			t.Errorf("expected original sas1 minutes to remain 1440.0; got %f", sas1.SummaryAllocations[key].Minutes())
+		}
+
+		accRange, err := sasr.Accumulate(AccumulateOptionAll)
+		if err != nil {
+			t.Fatalf("unexpected error calling Accumulate(AccumulateOptionAll): %v", err)
+		}
+		if len(accRange.SummaryAllocationSets) != 1 {
+			t.Fatalf("expected 1 accumulated set; got %d", len(accRange.SummaryAllocationSets))
+		}
+		if got := accRange.SummaryAllocationSets[0].SummaryAllocations[key].Minutes(); got != 2880.0 {
+			t.Errorf("expected accumulated range minutes %f; got %f", 2880.0, got)
+		}
+	})
+
+	t.Run("all nil entries return nil without panicking", func(t *testing.T) {
+		sasr := &SummaryAllocationSetRange{
+			SummaryAllocationSets: []*SummaryAllocationSet{nil, nil},
+		}
+
+		result, err := sasr.newAccumulation()
+		if err != nil {
+			t.Fatalf("unexpected error calling newAccumulation: %v", err)
+		}
+		if result != nil {
+			t.Fatalf("expected nil result for all-nil SummaryAllocationSets; got %+v", result)
+		}
+
+		accRange, err := sasr.Accumulate(AccumulateOptionAll)
+		if err != nil {
+			t.Fatalf("unexpected error calling Accumulate(AccumulateOptionAll): %v", err)
+		}
+		if len(accRange.SummaryAllocationSets) != 0 {
+			t.Fatalf("expected empty accumulated range for all-nil entries; got %d sets", len(accRange.SummaryAllocationSets))
+		}
+	})
+
+	hourStart := today
+	hourEnd := today.Add(time.Hour)
+	expectedHourWindow := NewClosedWindow(hourStart, hourEnd)
+
+	for _, tc := range []struct {
+		name string
+		sets func(empty *SummaryAllocationSet) []*SummaryAllocationSet
+	}{
+		{
+			name: "leading nil preserves valid empty summary window",
+			sets: func(empty *SummaryAllocationSet) []*SummaryAllocationSet {
+				return []*SummaryAllocationSet{nil, empty}
+			},
+		},
+		{
+			name: "trailing nil preserves valid empty summary window",
+			sets: func(empty *SummaryAllocationSet) []*SummaryAllocationSet {
+				return []*SummaryAllocationSet{empty, nil}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			emptySet := NewMockUnitSummaryAllocationSet(hourStart, time.Hour)
+			sasr := &SummaryAllocationSetRange{
+				SummaryAllocationSets: tc.sets(emptySet),
+			}
+
+			result, err := sasr.newAccumulation()
+			if err != nil {
+				t.Fatalf("unexpected error calling newAccumulation: %v", err)
+			}
+			if result == nil {
+				t.Fatalf("expected non-nil SummaryAllocationSet preserving empty window")
+			}
+			if !result.Window.Equal(expectedHourWindow) {
+				t.Errorf("expected window %s; got %s", expectedHourWindow, result.Window)
+			}
+			if len(result.SummaryAllocations) != 0 {
+				t.Errorf("expected 0 allocations; got %d", len(result.SummaryAllocations))
+			}
+
+			accRange, err := sasr.Accumulate(AccumulateOptionAll)
+			if err != nil {
+				t.Fatalf("unexpected error calling Accumulate(AccumulateOptionAll): %v", err)
+			}
+			if len(accRange.SummaryAllocationSets) != 1 {
+				t.Fatalf("expected 1 accumulated set; got %d", len(accRange.SummaryAllocationSets))
+			}
+			if accRange.Step != time.Hour {
+				t.Errorf("expected step %s; got %s", time.Hour, accRange.Step)
+			}
+			if !accRange.Window.Equal(expectedHourWindow) {
+				t.Errorf("expected accumulated range window %s; got %s", expectedHourWindow, accRange.Window)
+			}
+		})
+	}
+}
