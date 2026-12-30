@@ -233,6 +233,29 @@ func StartExportWorker(ctx context.Context, model costmodel.AllocationModel) err
 	return nil
 }
 
+// maxMCPRequestBodyBytes caps an MCP request body. Decoded JSON can take many
+// times its wire size, and 64 KiB still fits a typical filter of the longest
+// accepted length.
+const maxMCPRequestBodyBytes = 64 << 10
+
+type mcpHTTPContextKey struct{}
+
+// cancelWithHTTPRequest ends a handler when the HTTP request that carried it
+// ends. In stateless mode a cancel notification reaches a different temporary
+// session, and the SDK detaches the handler's context from the request.
+func cancelWithHTTPRequest(next mcp_sdk.MethodHandler) mcp_sdk.MethodHandler {
+	return func(ctx context.Context, method string, req mcp_sdk.Request) (mcp_sdk.Result, error) {
+		if httpCtx, ok := ctx.Value(mcpHTTPContextKey{}).(context.Context); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(httpCtx, cancel)
+			defer stop()
+		}
+		return next(ctx, method, req)
+	}
+}
+
 // StartMCPServer starts the MCP server as a background service
 func StartMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCostQuerier cloudcost.Querier) error {
 	addr := fmt.Sprintf(":%d", env.GetMCPHTTPPort())
@@ -403,22 +426,28 @@ func startMCPServer(ctx context.Context, accesses *costmodel.Accesses, cloudCost
 		Description: "Retrieves resource efficiency metrics with rightsizing recommendations and cost savings analysis. Computes CPU and memory efficiency (usage/request ratio), provides recommended resource requests, and calculates potential cost savings. Optional buffer_multiplier parameter (default: 1.2 for 20% headroom) can be set to values like 1.4 for 40% headroom.",
 	}, handleEfficiency)
 
+	sdkServer.AddReceivingMiddleware(cancelWithHTTPRequest)
+
 	// Create HTTP handler
 	handler := mcp_sdk.NewStreamableHTTPHandler(func(r *http.Request) *mcp_sdk.Server {
 		return sdkServer
 	}, &mcp_sdk.StreamableHTTPOptions{
 		JSONResponse: true,
+		// Sessions would otherwise be held until the client deletes them. The
+		// tools are plain request and reply, so none is needed.
+		Stateless: true,
 	})
 
 	// Add logging middleware
 	loggingHandler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		log.Debugf("MCP HTTP request: %s %s from %s", req.Method, req.URL.Path, req.RemoteAddr)
-		req.Body = http.MaxBytesReader(w, req.Body, apiutil.MaxRequestBodyBytes)
-		handler.ServeHTTP(w, req)
+		req.Body = http.MaxBytesReader(w, req.Body, maxMCPRequestBodyBytes)
+		ctx := context.WithValue(req.Context(), mcpHTTPContextKey{}, req.Context())
+		handler.ServeHTTP(w, req.WithContext(ctx))
 	})
 
 	server := httpserver.NewServer("", loggingHandler)
-	// The MCP transport can hold a server-sent-events stream open, which a write deadline would cut.
+	// A tool call can run a long query before it replies, which a write deadline would cut off.
 	server.WriteTimeout = 0
 
 	// Start server in a goroutine
