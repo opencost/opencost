@@ -147,8 +147,16 @@ func (c *Calculator) calculateMultiplierSplit(m *InferenceCost) {
 		multiplier = defaultOutputTokenCostMultiplier
 	}
 
+	// With every prompt token served from cache and nothing generated, the
+	// effective count leaves nothing to split the cost over. Input is the only
+	// work done in the window, so it takes the whole cost.
+	inputTokens := m.EffectiveInputTokens
+	if inputTokens == 0 && m.GenerationTokens == 0 {
+		inputTokens = m.PromptTokens
+	}
+
 	// weightedTokens based on effective input tokens (cache-corrected).
-	weightedTokens := m.EffectiveInputTokens + m.GenerationTokens*multiplier
+	weightedTokens := inputTokens + m.GenerationTokens*multiplier
 	if weightedTokens == 0 {
 		return
 	}
@@ -163,7 +171,7 @@ func (c *Calculator) calculateMultiplierSplit(m *InferenceCost) {
 
 		inputCostPerToken := totalCost / weightedTokens
 
-		inputCost := inputCostPerToken * m.EffectiveInputTokens
+		inputCost := inputCostPerToken * inputTokens
 		outputCost := inputCostPerToken * multiplier * m.GenerationTokens
 
 		m.InputCost[basis] = inputCost

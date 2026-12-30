@@ -103,20 +103,29 @@ func (e *Exporter) Export(metrics []*InferenceCost) {
 				m.Properties.ModelName, version, m.Properties.Namespace, basisStr, workloadType,
 			).Set(hourlyCost)
 
+			// Cost per token is undefined when no tokens were processed. Leave the
+			// series out rather than export 0, which would make the model look free.
+
 			// Blended cost (no phase label)
-			e.costPerMillionTokens.WithLabelValues(
-				m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "", "", workloadType,
-			).Set(m.CostPerMillionTokens[basis])
+			if m.TotalTokens > 0 {
+				e.costPerMillionTokens.WithLabelValues(
+					m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "", "", workloadType,
+				).Set(m.CostPerMillionTokens[basis])
+			}
 
 			// Input cost (phase=prompt)
-			e.costPerMillionTokens.WithLabelValues(
-				m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "prompt", method, workloadType,
-			).Set(m.InputCostPerMillionTokens[basis])
+			if m.PromptTokens > 0 {
+				e.costPerMillionTokens.WithLabelValues(
+					m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "prompt", method, workloadType,
+				).Set(m.InputCostPerMillionTokens[basis])
+			}
 
 			// Output cost (phase=generation)
-			e.costPerMillionTokens.WithLabelValues(
-				m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "generation", method, workloadType,
-			).Set(m.OutputCostPerMillionTokens[basis])
+			if m.GenerationTokens > 0 {
+				e.costPerMillionTokens.WithLabelValues(
+					m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "generation", method, workloadType,
+				).Set(m.OutputCostPerMillionTokens[basis])
+			}
 		}
 
 		e.cacheSavingsFraction.WithLabelValues(

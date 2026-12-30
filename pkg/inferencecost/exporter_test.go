@@ -1,6 +1,7 @@
 package inferencecost
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,7 @@ func sampleMetric(method AllocationMethod) *InferenceCost {
 		AllocationTotalCost:  4.0,
 		UsageTotalCost:       1.0,
 		TotalTokens:          1_000_000,
+		PromptTokens:         800_000,
 		EffectiveInputTokens: 800_000,
 		GenerationTokens:     200_000,
 		AllocationMethod:     method,
@@ -267,5 +269,81 @@ func TestExporter_Values(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestExporter_CostPerMillionTokensRequiresTokens verifies that a cost per
+// token is only exported when tokens were processed. Without tokens the rate is
+// undefined, and exporting 0 would make an idle model look free.
+func TestExporter_CostPerMillionTokensRequiresTokens(t *testing.T) {
+	tests := []struct {
+		name             string
+		promptTokens     float64
+		cachedTokens     float64
+		generationTokens float64
+		wantPhases       []string
+	}{
+		{name: "idle window", wantPhases: nil},
+		{name: "prompt tokens only", promptTokens: 1000, wantPhases: []string{"", "prompt"}},
+		{name: "prompt tokens only, all cached", promptTokens: 1000, cachedTokens: 1000, wantPhases: []string{"", "prompt"}},
+		{name: "generation tokens only", generationTokens: 1000, wantPhases: []string{"", "generation"}},
+		{name: "both", promptTokens: 1000, generationTokens: 1000, wantPhases: []string{"", "generation", "prompt"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, reg := newTestExporter(t)
+			// Export a busy window first: its series must not outlive it.
+			e.Export([]*InferenceCost{sampleMetric(AllocationMethodMultiplier)})
+
+			ic := sampleMetric("")
+			ic.PromptTokens = tt.promptTokens
+			ic.CachedTokens = tt.cachedTokens
+			ic.EffectiveInputTokens = tt.promptTokens - tt.cachedTokens
+			ic.GenerationTokens = tt.generationTokens
+			ic.TotalTokens = tt.promptTokens + tt.generationTokens
+			NewCalculator(&Config{AllocationMode: AllocationModeMultiplier}).CalculateCosts([]*InferenceCost{ic})
+			e.Export([]*InferenceCost{ic})
+
+			mfs, err := reg.Gather()
+			if err != nil {
+				t.Fatalf("gather: %v", err)
+			}
+			phases := map[string][]string{}
+			hourly := map[string]float64{}
+			for _, mf := range mfs {
+				for _, m := range mf.GetMetric() {
+					labels := map[string]string{}
+					for _, lp := range m.GetLabel() {
+						labels[lp.GetName()] = lp.GetValue()
+					}
+					basis := labels["cost_basis"]
+					switch mf.GetName() {
+					case "llm_cost_per_million_tokens":
+						phases[basis] = append(phases[basis], labels["phase"])
+						if m.GetGauge().GetValue() <= 0 {
+							t.Errorf("basis=%s phase=%q: exported %f for a model with a cost", basis, labels["phase"], m.GetGauge().GetValue())
+						}
+					case "llm_total_hourly_cost":
+						hourly[basis] = m.GetGauge().GetValue()
+					}
+				}
+			}
+
+			for _, basis := range []CostBasis{CostBasisUsage, CostBasisAllocation} {
+				got := phases[string(basis)]
+				slices.Sort(got)
+				if !slices.Equal(got, tt.wantPhases) {
+					t.Errorf("basis=%s: got phases %q, want %q", basis, got, tt.wantPhases)
+				}
+				// The hourly cost is known even when no tokens were processed.
+				if _, ok := hourly[string(basis)]; !ok {
+					t.Errorf("basis=%s: llm_total_hourly_cost missing", basis)
+				}
+			}
+			if !floatEq(hourly[string(CostBasisAllocation)], 4.0) {
+				t.Errorf("allocation hourly cost: got %f, want 4", hourly[string(CostBasisAllocation)])
+			}
+		})
 	}
 }

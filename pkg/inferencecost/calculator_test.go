@@ -372,6 +372,40 @@ func TestCalculator_MultiplierFallback_ZeroTokens(t *testing.T) {
 	}
 }
 
+// TestCalculator_MultiplierFallback_FullyCachedPromptOnly verifies that input
+// takes the whole cost when every prompt token was a cache hit and nothing was
+// generated. Compute-time mode ends up here too: with no output there is no
+// decode time, so it falls back to the multiplier.
+func TestCalculator_MultiplierFallback_FullyCachedPromptOnly(t *testing.T) {
+	for _, mode := range []string{AllocationModeMultiplier, AllocationModeComputeTime} {
+		t.Run(mode, func(t *testing.T) {
+			m := &InferenceCost{
+				AllocationTotalCost:  4.0,
+				UsageTotalCost:       1.0,
+				TotalTokens:          1000,
+				PromptTokens:         1000,
+				CachedTokens:         1000,
+				EffectiveInputTokens: 0,
+				InputProcessingTime:  5,
+			}
+			NewCalculator(&Config{AllocationMode: mode}).CalculateCosts([]*InferenceCost{m})
+
+			for basis, total := range map[CostBasis]float64{CostBasisUsage: 1.0, CostBasisAllocation: 4.0} {
+				if !floatEq(m.InputCost[basis], total) {
+					t.Errorf("basis=%s input cost want %f got %f", basis, total, m.InputCost[basis])
+				}
+				if !floatEq(m.OutputCost[basis], 0) {
+					t.Errorf("basis=%s output cost want 0 got %f", basis, m.OutputCost[basis])
+				}
+				want := total / 1000 * 1_000_000
+				if !floatEq(m.InputCostPerMillionTokens[basis], want) {
+					t.Errorf("basis=%s input rate want %f got %f", basis, want, m.InputCostPerMillionTokens[basis])
+				}
+			}
+		})
+	}
+}
+
 func TestCalculator_IncompleteTimingData_FallsBackToMultiplier(t *testing.T) {
 	cfg := &Config{
 		AllocationMode:            AllocationModeComputeTime,

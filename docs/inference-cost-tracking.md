@@ -94,6 +94,8 @@ The `phase` label distinguishes between:
 - `prompt` — Input/prompt token cost
 - `generation` — Output/generation token cost
 
+A series is only exported when tokens of that kind were processed in the window. A model with no tokens has no `llm_cost_per_million_tokens` series, because its cost per token is undefined; its cost still appears in `llm_total_hourly_cost`.
+
 The `allocation_method` label (present only when `phase` is set) indicates how the input/output split was calculated:
 
 | Value | Meaning |
@@ -101,7 +103,7 @@ The `allocation_method` label (present only when `phase` is set) indicates how t
 | `compute_time` | Cost split proportionally by vLLM prefill/decode time. KV cache utilization is reported separately in `llm_cache_savings_fraction`. |
 | `prefix_caching_off` | Same time-based split but prefix caching is explicitly disabled on the vLLM instance — `llm_cache_savings_fraction` will be zero by configuration. |
 | `multiplier` | Fixed output/input cost ratio (vLLM timing metrics unavailable; default ratio 2.5×). |
-| *(empty)* | No tokens processed or total cost is zero (allocation join failed — see [Labeling Requirements](#labeling-requirements)). |
+| *(empty)* | Total cost is zero (allocation join failed — see [Labeling Requirements](#labeling-requirements)). |
 
 ```promql
 # Current blended cost per 1M tokens
@@ -346,7 +348,7 @@ OpenCost uses **compute-time based allocation** by default:
 
 `cacheSavingsFraction` is sourced directly from `vllm:prefix_cache_hits_total`, which reports cached **tokens** (not blocks). It is non-zero when cache hits were recorded in the window and the metric is available. `vllm:cache_config_info` is queried separately, but only to detect whether prefix caching is explicitly disabled — not for any arithmetic.
 
-**Fallback**: if [vLLM](https://vllm.ai/) timing metrics are unavailable, the Calculator falls back to a fixed multiplier (default 2.5×: output tokens cost 2.5× input tokens).
+**Fallback**: if [vLLM](https://vllm.ai/) timing metrics are unavailable, the Calculator falls back to a fixed multiplier (default 2.5×: output tokens cost 2.5× input tokens). If every prompt token was a cache hit and nothing was generated, the whole cost goes to input.
 
 The `allocationMethod` field records which path was taken for each result (see [allocation_method values](#llm_input_cost_per_million_tokens)).
 
