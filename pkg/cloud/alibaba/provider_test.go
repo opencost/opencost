@@ -487,8 +487,8 @@ func TestProcessDescribePriceAndCreateAlibabaPricing(t *testing.T) {
 				}
 			})
 			pricingObj, err := processDescribePriceAndCreateAlibabaPricing(client, c.teststruct, signer, custom)
-			if err != nil && c.expectedError == nil {
-				t.Fatalf("Case name %s: got an error %s", c.name, err)
+			if (err != nil) != (c.expectedError != nil) {
+				t.Fatalf("Case name %s: got error %v, want error: %t", c.name, err, c.expectedError != nil)
 			}
 			if c.teststruct != nil {
 				if pricingObj == nil {
