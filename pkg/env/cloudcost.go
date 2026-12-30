@@ -19,9 +19,10 @@ const (
 	CloudCostRunWindowDaysEnvVar    = "CLOUD_COST_RUN_WINDOW_DAYS"
 	CloudCostPvRetentionEnvVar      = "CLOUD_COST_PV_RETENTION"
 
-	CustomCostEnvVarPrefix          = "CUSTOM_COST_"
-	CustomCostEnabledEnvVar         = "CUSTOM_COST_ENABLED"
-	CustomCostQueryWindowDaysEnvVar = "CUSTOM_COST_QUERY_WINDOW_DAYS"
+	CustomCostEnvVarPrefix           = "CUSTOM_COST_"
+	CustomCostEnabledEnvVar          = "CUSTOM_COST_ENABLED"
+	CustomCostQueryWindowDaysEnvVar  = "CUSTOM_COST_QUERY_WINDOW_DAYS"
+	CustomCostQueryWindowHoursEnvVar = "CUSTOM_COST_QUERY_WINDOW_HOURS"
 
 	PluginConfigDirEnvVar     = "PLUGIN_CONFIG_DIR"
 	PluginExecutableDirEnvVar = "PLUGIN_EXECUTABLE_DIR"
@@ -61,12 +62,24 @@ func GetCloudCost1dRetention() int {
 	return env.GetPrefixInt(CloudCostEnvVarPrefix, env.Resolution1dRetentionEnvVar, 30)
 }
 
+// GetCustomCostQueryWindowHours returns the number of hours each hourly custom cost query spans.
+// A value that is unset or not positive falls back to 1, so the ingestion loop always advances.
 func GetCustomCostQueryWindowHours() int {
-	return env.GetInt(CustomCostQueryWindowDaysEnvVar, 1)
+	n := env.GetInt(CustomCostQueryWindowHoursEnvVar, 1)
+	if n <= 0 {
+		return 1
+	}
+	return n
 }
 
+// GetCustomCostQueryWindowDays returns the number of days each daily custom cost query spans.
+// A value that is unset or not positive falls back to 7, so the ingestion loop always advances.
 func GetCustomCostQueryWindowDays() int {
-	return env.GetInt(CustomCostQueryWindowDaysEnvVar, 7)
+	n := env.GetInt(CustomCostQueryWindowDaysEnvVar, 7)
+	if n <= 0 {
+		return 7
+	}
+	return n
 }
 
 func GetCloudCostPvRetention() int {

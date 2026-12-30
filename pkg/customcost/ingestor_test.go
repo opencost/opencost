@@ -10,7 +10,42 @@ import (
 
 	"github.com/hashicorp/go-plugin"
 	"github.com/opencost/opencost/core/pkg/opencost"
+	"github.com/opencost/opencost/pkg/env"
 )
+
+func TestDefaultIngestorConfiguration_QueryWindows(t *testing.T) {
+	tests := []struct {
+		name      string
+		days      string
+		wantDaily time.Duration
+	}{
+		{
+			name:      "Ensure a positive CUSTOM_COST_QUERY_WINDOW_DAYS sets the daily window",
+			days:      "14",
+			wantDaily: 14 * 24 * time.Hour,
+		},
+		{
+			name:      "Ensure a zero CUSTOM_COST_QUERY_WINDOW_DAYS leaves a positive daily window",
+			days:      "0",
+			wantDaily: 7 * 24 * time.Hour,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(env.CustomCostQueryWindowDaysEnvVar, tt.days)
+			t.Setenv(env.CustomCostQueryWindowHoursEnvVar, "")
+
+			config := DefaultIngestorConfiguration()
+
+			if config.HourlyQueryWindow != time.Hour {
+				t.Errorf("HourlyQueryWindow = %v, want %v", config.HourlyQueryWindow, time.Hour)
+			}
+			if config.DailyQueryWindow != tt.wantDaily {
+				t.Errorf("DailyQueryWindow = %v, want %v", config.DailyQueryWindow, tt.wantDaily)
+			}
+		})
+	}
+}
 
 func TestIngestor_Stop_KillsPluginProcesses(t *testing.T) {
 	cmd := exec.Command("sleep", "60")
