@@ -237,12 +237,26 @@ func parseFilter(s string) ([]filterSpec, error) {
 	if s == "" {
 		return nil, nil
 	}
-	// "+" is the documented AND separator. HTTP clients that URL-encode query
-	// strings may transmit "+" as "%2B" (preserved) or as a literal "+" which
-	// some frameworks decode to a space before the handler sees it. Split on
-	// both to handle either case.
-	s = strings.ReplaceAll(s, " ", "+")
-	terms := strings.Split(s, "+")
+	// A literal + in the query decodes to a space, while %2B decodes to +.
+	// Both separate terms only outside double-quoted values.
+	var terms []string
+	start := 0
+	quoted := false
+	for i, r := range s {
+		switch r {
+		case '"':
+			quoted = !quoted
+		case '+', ' ':
+			if !quoted {
+				terms = append(terms, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	if quoted {
+		return nil, fmt.Errorf("unterminated quote in filter")
+	}
+	terms = append(terms, s[start:])
 	specs := make([]filterSpec, 0, len(terms))
 	for _, term := range terms {
 		term = strings.TrimSpace(term)
