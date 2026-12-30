@@ -1054,3 +1054,56 @@ func TestCollector_CombineMetrics_IncludesTimingOnlyKeysInUnion(t *testing.T) {
 		t.Errorf("CachedTokens want 2 got %f", m.CachedTokens)
 	}
 }
+
+func TestDisabledPrefixCacheDoesNotReduceInputCostOrInflateSavings(t *testing.T) {
+	cfg := baseConfig()
+	cfg.OutputTokenCostMultiplier = 2
+	c := &Collector{config: cfg}
+	start := time.Unix(0, 0).UTC()
+	end := start.Add(time.Hour)
+	// Both models report hits, but only one explicitly disables prefix caching.
+	metrics := c.combineMetrics(
+		map[string]*allocationResult{"off:prod": {allocationTotalCost: 4}, "unknown:prod": {allocationTotalCost: 4}},
+		map[string]float64{"off:prod": 100, "unknown:prod": 100},
+		map[string]float64{"off:prod": 50, "unknown:prod": 50},
+		nil, nil,
+		map[string]float64{"off:prod": 80, "unknown:prod": 40},
+		map[string]*cacheConfig{"off:prod": {prefixCachingEnabled: false}},
+		start, end)
+	if len(metrics) != 2 {
+		t.Fatalf("got %d models, want 2", len(metrics))
+	}
+	NewCalculator(cfg).CalculateCosts(metrics)
+	set := newInferenceCostSet(makeWindow(start, end))
+	for _, m := range metrics {
+		if m.Properties.ModelName == "off" {
+			if m.CachedTokens != 80 {
+				t.Errorf("raw cached tokens = %v, want 80", m.CachedTokens)
+			}
+			// 100 prompt tokens and 50 generation tokens at 2x split the cost evenly.
+			if got := m.InputCost[CostBasisAllocation]; !floatEq(got, 2) {
+				t.Errorf("input cost = %v, want 2", got)
+			}
+		}
+		set.InferenceCosts[m.Properties.ModelName] = newInferenceCostResponse(m, CostBasisAllocation, set.Window)
+	}
+	if set.InferenceCosts["off"] == nil || set.InferenceCosts["unknown"] == nil {
+		t.Fatal("missing model response")
+	}
+	if got := set.InferenceCosts["unknown"].CacheSavingsFraction; !floatEq(got, 0.4) {
+		t.Errorf("cache savings without config = %v, want 0.4", got)
+	}
+	if err := set.aggregate([]string{"namespace"}); err != nil {
+		t.Fatal(err)
+	}
+	prod := set.InferenceCosts["prod"]
+	if prod == nil {
+		t.Fatal("missing prod aggregate")
+	}
+	if !floatEq(prod.TotalCost, 8) {
+		t.Errorf("total cost = %v, want 8", prod.TotalCost)
+	}
+	if got := prod.CacheSavingsFraction; !floatEq(got, 0.2) {
+		t.Errorf("aggregate cache savings = %v, want 40/200", got)
+	}
+}

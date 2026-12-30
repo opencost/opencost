@@ -128,7 +128,7 @@ func newInferenceCostResponse(ic *InferenceCost, basis CostBasis, win opencost.W
 		InputCostPerMillionTokens:  icpmt,
 		OutputCostPerMillionTokens: ocpmt,
 		CacheSavingsFraction:       ic.CacheSavingsFraction,
-		cachedTokens:               ic.CachedTokens,
+		cachedTokens:               ic.cachedTokensForAccounting(),
 		AllocationMethod:           ic.AllocationMethod,
 	}
 }

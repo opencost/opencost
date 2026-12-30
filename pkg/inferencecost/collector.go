@@ -603,7 +603,7 @@ func (c *Collector) combineMetrics(
 		}
 
 		ic.TotalTokens = ic.PromptTokens + ic.GenerationTokens
-		ic.EffectiveInputTokens = ic.PromptTokens - ic.CachedTokens
+		ic.EffectiveInputTokens = ic.PromptTokens - ic.cachedTokensForAccounting()
 		if ic.EffectiveInputTokens < 0 {
 			ic.EffectiveInputTokens = 0
 		}
