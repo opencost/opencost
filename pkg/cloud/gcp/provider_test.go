@@ -1283,6 +1283,65 @@ func TestGCP_parsePagesWithClient_Pagination(t *testing.T) {
 	}
 }
 
+// Google lists flex-start prices as OnDemand too. An on-demand node keeps the on-demand price, wherever they are in the list.
+func TestGCP_parsePagesWithClient_SkipsFlexStartPrices(t *testing.T) {
+	sku := func(desc, group, units string, nanos int) string {
+		return fmt.Sprintf(`{"description":%q,"category":{"resourceGroup":%q,"usageType":"OnDemand"},"serviceRegions":["europe-west4"],"pricingInfo":[{"pricingExpression":{"tieredRates":[{"unitPrice":{"units":%q,"nanos":%d}}]}}]}`, desc, group, units, nanos)
+	}
+	// Google's prices of 2026-12-28
+	onDemand := strings.Join([]string{
+		sku("Nvidia Tesla A100 GPU running in Netherlands", "GPU", "2", 933908000),
+		sku("Nvidia Tesla A100 80GB GPU running in Netherlands", "GPU", "4", 325209000),
+		sku("N1 Predefined Instance Core running in Netherlands", "N1Standard", "0", 34802000),
+		sku("N1 Predefined Instance Ram running in Netherlands", "N1Standard", "0", 4664000),
+	}, ",")
+	flexStart := strings.Join([]string{
+		sku("Nvidia Tesla A100 GPU attached to DWS Defined Duration VMs running in Netherlands", "GPU", "1", 936378800),
+		sku("Nvidia Tesla A100 80GB GPU attached to DWS Defined Duration VMs running in Netherlands", "GPU", "2", 215437600),
+		sku("DWS Defined Duration N1 Predefined Core running in Netherlands", "N1Standard", "0", 33191550),
+		sku("DWS Defined Duration N1 Predefined Ram running in Netherlands", "N1Standard", "0", 4448850),
+	}, ",")
+
+	inputKeys := map[string]models.Key{}
+	for machineType, gpu := range map[string]string{"a2-highgpu-1g": "nvidia-tesla-a100", "a2-ultragpu-1g": "nvidia-a100-80gb", "n1-standard-8": ""} {
+		labels := map[string]string{"topology.kubernetes.io/region": "europe-west4", "node.kubernetes.io/instance-type": machineType}
+		if gpu != "" {
+			labels[GKE_GPU_TAG] = gpu
+		}
+		key := &gcpKey{Labels: labels}
+		inputKeys[key.Features()] = key
+	}
+
+	for name, pages := range map[string][]string{
+		"flex-start on the first page":  {flexStart, onDemand},
+		"flex-start on the second page": {onDemand, flexStart},
+		"flex-start first on one page":  {flexStart + "," + onDemand},
+		"flex-start last on one page":   {onDemand + "," + flexStart},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page, next := 0, ""
+				if r.URL.Query().Get("pageToken") != "" {
+					page = 1
+				} else if len(pages) > 1 {
+					next = "second"
+				}
+				fmt.Fprintf(w, `{"skus":[%s],"nextPageToken":%q}`, pages[page], next)
+			}))
+			defer srv.Close()
+
+			got, err := (&GCP{}).parsePagesWithClient(srv.Client(), srv.URL+"?currencyCode=USD", inputKeys, map[string]models.PVKey{})
+			if err != nil {
+				t.Fatalf("parsePagesWithClient: %v", err)
+			}
+			assert.Equal(t, "2.933908", got["europe-west4,a2highgpu,ondemand,gpu"].Node.GPUCost)
+			assert.Equal(t, "4.325209", got["europe-west4,a2ultragpu,ondemand,gpu"].Node.GPUCost)
+			assert.Equal(t, "0.034802", got["europe-west4,n1standard,ondemand"].Node.VCPUCost)
+			assert.Equal(t, "0.004664000000000001", got["europe-west4,n1standard,ondemand"].Node.RAMCost)
+		})
+	}
+}
+
 func TestGCP_DownloadPricingData(t *testing.T) {
 	gcp := &GCP{
 		Config: &mockConfig{},
