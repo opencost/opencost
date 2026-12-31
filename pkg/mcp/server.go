@@ -886,7 +886,7 @@ func (s *MCPServer) QueryCloudCosts(ctx context.Context, query *OpenCostQueryReq
 
 	// Normalize and validate aggregate properties like the cloud cost API.
 	for i, aggBy := range request.AggregateBy {
-		prop, err := opencost.ParseCloudCostProperty(aggBy)
+		prop, err := opencost.ParseCloudCostProperty(strings.TrimSpace(aggBy))
 		if err != nil {
 			return nil, fmt.Errorf("invalid 'aggregate' parameter: %w", err)
 		}
