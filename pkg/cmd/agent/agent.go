@@ -128,6 +128,10 @@ func Execute(opts *AgentOpts) error {
 		log.Fatalf("Failed to create Prometheus data source: %s", fatalErr)
 		panic(fatalErr)
 	}
+	if err != nil {
+		log.Fatalf("Failed to create Prometheus data source after %d attempts: %s", maxRetries, err)
+		panic(err)
+	}
 
 	// Append the pricing config watcher
 	installNamespace := env.GetOpencostNamespace()

@@ -83,3 +83,26 @@ func TestAllErrorsFor(t *testing.T) {
 		return
 	}
 }
+
+func TestIsRetryable(t *testing.T) {
+	retryErr := NewHelpRetryError(errors.New("prometheus at http://prometheus:9090 is not running"))
+
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "HelpRetryError", err: retryErr, want: true},
+		{name: "wrapped HelpRetryError", err: fmt.Errorf("creating data source: %w", retryErr), want: true},
+		{name: "other error", err: errors.New("invalid configuration"), want: false},
+		{name: "error that wraps another error", err: fmt.Errorf("creating data source: %w", errors.New("invalid configuration")), want: false},
+		{name: "nil", err: nil, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsRetryable(tc.err); got != tc.want {
+				t.Errorf("IsRetryable(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}

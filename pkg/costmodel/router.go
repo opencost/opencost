@@ -527,7 +527,7 @@ func Initialize(router *httprouter.Router, additionalConfigWatchers ...*watcher.
 		}
 	}
 
-	dataSource, _ := retry.Retry(
+	dataSource, err := retry.Retry(
 		ctx,
 		fn,
 		maxRetries,
@@ -537,6 +537,10 @@ func Initialize(router *httprouter.Router, additionalConfigWatchers ...*watcher.
 	if fatalErr != nil {
 		log.Fatalf("Failed to create Prometheus data source: %s", fatalErr)
 		panic(fatalErr)
+	}
+	if err != nil {
+		log.Fatalf("Failed to create data source after %d attempts: %s", maxRetries, err)
+		panic(err)
 	}
 
 	clusterMap := dataSource.ClusterMap()
