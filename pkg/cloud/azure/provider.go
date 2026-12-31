@@ -792,6 +792,16 @@ func getConfigSource(envVarName, envValue, defaultSource string) string {
 	return defaultSource
 }
 
+// pricingCurrency returns the currency to request prices in: AZURE_CURRENCY if
+// it is set, otherwise the currency from config. The rate card and the retail
+// prices fallback must use the same one, because their prices are added up.
+func pricingCurrency(config *models.CustomPricing) string {
+	if currency := env.GetAzureCurrency(); currency != "" {
+		return currency
+	}
+	return config.CurrencyCode
+}
+
 func transformMachineType(subCategory string, mt []string) []string {
 	switch {
 	case strings.Contains(subCategory, "Basic"):
@@ -890,11 +900,7 @@ func (az *Azure) DownloadPricingData() error {
 	// Check for Azure rate card filter environment variables with backward compatibility
 	locale := env.GetAzureLocale() // Defaults to "en-US"
 
-	envCurrency := env.GetAzureCurrency()
-	currency := config.CurrencyCode // Use config default
-	if envCurrency != "" {
-		currency = envCurrency // Override with environment variable if provided
-	}
+	currency := pricingCurrency(config)
 
 	envRegionInfo := env.GetAzureRegionInfo()
 	regionInfo := config.AzureBillingRegion // Use config default
@@ -905,7 +911,7 @@ func (az *Azure) DownloadPricingData() error {
 	// Debug logging for rate card configuration
 	log.Debugf("Azure rate card configuration: locale=%s (source: %s), currency=%s (source: %s), regionInfo=%s (source: %s)",
 		locale, getConfigSource("AZURE_LOCALE", locale, "en-US"),
-		currency, getConfigSource("AZURE_CURRENCY", envCurrency, "config"),
+		currency, getConfigSource("AZURE_CURRENCY", env.GetAzureCurrency(), "config"),
 		regionInfo, getConfigSource("AZURE_REGION_INFO", envRegionInfo, "config"))
 
 	// Load the service provider keys
@@ -1401,7 +1407,7 @@ func (az *Azure) NodePricing(key models.Key) (*models.Node, models.PricingMetada
 		}
 	}
 
-	cost, err := getRetailPrice(region, instance, config.CurrencyCode, isSpot, isWindows)
+	cost, err := getRetailPrice(region, instance, pricingCurrency(config), isSpot, isWindows)
 
 	if err != nil {
 		log.DedupedWarningf(5, "failed to retrieve retail pricing: %s", err)

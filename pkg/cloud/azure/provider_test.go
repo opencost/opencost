@@ -6,13 +6,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/services/compute/mgmt/2021-11-01/compute"
 	"github.com/Azure/azure-sdk-for-go/services/preview/commerce/mgmt/2015-06-01-preview/commerce"
 	"github.com/stretchr/testify/require"
+	v1 "k8s.io/api/core/v1"
 
 	"github.com/opencost/opencost/core/pkg/util/mathutil"
+	"github.com/opencost/opencost/pkg/cloud/httputil"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
 )
@@ -1244,6 +1247,63 @@ func TestAzureRefreshCustomPricingNilNode(t *testing.T) {
 	}
 	if err := az.RefreshCustomPricing(); err != nil {
 		t.Fatalf("RefreshCustomPricing() unexpected error: %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNodePricingRetailFallbackCurrency(t *testing.T) {
+	const retailPayload = `{"Items":[
+		{"skuName":"D2s v3","productName":"Virtual Machines DSv3 Series","retailPrice":0.1},
+		{"skuName":"D2s v3 Spot","productName":"Virtual Machines DSv3 Series","retailPrice":0.02}
+	]}`
+
+	cases := map[string]struct {
+		envCurrency    string
+		configCurrency string
+		spot           bool
+		wantCurrency   string
+		wantCost       string
+	}{
+		"spot node uses AZURE_CURRENCY":                {envCurrency: "EUR", spot: true, wantCurrency: "'EUR'", wantCost: "0.020000"},
+		"on-demand node uses AZURE_CURRENCY":           {envCurrency: "EUR", wantCurrency: "'EUR'", wantCost: "0.100000"},
+		"AZURE_CURRENCY overrides the config currency": {envCurrency: "EUR", configCurrency: "GBP", spot: true, wantCurrency: "'EUR'", wantCost: "0.020000"},
+		"config currency without AZURE_CURRENCY":       {configCurrency: "GBP", spot: true, wantCurrency: "'GBP'", wantCost: "0.020000"},
+		"USD by default":                               {spot: true, wantCurrency: "'USD'", wantCost: "0.020000"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("AZURE_CURRENCY", tc.envCurrency)
+
+			var gotCurrencies []string
+			client := httputil.BoundedClient()
+			previous := client.Transport
+			client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				gotCurrencies = append(gotCurrencies, r.URL.Query().Get("currencyCode"))
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(retailPayload)),
+				}, nil
+			})
+			t.Cleanup(func() { client.Transport = previous })
+
+			labels := map[string]string{
+				v1.LabelTopologyRegion:     "westeurope",
+				v1.LabelInstanceTypeStable: "Standard_D2s_v3",
+			}
+			if tc.spot {
+				labels[defaultSpotLabel] = defaultSpotLabelValue
+			}
+			az := &Azure{Config: &azureMockConfig{customPricing: &models.CustomPricing{CurrencyCode: tc.configCurrency}}}
+
+			node, _, err := az.NodePricing(&azureKey{Labels: labels})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantCost, node.Cost)
+			require.Equal(t, []string{tc.wantCurrency}, gotCurrencies)
+		})
 	}
 }
 
