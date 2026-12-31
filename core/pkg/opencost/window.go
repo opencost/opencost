@@ -21,7 +21,7 @@ var (
 	offesetRegex        = regexp.MustCompile(`^(\+|-)(\d\d):(\d\d)$`)
 	rfc3339             = `\d\d\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ`
 	rfcRegex            = regexp.MustCompile(fmt.Sprintf(`^(%s),(%s)$`, rfc3339, rfc3339))
-	timestampPairRegex  = regexp.MustCompile(`^(\d+)[,|-](\d+)$`)
+	timestampPairRegex  = regexp.MustCompile(`^(\d+)[,-](\d+)$`)
 
 	utcOffsetLock sync.Mutex
 	utcOffsetDur  *time.Duration
