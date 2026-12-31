@@ -46,13 +46,43 @@ func utcOffset() time.Duration {
 	return *utcOffsetDur
 }
 
+// sundayBoundary returns local Sunday midnight for this week (0) or the next (1).
+// If a clock change skips midnight, use the first valid instant on Sunday.
+func sundayBoundary(t time.Time, weeksAhead int) time.Time {
+	year, month, day := t.Date()
+	sunday := time.Date(year, month, day-int(t.Weekday())+7*weeksAhead, 0, 0, 0, 0, t.Location())
+	// time.Date can normalize a missing midnight back into Saturday.
+	if sunday.Weekday() == time.Saturday {
+		_, transition := sunday.ZoneBounds()
+		return transition
+	}
+	// time.Date may choose the second midnight after a backward clock change.
+	// Try the previous offset only if it maps to the same local midnight.
+	if start, _ := sunday.ZoneBounds(); !start.IsZero() {
+		_, previous := start.Add(-time.Nanosecond).Zone()
+		_, current := sunday.Zone()
+		if previous > current {
+			earlier := sunday.Add(-time.Duration(previous-current) * time.Second)
+			if _, offset := earlier.Zone(); offset == previous {
+				return earlier
+			}
+		}
+	}
+	return sunday
+}
+
 // RoundBack rounds the given time back to a multiple of the given resolution
 // in the given time's timezone.
 // e.g. 2020-01-01T12:37:48-0700, 24h = 2020-01-01T00:00:00-0700
 func RoundBack(t time.Time, resolution time.Duration) time.Time {
-	// if the duration is a week - roll back to the following Sunday
 	if resolution == timeutil.Week {
-		return timeutil.RoundToStartOfWeek(t)
+		// A rollback can repeat Saturday after Sunday's boundary has passed.
+		if t.Weekday() == time.Saturday {
+			if sunday := sundayBoundary(t, 1); !sunday.After(t) {
+				return sunday
+			}
+		}
+		return sundayBoundary(t, 0)
 	}
 	_, offSec := t.Zone()
 	return t.Add(time.Duration(offSec) * time.Second).Truncate(resolution).Add(-time.Duration(offSec) * time.Second)
@@ -66,6 +96,10 @@ func RoundForward(t time.Time, resolution time.Duration) time.Time {
 	if back.Equal(t) {
 		// The given time is exactly a multiple of the given resolution
 		return t
+	}
+	if resolution == timeutil.Week {
+		// Anchor the next week to the actual boundary, even if t repeated Saturday.
+		return sundayBoundary(back, 1)
 	}
 	return back.Add(resolution)
 }

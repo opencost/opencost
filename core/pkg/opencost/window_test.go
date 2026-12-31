@@ -19,6 +19,105 @@ const (
 	UtcOffsetEnvVarName     = "UTC_OFFSET"
 )
 
+func TestWeeklyRounding(t *testing.T) {
+	for _, loc := range []*time.Location{
+		time.UTC,
+		time.FixedZone("IST", 5*3600+30*60),
+		time.FixedZone("MST", -7*3600),
+	} {
+		t.Run(loc.String(), func(t *testing.T) {
+			start := time.Date(2024, time.March, 10, 0, 0, 0, 0, loc)
+			input := start.Add(30 * time.Minute)
+			if got := RoundBack(input, timeutil.Week); got != start {
+				t.Errorf("RoundBack = %v, want %v", got, start)
+			}
+			if got := RoundForward(start, timeutil.Week); got != start {
+				t.Errorf("RoundForward at boundary = %v, want %v", got, start)
+			}
+		})
+	}
+}
+
+func TestWeeklyRoundingAcrossDST(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	input := time.Date(2024, time.March, 11, 12, 0, 0, 0, loc)
+	want := time.Date(2024, time.March, 17, 0, 0, 0, 0, loc)
+	if got := RoundForward(input, timeutil.Week); got != want {
+		t.Errorf("RoundForward = %v, want %v", got, want)
+	}
+}
+
+func TestWeeklyRoundingSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Skip(err)
+	}
+	// On September 8 the clock jumps from Saturday 23:59:59 to Sunday 01:00.
+	start := time.Date(2024, time.September, 8, 1, 0, 0, 0, loc)
+	late := time.Date(2024, time.September, 14, 23, 30, 0, 0, loc)
+	next := time.Date(2024, time.September, 15, 0, 0, 0, 0, loc)
+	if got := RoundBack(late, timeutil.Week); !got.Equal(start) {
+		t.Errorf("RoundBack = %v, want %v", got, start)
+	}
+	if got := RoundForward(late, timeutil.Week); !got.Equal(next) {
+		t.Errorf("RoundForward = %v, want %v", got, next)
+	}
+	for _, input := range []time.Time{start.Add(-time.Minute), start} {
+		if got := RoundForward(input, timeutil.Week); !got.Equal(start) {
+			t.Errorf("RoundForward(%v) = %v, want %v", input, got, start)
+		}
+	}
+}
+
+func TestWeeklyRoundingRepeatedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Chita")
+	if err != nil {
+		t.Skip(err)
+	}
+	// On October 26 the clock moved from 02:00 +10 back to 00:00 +08.
+	first := time.Date(2014, time.October, 25, 14, 0, 0, 0, time.UTC).In(loc)
+	second := first.Add(2 * time.Hour)
+	for _, input := range []time.Time{first.Add(30 * time.Minute), second} {
+		if got := RoundBack(input, timeutil.Week); !got.Equal(first) {
+			t.Errorf("RoundBack(%v) = %v, want %v", input, got, first)
+		}
+	}
+	for _, input := range []time.Time{first.Add(-time.Minute), first} {
+		if got := RoundForward(input, timeutil.Week); !got.Equal(first) {
+			t.Errorf("RoundForward(%v) = %v, want %v", input, got, first)
+		}
+	}
+}
+
+func TestWeeklyRoundingRollbackIntoSaturday(t *testing.T) {
+	loc, err := time.LoadLocation("America/St_Johns")
+	if err != nil {
+		t.Skip(err)
+	}
+	// On November 1, 2009, 00:01 became 23:01 on the preceding Saturday.
+	first := time.Date(2009, time.November, 1, 2, 30, 0, 0, time.UTC).In(loc)
+	previous := time.Date(2009, time.October, 25, 0, 0, 0, 0, loc)
+	next := time.Date(2009, time.November, 8, 0, 0, 0, 0, loc)
+	for _, tc := range []struct {
+		input, back, forward time.Time
+	}{
+		{first.Add(-30 * time.Minute), previous, first}, // first Saturday 23:30
+		{first, first, first},
+		{first.Add(30 * time.Minute), first, next}, // repeated Saturday 23:30
+		{first.Add(time.Hour), first, next},        // repeated Sunday midnight
+	} {
+		if got := RoundBack(tc.input, timeutil.Week); !got.Equal(tc.back) {
+			t.Errorf("RoundBack(%v) = %v, want %v", tc.input, got, tc.back)
+		}
+		if got := RoundForward(tc.input, timeutil.Week); !got.Equal(tc.forward) {
+			t.Errorf("RoundForward(%v) = %v, want %v", tc.input, got, tc.forward)
+		}
+	}
+}
+
 func TestRoundBack(t *testing.T) {
 	boulder := time.FixedZone("Boulder", -7*60*60)
 	beijing := time.FixedZone("Beijing", 8*60*60)
