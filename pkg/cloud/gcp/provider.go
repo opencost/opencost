@@ -633,6 +633,12 @@ func (gcp *GCP) parsePage(r io.Reader, inputKeys map[string]models.Key, pvKeys m
 				}
 
 				usageType := strings.ToLower(product.Category.UsageType)
+				// Google's list can mark a Spot price OnDemand (on 2026-12-28: the B200 GPU in us-central1, us-east1 and us-west1).
+				// Its description still starts with "Spot Preemptible", so go by that.
+				if strings.HasPrefix(product.Description, "Spot Preemptible ") {
+					usageType = "preemptible"
+				}
+
 				instanceType := strings.ToLower(product.Category.ResourceGroup)
 
 				if instanceType == "ssd" && strings.Contains(product.Description, "SSD backed") && !strings.Contains(product.Description, "Regional") { // TODO: support regional
