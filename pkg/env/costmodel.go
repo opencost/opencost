@@ -222,7 +222,7 @@ func GetAzureLocale() string {
 }
 
 // GetAzureCurrency returns the environment variable value for AzureCurrencyEnvVar which represents
-// the Azure rate card currency filter. This overrides the default currency from config if specified.
+// the currency of Azure rate card and retail prices. This overrides the default currency from config if specified.
 func GetAzureCurrency() string {
 	return env.Get(AzureCurrencyEnvVar, "")
 }
