@@ -1532,6 +1532,60 @@ func TestGCPRefreshCustomPricing(t *testing.T) {
 	}
 }
 
+// Google's list can mark a Spot price OnDemand. The price still goes to Spot nodes, and never to on-demand ones, wherever it is
+// in the list.
+func TestGCP_parsePagesWithClient_SpotPriceMarkedOnDemand(t *testing.T) {
+	sku := func(desc, usageType, units string, nanos int) string {
+		return fmt.Sprintf(`{"description":%q,"category":{"resourceGroup":"GPU","usageType":%q},"serviceRegions":["us-central1"],"pricingInfo":[{"pricingExpression":{"tieredRates":[{"unitPrice":{"units":%q,"nanos":%d}}]}}]}`, desc, usageType, units, nanos)
+	}
+	// Google's entries of 2026-12-28, usage types included
+	onDemand := sku("A4 Nvidia B200 (1 gpu slice) running in Americas", "OnDemand", "16", 110000000)
+	spot := sku("Spot Preemptible A4 Nvidia B200 (1 gpu slice) running in Americas", "OnDemand", "5", 449600000)
+
+	inputKeys := map[string]models.Key{}
+	for _, spotLabel := range []string{"", "true"} {
+		labels := map[string]string{"topology.kubernetes.io/region": "us-central1", "node.kubernetes.io/instance-type": "a4-highgpu-8g", GKE_GPU_TAG: "nvidia-b200"}
+		if spotLabel != "" {
+			labels[GKESpotLabel] = spotLabel
+		}
+		key := &gcpKey{Labels: labels}
+		inputKeys[key.Features()] = key
+	}
+
+	for name, pages := range map[string][]string{
+		"spot on the first page":  {spot, onDemand},
+		"spot on the second page": {onDemand, spot},
+		"spot first on one page":  {spot + "," + onDemand},
+		"spot last on one page":   {onDemand + "," + spot},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page, next := 0, ""
+				if r.URL.Query().Get("pageToken") != "" {
+					page = 1
+				} else if len(pages) > 1 {
+					next = "second"
+				}
+				fmt.Fprintf(w, `{"skus":[%s],"nextPageToken":%q}`, pages[page], next)
+			}))
+			defer srv.Close()
+
+			got, err := (&GCP{}).parsePagesWithClient(srv.Client(), srv.URL+"?currencyCode=USD", inputKeys, map[string]models.PVKey{})
+			if err != nil {
+				t.Fatalf("parsePagesWithClient: %v", err)
+			}
+			gpuCost := func(key string) string {
+				if got[key] == nil || got[key].Node == nil {
+					return "no price"
+				}
+				return got[key].Node.GPUCost
+			}
+			assert.Equal(t, "16.11", gpuCost("us-central1,a4highgpu,ondemand,gpu"))
+			assert.Equal(t, "5.4496", gpuCost("us-central1,a4highgpu,preemptible,gpu"))
+		})
+	}
+}
+
 func TestCombinedDiscountForC4Node(t *testing.T) {
 	gcp := &GCP{}
 
