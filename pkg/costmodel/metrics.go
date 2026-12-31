@@ -586,8 +586,7 @@ func (cmme *CostModelMetricsEmitter) Start() bool {
 					nodeCostAverages[labelKey] = avgCosts
 				}
 
-				cmme.GPUCountRecorder.WithLabelValues(nodeName, nodeName, nodeType, nodeRegion, node.ProviderID, node.ArchType, nodeUID).Set(gpu)
-				cmme.GPUPriceRecorder.WithLabelValues(nodeName, nodeName, nodeType, nodeRegion, node.ProviderID, node.ArchType, nodeUID).Set(gpuCost)
+				cmme.recordNodeGPU(gpu, gpuCost, nodeName, nodeName, nodeType, nodeRegion, node.ProviderID, node.ArchType, nodeUID)
 
 				const outlierFactor float64 = 30
 				// don't record cpuCost, ramCost, or gpuCost in the case of wild outliers
@@ -763,11 +762,9 @@ func (cmme *CostModelMetricsEmitter) Start() bool {
 					} else {
 						log.Warnf("Failed to remove label set %v from metric node_cpu_hourly_cost. Failure to remove stale metrics may result in inaccurate data.", labels)
 					}
-					ok = cmme.GPUPriceRecorder.DeleteLabelValues(labels...)
-					if ok {
+					// Nodes without GPUs have no GPU price series, so a miss is expected here.
+					if cmme.GPUPriceRecorder.DeleteLabelValues(labels...) {
 						log.Debugf("No data observed for node with labels %v, removed from gpuprice", labels)
-					} else {
-						log.Warnf("Failed to remove label set %v from metric node_gpu_hourly_cost. Failure to remove stale metrics may result in inaccurate data.", labels)
 					}
 					ok = cmme.GPUCountRecorder.DeleteLabelValues(labels...)
 					if ok {
@@ -858,6 +855,19 @@ func (cmme *CostModelMetricsEmitter) Start() bool {
 	}()
 
 	return true
+}
+
+// recordNodeGPU records the GPU count of a node, and its GPU price only while the
+// node has GPUs. Queries average the price over time separately from the count, so
+// a price of 0 recorded before the GPUs appear would lower the price charged for
+// the time the node does have them.
+func (cmme *CostModelMetricsEmitter) recordNodeGPU(gpuCount, gpuCost float64, labels ...string) {
+	cmme.GPUCountRecorder.WithLabelValues(labels...).Set(gpuCount)
+	if gpuCount > 0 {
+		cmme.GPUPriceRecorder.WithLabelValues(labels...).Set(gpuCost)
+	} else {
+		cmme.GPUPriceRecorder.DeleteLabelValues(labels...)
+	}
 }
 
 // gpuAllocationForRequest converts a container GPU request into physical GPUs.
