@@ -618,7 +618,9 @@ func modelNamespaceKey(modelName, namespace string) string {
 }
 
 func parseKey(key string) (modelName, namespace string) {
-	idx := strings.IndexByte(key, ':')
+	// Model names may contain colons (for example "llama3:8b"), so the
+	// namespace is everything after the last colon.
+	idx := strings.LastIndexByte(key, ':')
 	if idx < 0 {
 		return key, "unknown"
 	}

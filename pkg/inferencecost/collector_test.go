@@ -1054,3 +1054,23 @@ func TestCollector_CombineMetrics_IncludesTimingOnlyKeysInUnion(t *testing.T) {
 		t.Errorf("CachedTokens want 2 got %f", m.CachedTokens)
 	}
 }
+
+func TestParseKey(t *testing.T) {
+	tests := []struct {
+		key       string
+		model     string
+		namespace string
+	}{
+		{key: "llama3:llm-prod", model: "llama3", namespace: "llm-prod"},
+		{key: "llama3:8b:llm-prod", model: "llama3:8b", namespace: "llm-prod"},
+		{key: "qwen2.5:72b:team:prod", model: "qwen2.5:72b:team", namespace: "prod"},
+		{key: "llama3", model: "llama3", namespace: "unknown"},
+		{key: "", model: "", namespace: "unknown"},
+	}
+	for _, tt := range tests {
+		model, namespace := parseKey(tt.key)
+		if model != tt.model || namespace != tt.namespace {
+			t.Errorf("parseKey(%q) = (%q, %q), want (%q, %q)", tt.key, model, namespace, tt.model, tt.namespace)
+		}
+	}
+}
