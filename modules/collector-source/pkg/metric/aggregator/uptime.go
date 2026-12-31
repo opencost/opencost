@@ -1,6 +1,8 @@
 package aggregator
 
 import (
+	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -38,6 +40,34 @@ func (a *uptimeAggregator) Update(value float64, timestamp time.Time, additional
 	if timestamp.After(*a.start) {
 		a.end = &timestamp
 	}
+}
+
+func (a *uptimeAggregator) Merge(next MetricAggregator) error {
+	n, ok := next.(*uptimeAggregator)
+	if !ok {
+		return fmt.Errorf("cannot merge %T into %T", next, a)
+	}
+	n.lock.Lock()
+	nextStart, nextEnd := n.start, n.end
+	n.lock.Unlock()
+
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	var times []time.Time
+	for _, t := range []*time.Time{a.start, a.end, nextStart, nextEnd} {
+		if t != nil {
+			times = append(times, *t)
+		}
+	}
+	if len(times) == 0 {
+		return nil
+	}
+	start, end := slices.MinFunc(times, time.Time.Compare), slices.MaxFunc(times, time.Time.Compare)
+	a.start, a.end = &start, nil
+	if end.After(start) {
+		a.end = &end
+	}
+	return nil
 }
 
 func (a *uptimeAggregator) Value() []MetricValue {

@@ -57,6 +57,9 @@ type MetricAggregator interface {
 	Update(value float64, timestamp time.Time, additionalInfo map[string]string)
 	Value() []MetricValue
 	LabelValues() []string
+	// Merge folds in the state of next, an aggregator of the same kind that aggregated the block of time following
+	// this one. Afterwards Value reports what a single aggregator would for the samples of both blocks.
+	Merge(next MetricAggregator) error
 }
 
 // MetricAggregatorFactory is a function that accepts a string name and returns a pointer to a MetricAggregator

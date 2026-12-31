@@ -1,6 +1,7 @@
 package aggregator
 
 import (
+	"fmt"
 	"maps"
 	"sync"
 	"time"
@@ -33,6 +34,19 @@ func (a *infoAggregator) Update(value float64, timestamp time.Time, additionalIn
 	a.lock.Lock()
 	defer a.lock.Unlock()
 	a.additionalInfo = additionalInfo
+}
+
+func (a *infoAggregator) Merge(next MetricAggregator) error {
+	n, ok := next.(*infoAggregator)
+	if !ok {
+		return fmt.Errorf("cannot merge %T into %T", next, a)
+	}
+	additionalInfo := n.AdditionInfo()
+
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	a.additionalInfo = additionalInfo
+	return nil
 }
 
 func (a *infoAggregator) Value() []MetricValue {

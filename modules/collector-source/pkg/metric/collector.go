@@ -1,7 +1,9 @@
 package metric
 
 import (
+	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
@@ -229,6 +231,27 @@ func (mi *MetricCollector) Get() []*aggregator.MetricResult {
 	}
 
 	return results
+}
+
+// emptyCopy returns a MetricCollector with the same definition as mi and no series.
+func (mi *MetricCollector) emptyCopy() *MetricCollector {
+	return NewMetricCollector(mi.id, mi.metricName, mi.labels, mi.aggregatorFactory, mi.filter)
+}
+
+// merge folds in the series of next, a MetricCollector with the same definition for the block of time following the
+// one mi holds.
+func (mi *MetricCollector) merge(next *MetricCollector) error {
+	for key, nextAgg := range next.metrics {
+		agg, ok := mi.metrics[key]
+		if !ok {
+			agg = mi.aggregatorFactory(slices.Clone(nextAgg.LabelValues()))
+			mi.metrics[key] = agg
+		}
+		if err := agg.Merge(nextAgg); err != nil {
+			return fmt.Errorf("failed to merge metric %s: %w", mi.id, err)
+		}
+	}
+	return nil
 }
 
 func (mi *MetricCollector) Labels() []string {

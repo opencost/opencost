@@ -1,6 +1,7 @@
 package aggregator
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
@@ -13,6 +14,10 @@ type averageOverTimeAggregator struct {
 	total       float64
 	count       int
 	currentTime *time.Time
+	// firstTime and firstTotal record the earliest timestamp and the sum of its values. A sample on a block
+	// boundary is recorded by both blocks, and Merge uses them to count it once.
+	firstTime  *time.Time
+	firstTotal float64
 }
 
 func AverageOverTime(labelValues []string) MetricAggregator {
@@ -37,6 +42,40 @@ func (a *averageOverTimeAggregator) Update(value float64, timestamp time.Time, a
 		a.currentTime = &timestamp
 		a.count++
 	}
+	if a.firstTime == nil {
+		a.firstTime = &timestamp
+	}
+	if timestamp.Equal(*a.firstTime) {
+		a.firstTotal += value
+	}
+}
+
+func (a *averageOverTimeAggregator) Merge(next MetricAggregator) error {
+	n, ok := next.(*averageOverTimeAggregator)
+	if !ok {
+		return fmt.Errorf("cannot merge %T into %T", next, a)
+	}
+	n.lock.Lock()
+	total, count, currentTime, firstTime, firstTotal := n.total, n.count, n.currentTime, n.firstTime, n.firstTotal
+	n.lock.Unlock()
+
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	if count == 0 {
+		return nil
+	}
+	if a.currentTime != nil && a.currentTime.Equal(*firstTime) {
+		total -= firstTotal
+		count--
+	}
+	if a.firstTime == nil {
+		a.firstTime = firstTime
+		a.firstTotal = firstTotal
+	}
+	a.total += total
+	a.count += count
+	a.currentTime = currentTime
+	return nil
 }
 
 func (a *averageOverTimeAggregator) Value() []MetricValue {
