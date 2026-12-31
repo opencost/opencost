@@ -164,6 +164,16 @@ func TestParseInferenceCostTimeseriesRequest_RejectsAll(t *testing.T) {
 	}
 }
 
+func TestParseInferenceCostTimeseriesRequest_RejectsQuarter(t *testing.T) {
+	_, err := ParseInferenceCostTimeseriesRequest(makeQP(map[string]string{
+		"window":     validWindowStr(),
+		"accumulate": "quarter",
+	}))
+	if err == nil {
+		t.Fatal("expected error for unsupported accumulate=quarter on the timeseries endpoint, got nil")
+	}
+}
+
 func TestParseInferenceCostTimeseriesRequest_Valid(t *testing.T) {
 	req, err := ParseInferenceCostTimeseriesRequest(makeQP(map[string]string{
 		"window":     validWindowStr(),
