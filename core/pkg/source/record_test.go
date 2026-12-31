@@ -61,6 +61,7 @@ func TestRecordMetricsQuerier_Counts(t *testing.T) {
 	r.QueryCPURequests(start, end)
 	r.QueryCPULimits(start, end)
 	r.QueryCPUUsageAvg(start, end)
+	r.QueryCPUUsageRate(start, end)
 	r.QueryCPUUsageMax(start, end)
 	r.QueryNodeCPUPricePerHr(start, end)
 	r.QueryGPUsAllocated(start, end)
@@ -218,6 +219,7 @@ func TestRecordMetricsQuerier_Counts(t *testing.T) {
 		"QueryCPURequests":                              1,
 		"QueryCPULimits":                                1,
 		"QueryCPUUsageAvg":                              1,
+		"QueryCPUUsageRate":                             1,
 		"QueryCPUUsageMax":                              1,
 		"QueryNodeCPUPricePerHr":                        1,
 		"QueryGPUsAllocated":                            1,

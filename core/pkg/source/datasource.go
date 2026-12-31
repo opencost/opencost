@@ -74,6 +74,7 @@ const (
 	QueryCPURequests       = "QueryCPURequests"
 	QueryCPULimits         = "QueryCPULimits"
 	QueryCPUUsageAvg       = "QueryCPUUsageAvg"
+	QueryCPUUsageRate      = "QueryCPUUsageRate"
 	QueryCPUUsageMax       = "QueryCPUUsageMax"
 	QueryNodeCPUPricePerHr = "QueryNodeCPUPricePerHr"
 
@@ -296,6 +297,10 @@ type MetricsQuerier interface {
 	QueryCPURequests(start, end time.Time) *Future[CPURequestsResult]
 	QueryCPULimits(start, end time.Time) *Future[CPULimitsResult]
 	QueryCPUUsageAvg(start, end time.Time) *Future[CPUUsageAvgResult]
+	// QueryCPUUsageRate returns the CPU usage the cost data emitter uses for
+	// container_cpu_allocation, unchanged from before QueryCPUUsageAvg started
+	// averaging over the time each container ran.
+	QueryCPUUsageRate(start, end time.Time) *Future[CPUUsageAvgResult]
 	QueryCPUUsageMax(start, end time.Time) *Future[CPUUsageMaxResult]
 	QueryNodeCPUPricePerHr(start, end time.Time) *Future[NodeCPUPricePerHrResult]
 
