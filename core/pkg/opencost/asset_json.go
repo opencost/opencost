@@ -575,6 +575,15 @@ func (n *Node) InterfaceToNode(itf interface{}) (retErr error) {
 	}
 	n.CPUBreakdown = &cpuBreakdown
 	n.RAMBreakdown = &ramBreakdown
+	n.Overhead = nil
+	if raw := fmap["overhead"]; raw != nil {
+		overhead := raw.(map[string]interface{})
+		n.Overhead = &NodeOverhead{
+			CpuOverheadFraction:  overhead["CpuOverheadFraction"].(float64),
+			RamOverheadFraction:  overhead["RamOverheadFraction"].(float64),
+			OverheadCostFraction: overhead["OverheadCostFraction"].(float64),
+		}
+	}
 
 	if adjustment, err := getTypedVal(fmap["adjustment"]); err == nil {
 		n.Adjustment = adjustment.(float64)
