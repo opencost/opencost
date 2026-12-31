@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,11 +15,27 @@ import (
 
 	ec2Types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/opencost/opencost/core/pkg/clustercache"
+	corelog "github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
 )
+
+func TestUpdateConfigFromConfigMapWarnsForServiceKeySecret(t *testing.T) {
+	var output bytes.Buffer
+	oldLogger := *corelog.GetLogger()
+	logger := zerolog.New(&output)
+	corelog.SetLogger(&logger)
+	defer corelog.SetLogger(&oldLogger)
+
+	aws := &AWS{Config: &awsMockConfig{}}
+	_, err := aws.UpdateConfigFromConfigMap(map[string]string{"awsServiceKeySecret": "test-secret"})
+	require.NoError(t, err)
+	require.Contains(t, output.String(), "awsServiceKeySecret in the pricing ConfigMap is deprecated")
+	require.NotContains(t, output.String(), "test-secret")
+}
 
 func Test_awsKey_getUsageType(t *testing.T) {
 	type fields struct {

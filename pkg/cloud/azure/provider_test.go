@@ -10,12 +10,28 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/services/compute/mgmt/2021-11-01/compute"
 	"github.com/Azure/azure-sdk-for-go/services/preview/commerce/mgmt/2015-06-01-preview/commerce"
+	corelog "github.com/opencost/opencost/core/pkg/log"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/opencost/opencost/core/pkg/util/mathutil"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
 )
+
+func TestUpdateConfigFromConfigMapWarnsForClientSecret(t *testing.T) {
+	var output bytes.Buffer
+	oldLogger := *corelog.GetLogger()
+	logger := zerolog.New(&output)
+	corelog.SetLogger(&logger)
+	defer corelog.SetLogger(&oldLogger)
+
+	az := &Azure{Config: &azureMockConfig{}}
+	_, err := az.UpdateConfigFromConfigMap(map[string]string{"azureClientSecret": "test-secret"})
+	require.NoError(t, err)
+	require.Contains(t, output.String(), "azureClientSecret in the pricing ConfigMap is deprecated")
+	require.NotContains(t, output.String(), "test-secret")
+}
 
 func TestParseAzureSubscriptionID(t *testing.T) {
 	cases := []struct {
