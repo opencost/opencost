@@ -192,7 +192,9 @@ func (ccl *CloudCostLoader) Load(values []bigquery.Value, schema bigquery.Schema
 					continue
 				}
 				switch creditType {
-				case "COMMITTED_USAGE_DISCOUNT":
+				// FEE_UTILIZATION_OFFSET takes the used part of a spend-based commitment off the commitment's fee, because
+				// that part is billed as usage at the discounted price
+				case "COMMITTED_USAGE_DISCOUNT", "FEE_UTILIZATION_OFFSET":
 					cudCreditAmount += amount
 				case "COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE":
 					flexibleCUDCreditAmount += amount
