@@ -150,6 +150,27 @@ func TestIRateMaxAggregator_Value(t *testing.T) {
 				},
 			},
 		},
+		"ignores out-of-order older timestamp": {
+			updates: []update{
+				{
+					value:     100,
+					timestamp: time1,
+				},
+				{
+					value:     104,
+					timestamp: time4,
+				},
+				{
+					value:     104,
+					timestamp: time3,
+				},
+			},
+			want: []MetricValue{
+				{
+					Value: 1,
+				},
+			},
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
