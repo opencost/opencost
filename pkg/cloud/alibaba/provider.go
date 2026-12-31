@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -512,13 +513,21 @@ func (alibaba *Alibaba) RefreshCustomPricing() error {
 	if err != nil {
 		return fmt.Errorf("error loading custom pricing config: %w", err)
 	}
-	for _, p := range alibaba.Pricing {
-		if p.Node != nil {
-			p.Node.BaseCPUPrice = c.CPU
-			p.Node.BaseRAMPrice = c.RAM
-			p.Node.BaseGPUPrice = c.GPU
+	// Readers can keep a node or the whole map after releasing the read lock.
+	// Publish new entries rather than changing prices while callers encode them.
+	updated := maps.Clone(alibaba.Pricing)
+	for key, p := range updated {
+		if p == nil || p.Node == nil {
+			continue
 		}
+		entry, node := *p, *p.Node
+		node.BaseCPUPrice = c.CPU
+		node.BaseRAMPrice = c.RAM
+		node.BaseGPUPrice = c.GPU
+		entry.Node = &node
+		updated[key] = &entry
 	}
+	alibaba.Pricing = updated
 	return nil
 }
 
@@ -1505,5 +1514,7 @@ func determinePVRegion(pv *clustercache.PersistentVolume) string {
 // The summary represents what was _parsed_ from the pricing source, not
 // everything that was _available_ in the pricing source.
 func (a *Alibaba) PricingSourceSummary() interface{} {
+	a.DownloadPricingDataLock.RLock()
+	defer a.DownloadPricingDataLock.RUnlock()
 	return a.Pricing
 }

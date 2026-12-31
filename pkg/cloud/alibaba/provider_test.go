@@ -2305,24 +2305,48 @@ func TestAlibabaRefreshCustomPricing(t *testing.T) {
 		RAM: "0.006",
 		GPU: "2.0",
 	}
-	pricingEntry := &AlibabaPricing{
-		Node: &models.Node{BaseCPUPrice: "old"},
-	}
+	key := &AlibabaNodeKey{RegionID: "cn-hangzhou", InstanceType: "ecs.g6.large", OSType: "linux"}
+	id := key.Features()
 	a := &Alibaba{
 		Config:  &fakeProviderConfig{customPricing: cp},
-		Pricing: map[string]*AlibabaPricing{"cn-hangzhou,ecs.g6.large,linux": pricingEntry},
+		Pricing: map[string]*AlibabaPricing{id: {Node: &models.Node{BaseCPUPrice: "0.04"}}},
 	}
+
+	node, _, err := a.NodePricing(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := a.AllNodePricing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := a.PricingSourceSummary()
+
+	// Callers can still be serializing these results when the next refresh runs.
 	if err := a.RefreshCustomPricing(); err != nil {
-		t.Fatalf("RefreshCustomPricing() unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	if pricingEntry.Node.BaseCPUPrice != cp.CPU {
-		t.Errorf("BaseCPUPrice = %q, want %q", pricingEntry.Node.BaseCPUPrice, cp.CPU)
+	for name, result := range map[string]*models.Node{
+		"NodePricing":          node,
+		"AllNodePricing":       all.(map[string]*AlibabaPricing)[id].Node,
+		"PricingSourceSummary": summary.(map[string]*AlibabaPricing)[id].Node,
+	} {
+		if result.BaseCPUPrice != "0.04" {
+			t.Errorf("%s: earlier result changed to %q after refresh", name, result.BaseCPUPrice)
+		}
 	}
-	if pricingEntry.Node.BaseRAMPrice != cp.RAM {
-		t.Errorf("BaseRAMPrice = %q, want %q", pricingEntry.Node.BaseRAMPrice, cp.RAM)
+	current, _, err := a.NodePricing(key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if pricingEntry.Node.BaseGPUPrice != cp.GPU {
-		t.Errorf("BaseGPUPrice = %q, want %q", pricingEntry.Node.BaseGPUPrice, cp.GPU)
+	if current.BaseCPUPrice != cp.CPU {
+		t.Errorf("BaseCPUPrice = %q, want %q", current.BaseCPUPrice, cp.CPU)
+	}
+	if current.BaseRAMPrice != cp.RAM {
+		t.Errorf("BaseRAMPrice = %q, want %q", current.BaseRAMPrice, cp.RAM)
+	}
+	if current.BaseGPUPrice != cp.GPU {
+		t.Errorf("BaseGPUPrice = %q, want %q", current.BaseGPUPrice, cp.GPU)
 	}
 }
 
