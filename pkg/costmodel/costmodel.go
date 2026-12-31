@@ -985,6 +985,10 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 			}
 		}
 
+		// The GPU price that the provider included in the node cost. The
+		// annotation below can replace cnode.GPUCost, but not the node cost.
+		pricedGPUCost := cnode.GPUCost
+
 		if cost, found := n.Annotations[annotationNodeCPUCost]; found && cm.costIsValid(cost) {
 			log.Infof("Found custom CPU cost from annotation for Node %s: %s", n.Name, cost)
 			cnode.VCPUCost = cost
@@ -1050,6 +1054,9 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 		if err != nil {
 			gpuc = 0.0
 		}
+		// The number of GPUs that the provider included in the node cost. It can
+		// differ from the count below, for example with GPU time slicing.
+		pricedGPUs := gpuc
 
 		// The k8s API will often report more accurate results for GPU count
 		// than cloud provider public pricing APIs. If found, override the
@@ -1312,13 +1319,24 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 					log.Warnf("Could not parse total node price")
 					return nil, err
 				}
-				if newCnode.GPUCost != "" {
-					gpuPrice, err := strconv.ParseFloat(newCnode.GPUCost, 64)
+				if pricedGPUCost == "" {
+					// The provider has no separate GPU price, so the GPUs are part
+					// of the node cost. Remove what they are charged with below,
+					// even if the provider does not report a GPU count.
+					pricedGPUCost = newCnode.GPUCost
+					pricedGPUs = gpuc
+				}
+				if pricedGPUCost != "" {
+					gpuPrice, err := strconv.ParseFloat(pricedGPUCost, 64)
 					if err != nil {
 						log.Warnf("Could not parse node gpu price")
 						return nil, err
 					}
-					nodePrice = nodePrice - gpuPrice // remove the gpuPrice from the total, we're just costing out RAM and CPU.
+					nodePrice = nodePrice - gpuPrice*pricedGPUs // remove the price of all GPUs from the total, we're just costing out RAM and CPU.
+					if nodePrice < 0 {
+						log.Warnf("GPU price of node %s is higher than its total price. Setting CPU and RAM price to 0.", name)
+						nodePrice = 0
+					}
 				}
 			} else if newCnode.VCPUCost != "" {
 				nodePrice, err = strconv.ParseFloat(newCnode.VCPUCost, 64) // all the price was allocated to the CPU
