@@ -7,6 +7,31 @@ import (
 	"github.com/opencost/opencost/core/pkg/util"
 )
 
+func TestSummaryAllocationEqualTimeLocations(t *testing.T) {
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	zone := time.FixedZone("UTC+05:30", 5*60*60+30*60)
+	original := &SummaryAllocation{Start: start, End: end}
+
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		want       bool
+	}{
+		{"same start in another zone", start.In(zone), end, true},
+		{"same end in another zone", start, end.In(zone), true},
+		{"different start", start.Add(time.Nanosecond), end, false},
+		{"different end", start, end.Add(-time.Nanosecond), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := &SummaryAllocation{Start: tc.start, End: tc.end}
+			if got := original.Equal(other); got != tc.want {
+				t.Errorf("Equal() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSummaryAllocation_Add(t *testing.T) {
 	window, _ := ParseWindowUTC("yesterday")
 

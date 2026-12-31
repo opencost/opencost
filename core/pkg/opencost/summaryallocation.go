@@ -289,11 +289,11 @@ func (sa *SummaryAllocation) Equal(that *SummaryAllocation) bool {
 		return false
 	}
 
-	if sa.Start != that.Start {
+	if !sa.Start.Equal(that.Start) {
 		return false
 	}
 
-	if sa.End != that.End {
+	if !sa.End.Equal(that.End) {
 		return false
 	}
 
