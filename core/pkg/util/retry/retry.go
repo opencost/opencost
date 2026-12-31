@@ -32,7 +32,7 @@ func Retry[T any](ctx context.Context, f func() (T, error), attempts uint, delay
 
 		result, err = f()
 
-		if err == nil {
+		if err == nil || r == 1 {
 			break
 		}
 
