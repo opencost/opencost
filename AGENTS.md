@@ -5,6 +5,7 @@ This document provides guidance for AI assistants working with the OpenCost code
 ## AI Assistant Behaviour
 
 - Never include AI assistant session links or URLs (e.g. claude.ai) in commit messages or pull request bodies.
+- Follow "AI-assisted contributions" in [CONTRIBUTING.md](CONTRIBUTING.md): add an `Assisted-by:` or `Co-authored-by:` trailer to commits you help write, and fill in the "AI assistance" line of the pull request template. The `Signed-off-by` line must name the human author, never the assistant.
 
 ## Project Overview
 

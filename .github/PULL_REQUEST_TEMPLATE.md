@@ -1,6 +1,8 @@
 ## Description
 <!-- Provide a clear and concise description of what this PR changes. -->
 
+AI assistance: <!-- "None", or the tool you used and what it did. See "AI-assisted contributions" in CONTRIBUTING.md. -->
+
 ## Related Issues
 <!-- Link related issues using keywords: Fixes #123, Closes #456, Relates to #789 -->
 

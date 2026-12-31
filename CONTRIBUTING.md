@@ -174,6 +174,38 @@ Look for issues labeled [`good first issue`](https://github.com/opencost/opencos
 
 By contributing to this project, you certify that your contribution was created in whole or in part by you and that you have the right to submit it under the open source license indicated in the project. In other words, please confirm that you, as a contributor, have the legal right to make the contribution. This is enforced on Pull Requests and requires `Signed-off-by` with the email address for the author in the commit message.
 
+## AI-assisted contributions
+
+You may use AI tools, such as coding assistants and agents, to help with a contribution. When you do:
+
+- **Disclose it.** Fill in the "AI assistance" line in the pull request template: say which tool you used and what it did, for example "wrote the tests" or "drafted the whole change". Add a trailer to each commit that a tool helped to write, for example:
+
+  ```
+  Assisted-by: <tool and model>
+  ```
+
+  or
+
+  ```
+  Co-authored-by: <tool> <email>
+  ```
+
+  Do not put links to AI sessions or conversations, such as claude.ai URLs, in commit messages or pull request descriptions.
+- **You are accountable for the change.** You must understand every line of it, test it as described in [Testing code](#testing-code), and answer review questions yourself.
+- **The DCO sign-off is yours.** Only a person can certify the [Certificate of Origin](#certificate-of-origin). The `Signed-off-by` line names you, the human author, and by signing off you certify the whole change, including the parts that a tool wrote. Do not add a sign-off that names a tool.
+
+AI agents working in this repository read [AGENTS.md](AGENTS.md) for the project's conventions.
+
+### Reviewing AI-assisted changes
+
+Reviewers hold AI-assisted changes to the same [Code Review Standards](#code-review-standards) as any other change. They also check that:
+
+- the "AI assistance" line is filled in, and commits that a tool helped to write carry a trailer;
+- the change stays within the scope of its issue, without unrelated edits;
+- functions, APIs, configuration options and dependencies that the change uses exist;
+- tests exercise the new behaviour, and the testing described in the pull request was actually run;
+- the author can explain the change when asked.
+
 ## Committing
 
 Please write a commit message with Fixes Issue # if there is an outstanding issue that is fixed. It's okay to submit a PR without a corresponding issue; just please try to be detailed in the description of the problem you're addressing.
