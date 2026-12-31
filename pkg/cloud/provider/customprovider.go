@@ -171,6 +171,28 @@ func (*CustomProvider) GetOrphanedResources() ([]models.OrphanedResource, error)
 	return nil, errors.New("not implemented")
 }
 
+// setPricingFromConfig updates cp's spot/GPU label matchers and node pricing keys from p.
+// Combined spot+GPU nodes look up "default,spot,gpu", using SpotCPU, SpotRAM, and SpotGPU.
+// File-backed ProviderConfig configs backfill an omitted spotGPU via updateDefaultsOnEmpty;
+// falling back to GPU here handles direct CustomPricing values that leave SpotGPU empty.
+func (cp *CustomProvider) setPricingFromConfig(p *models.CustomPricing) {
+	cp.SpotLabel = p.SpotLabel
+	cp.SpotLabelValue = p.SpotLabelValue
+	cp.GPULabel = p.GpuLabel
+	cp.GPULabelValue = p.GpuLabelValue
+	if cp.Pricing == nil {
+		cp.Pricing = make(map[string]*NodePrice)
+	}
+	spotGPU := p.SpotGPU
+	if spotGPU == "" {
+		spotGPU = p.GPU
+	}
+	cp.Pricing["default"] = &NodePrice{CPU: p.CPU, RAM: p.RAM}
+	cp.Pricing["default,spot"] = &NodePrice{CPU: p.SpotCPU, RAM: p.SpotRAM}
+	cp.Pricing["default,gpu"] = &NodePrice{CPU: p.CPU, RAM: p.RAM, GPU: p.GPU}
+	cp.Pricing["default,spot,gpu"] = &NodePrice{CPU: p.SpotCPU, RAM: p.SpotRAM, GPU: spotGPU}
+}
+
 // RefreshCustomPricing reloads the pricing map from config.
 // For CustomProvider this is equivalent to DownloadPricingData since all pricing is config-driven.
 func (cp *CustomProvider) RefreshCustomPricing() error {
@@ -180,16 +202,7 @@ func (cp *CustomProvider) RefreshCustomPricing() error {
 	if err != nil {
 		return err
 	}
-	cp.SpotLabel = p.SpotLabel
-	cp.SpotLabelValue = p.SpotLabelValue
-	cp.GPULabel = p.GpuLabel
-	cp.GPULabelValue = p.GpuLabelValue
-	if cp.Pricing == nil {
-		cp.Pricing = make(map[string]*NodePrice)
-	}
-	cp.Pricing["default"] = &NodePrice{CPU: p.CPU, RAM: p.RAM}
-	cp.Pricing["default,spot"] = &NodePrice{CPU: p.SpotCPU, RAM: p.SpotRAM}
-	cp.Pricing["default,gpu"] = &NodePrice{CPU: p.CPU, RAM: p.RAM, GPU: p.GPU}
+	cp.setPricingFromConfig(p)
 	return nil
 }
 
@@ -247,30 +260,13 @@ func (cp *CustomProvider) DownloadPricingData() error {
 	defer cp.DownloadPricingDataLock.Unlock()
 
 	if cp.Pricing == nil {
-		m := make(map[string]*NodePrice)
-		cp.Pricing = m
+		cp.Pricing = make(map[string]*NodePrice)
 	}
 	p, err := cp.Config.GetCustomPricingData()
 	if err != nil {
 		return err
 	}
-	cp.SpotLabel = p.SpotLabel
-	cp.SpotLabelValue = p.SpotLabelValue
-	cp.GPULabel = p.GpuLabel
-	cp.GPULabelValue = p.GpuLabelValue
-	cp.Pricing["default"] = &NodePrice{
-		CPU: p.CPU,
-		RAM: p.RAM,
-	}
-	cp.Pricing["default,spot"] = &NodePrice{
-		CPU: p.SpotCPU,
-		RAM: p.SpotRAM,
-	}
-	cp.Pricing["default,gpu"] = &NodePrice{
-		CPU: p.CPU,
-		RAM: p.RAM,
-		GPU: p.GPU,
-	}
+	cp.setPricingFromConfig(p)
 	return nil
 }
 
