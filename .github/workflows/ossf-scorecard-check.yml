@@ -1,0 +1,369 @@
+# OpenSSF Scorecard check for new dependencies.
+# Self-contained: the checker script is embedded below, so this one file is used unchanged
+# in every repo and org. Do not edit the embedded script by hand; it is generated and tested upstream.
+#
+# On every pull request: build an SBOM of the base and head commits with syft, find package
+# names that are new in head, look up each one's OpenSSF Scorecard, comment the table on the PR,
+# and fail if any new dependency scores THRESHOLD or lower. Version bumps are not new.
+# Run as an org ruleset workflow: "Evaluate" warns only, "Active" blocks merging.
+name: OpenSSF Scorecard check
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ossf-scorecard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  THRESHOLD: "5"
+  INTERNAL_PATTERN: "kubecost|opencost|cloudability|apptio|cldy"
+  SYFT_VERSION: "1.57.2"
+  SYFT_SHA256: "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b"
+
+jobs:
+  scorecard:
+    name: OpenSSF Scorecard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Base and head commits
+        id: refs
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          head="${PR_HEAD:-$MQ_HEAD}"
+          base="$(git merge-base "${PR_BASE:-$MQ_BASE}" "$head")"
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          git checkout --detach "$head"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Install syft
+        run: |
+          set -euo pipefail
+          tgz="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tgz" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/$tgz"
+          echo "${SYFT_SHA256}  $RUNNER_TEMP/$tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP" syft
+
+      - name: SBOMs
+        env:
+          SYFT_CHECK_FOR_APP_UPDATE: "false"
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/syft" "dir:$RUNNER_TEMP/base" -q --exclude './.git' -o "syft-json=$RUNNER_TEMP/base.json"
+          "$RUNNER_TEMP/syft" "dir:$GITHUB_WORKSPACE" -q --exclude './.git' -o "syft-json=$RUNNER_TEMP/head.json"
+
+      - name: Score new dependencies
+        id: check
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ossf_check.py" <<'OSSF_CHECK_PY'
+          """Find dependencies a pull request adds and look up their OpenSSF Scorecard.
+
+          Usage: ossf_check.py <base-syft.json> <head-syft.json> <comment.md>
+          Env:   THRESHOLD (default 5; a score <= THRESHOLD fails), INTERNAL_PATTERN (regex; matching
+                 package names are never sent to outside APIs).
+          Exit:  1 if any new dependency scores <= THRESHOLD, else 0. No comment file when nothing is new.
+          A "new dependency" is a package name absent from the base branch; version bumps are not new.
+          Sources: deps.dev (package -> source repo, Scorecard), then api.scorecard.dev as a fallback.
+          """
+
+          from __future__ import annotations
+
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          from collections.abc import Callable
+          from concurrent.futures import ThreadPoolExecutor
+          from dataclasses import dataclass
+          from pathlib import Path
+
+          MARKER = "<!-- ossf-scorecard-check -->"
+          DEPS = "https://api.deps.dev/v3"
+          SCORECARD_API = "https://api.scorecard.dev/projects/github.com"
+          DEPS_SYSTEMS = {
+              "npm": "npm",
+              "pypi": "pypi",
+              "golang": "go",
+              "cargo": "cargo",
+              "maven": "maven",
+              "nuget": "nuget",
+              "gem": "rubygems",
+          }
+          GH_SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+          COMMENT_LIMIT = 60000  # GitHub caps comment bodies at 65,536 characters
+
+          Fetch = Callable[[str], object | None]
+
+
+          @dataclass(frozen=True, order=True)
+          class Pkg:
+              eco: str
+              name: str
+              version: str
+
+
+          @dataclass(frozen=True)
+          class Row:
+              pkg: Pkg
+              source: str | None
+              score: float | None
+              status: str  # low | ok | no-score | no-source | internal
+
+
+          def http_json(url: str) -> object | None:
+              if not url.startswith((DEPS + "/", SCORECARD_API + "/")):
+                  raise ValueError(f"refusing to fetch unexpected URL: {url}")
+              req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "ossf-scorecard-check"})  # noqa: S310 - https hosts checked above
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as r:  # noqa: S310 - https hosts checked above
+                      body: object = json.loads(r.read().decode())
+                      return body
+              except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
+                  return None  # missing package or API outage both read as "no data"; reported, never fatal
+
+
+          def parse_purl(purl: str) -> Pkg | None:
+              if not purl.startswith("pkg:"):
+                  return None
+              body = purl[4:].split("?", 1)[0].split("#", 1)[0]
+              eco, sep, rest = body.partition("/")
+              if not eco or not sep or not rest:
+                  return None
+              at = rest.rfind("@")  # an "@" at position 0 is an unencoded npm scope, not a version
+              name, version = (rest[:at], rest[at + 1 :]) if at > 0 else (rest, "")
+              return Pkg(eco.lower(), urllib.parse.unquote(name), urllib.parse.unquote(version))
+
+
+          def load_sbom(path: Path) -> set[Pkg]:
+              doc = json.loads(path.read_text())
+              if not isinstance(doc, dict) or not isinstance(doc.get("artifacts"), list):
+                  raise ValueError(f"{path}: not a syft-json document (no artifacts list)")
+              return {p for a in doc["artifacts"] if isinstance(a, dict) and (p := parse_purl(str(a.get("purl") or "")))}
+
+
+          def new_packages(base: set[Pkg], head: set[Pkg]) -> list[Pkg]:
+              known = {(p.eco, p.name) for p in base}
+              latest: dict[tuple[str, str], Pkg] = {}
+              for p in sorted(head):
+                  if (p.eco, p.name) not in known:
+                      latest[(p.eco, p.name)] = p
+              return sorted(latest.values())
+
+
+          class Resolver:
+              def __init__(self, fetch: Fetch) -> None:
+                  self.fetch = fetch
+
+              def _get(self, url: str) -> dict[str, object]:
+                  body = self.fetch(url)
+                  return body if isinstance(body, dict) else {}
+
+              def source_repo(self, pkg: Pkg) -> str | None:
+                  if pkg.eco == "github":
+                      slug = "/".join(pkg.name.split("/")[:2])
+                      return slug if GH_SLUG.match(slug) else None
+                  if pkg.eco == "golang" and pkg.name.startswith("github.com/"):
+                      slug = "/".join(pkg.name.split("/")[1:3])
+                      return slug if GH_SLUG.match(slug) else None
+                  system = DEPS_SYSTEMS.get(pkg.eco)
+                  if not system:
+                      return None
+                  base = f"{DEPS}/systems/{system}/packages/{urllib.parse.quote(pkg.name, safe='')}"
+                  version = pkg.version
+                  if not version or version == "UNKNOWN":
+                      versions = self._get(base).get("versions")
+                      default = (
+                          [v for v in versions if isinstance(v, dict) and v.get("isDefault")]
+                          if isinstance(versions, list)
+                          else []
+                      )
+                      key = default[0].get("versionKey") if default else None
+                      version = str(key.get("version")) if isinstance(key, dict) and key.get("version") else ""
+                      if not version:
+                          return None
+                  info = self._get(f"{base}/versions/{urllib.parse.quote(version, safe='')}")
+                  projects = info.get("relatedProjects")
+                  for rp in projects if isinstance(projects, list) else []:
+                      key = rp.get("projectKey") if isinstance(rp, dict) else None
+                      pid = str(key.get("id", "")) if isinstance(key, dict) else ""
+                      if isinstance(rp, dict) and rp.get("relationType") == "SOURCE_REPO" and pid.startswith("github.com/"):
+                          slug = pid.removeprefix("github.com/")
+                          return slug if GH_SLUG.match(slug) else None
+                  return None
+
+              def score(self, slug: str) -> float | None:
+                  sc = self._get(f"{DEPS}/projects/{urllib.parse.quote('github.com/' + slug, safe='')}").get("scorecard")
+                  if isinstance(sc, dict) and isinstance(sc.get("overallScore"), (int, float)):
+                      return float(sc["overallScore"])
+                  alt = self._get(f"{SCORECARD_API}/{slug}").get("score")
+                  return float(alt) if isinstance(alt, (int, float)) else None
+
+
+          def compile_internal(pattern: str) -> re.Pattern[str]:
+              return re.compile(rf"(^|[/@.])({pattern})([/._-]|$)", re.IGNORECASE)
+
+
+          def evaluate(pkgs: list[Pkg], resolver: Resolver, threshold: float, internal: re.Pattern[str]) -> list[Row]:
+              def one(p: Pkg) -> Row:
+                  if internal.search(p.name):
+                      return Row(p, None, None, "internal")
+                  slug = resolver.source_repo(p)
+                  if not slug:
+                      return Row(p, None, None, "no-source")
+                  if internal.search(slug):
+                      return Row(p, slug, None, "internal")
+                  s = resolver.score(slug)
+                  return Row(p, slug, s, "no-score" if s is None else ("low" if s <= threshold else "ok"))
+
+              with ThreadPoolExecutor(max_workers=16) as pool:
+                  return list(pool.map(one, pkgs))
+
+
+          def md(s: object) -> str:
+              return str(s).replace("\\", "\\\\").replace("|", "\\|").replace("<", "&lt;").replace(">", "&gt;").replace("\n", " ")
+
+
+          ORDER = {"low": 0, "no-score": 1, "no-source": 2, "ok": 3, "internal": 4}
+          LABEL = {
+              "low": ":x: score 5 or lower",
+              "no-score": ":warning: no Scorecard",
+              "no-source": ":warning: source repo not found",
+              "ok": ":white_check_mark: ok",
+              "internal": "internal, not checked",
+          }
+
+
+          def render(rows: list[Row], threshold: float, limit: int = COMMENT_LIMIT) -> str:
+              rows = sorted(rows, key=lambda r: (ORDER[r.status], r.score if r.score is not None else 99, r.pkg))
+              low = sum(r.status == "low" for r in rows)
+              t = f"{threshold:g}"
+              verdict = (
+                  f"**:x: {low} new {'dependency scores' if low == 1 else 'dependencies score'} {t} or lower.** "
+                  "This check fails. Replace the dependency, or ask a security admin to bypass."
+                  if low
+                  else f"**:white_check_mark: No new dependency scores {t} or lower.**"
+              )
+              head = [
+                  MARKER,
+                  "## OpenSSF Scorecard: new dependencies in this PR",
+                  "",
+                  (
+                      f"{len(rows)} new {'dependency' if len(rows) == 1 else 'dependencies'} "
+                      "(package names not on the base branch). "
+                      "[OpenSSF Scorecard](https://scorecard.dev) grades a project's security practices from 0 to 10."
+                  ),
+                  "",
+                  verdict,
+                  "",
+                  "| Package | Ecosystem | Source repo | Scorecard | Result |",
+                  "|---|---|---|---|---|",
+              ]
+              tail = ["", "_Scores from [deps.dev](https://deps.dev) and [api.scorecard.dev](https://api.scorecard.dev)._"]
+              body: list[str] = []
+              size = sum(len(x) + 1 for x in head + tail) + 80
+              for i, r in enumerate(rows):
+                  src = f"[{md(r.source)}](https://scorecard.dev/viewer/?uri=github.com/{md(r.source)})" if r.source else "-"
+                  line = (
+                      f"| `{md(r.pkg.name)}` {md(r.pkg.version)} | {md(r.pkg.eco)} | {src} | "
+                      f"{'-' if r.score is None else f'{r.score:g}'} | {LABEL[r.status]} |"
+                  )
+                  if size + len(line) + 1 > limit:
+                      body.append(f"| … {len(rows) - i} more rows in the job summary | | | | |")
+                      break
+                  body.append(line)
+                  size += len(line) + 1
+              return "\n".join(head + body + tail)
+
+
+          def main(argv: list[str]) -> int:
+              if len(argv) != 3:
+                  print(__doc__, file=sys.stderr)
+                  return 2
+              base, head, out = (Path(a) for a in argv)
+              threshold = float(os.environ.get("THRESHOLD", "5"))
+              internal = compile_internal(os.environ.get("INTERNAL_PATTERN", "kubecost|opencost|cloudability|apptio|cldy"))
+              pkgs = new_packages(load_sbom(base), load_sbom(head))
+              if not pkgs:
+                  print("No new dependencies in this PR.")
+                  return 0
+              rows = evaluate(pkgs, Resolver(http_json), threshold, internal)
+              out.write_text(render(rows, threshold))
+              summary = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary:
+                  with open(summary, "a") as fh:
+                      fh.write(render(rows, threshold, limit=900_000) + "\n")
+              low = [r for r in rows if r.status == "low"]
+              for r in low:
+                  print(
+                      f"::error title=OpenSSF Scorecard {r.score:g}::{r.pkg.eco}:{r.pkg.name} ({r.source}) scores "
+                      f"{r.score:g}, at or below {threshold:g}"
+                  )
+              print(f"{len(rows)} new dependencies, {len(low)} at or below {threshold:g}.")
+              return 1 if low else 0
+
+
+          if __name__ == "__main__":
+              sys.exit(main(sys.argv[1:]))
+          OSSF_CHECK_PY
+          set +e
+          python3 -I "$RUNNER_TEMP/ossf_check.py" "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" "$RUNNER_TEMP/comment.md"
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          marker='<!-- ossf-scorecard-check -->'
+          id="$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            --jq ".[] | select(.user.type == \"Bot\" and (.body | startswith(\"$marker\"))) | .id" | head -1)" || id=""
+          if [[ -f "$RUNNER_TEMP/comment.md" ]]; then
+            body="$RUNNER_TEMP/comment.md"
+          elif [[ -n "$id" ]]; then
+            printf '%s\n%s\n' "$marker" "OpenSSF Scorecard: this PR no longer adds new dependencies." > "$RUNNER_TEMP/comment.md"
+            body="$RUNNER_TEMP/comment.md"
+          else
+            exit 0
+          fi
+          # Fork PRs get a read-only token; the table is still in the job summary.
+          if [[ -n "$id" ]]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F "body=@$body" > /dev/null \
+              || echo "::warning::Could not update the PR comment (read-only token?). See the job summary."
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F "body=@$body" > /dev/null \
+              || echo "::warning::Could not comment on the PR (read-only token?). See the job summary."
+          fi
+
+      - name: Result
+        env:
+          STATUS: ${{ steps.check.outputs.status }}
+        run: |
+          set -euo pipefail
+          case "$STATUS" in
+            0) echo "No new dependency scores ${THRESHOLD} or lower." ;;
+            1) echo "::error::A new dependency scores ${THRESHOLD} or lower. See the PR comment or job summary."; exit 1 ;;
+            *) echo "::error::The scorecard check itself failed (exit ${STATUS:-none})."; exit 1 ;;
+          esac
