@@ -796,12 +796,14 @@ func (p *totalPriceProvider) NodePricing(models.Key) (*models.Node, models.Prici
 
 func TestGetNodeCostGPUAnnotationWithTotalPrice(t *testing.T) {
 	tests := []struct {
-		name       string
-		annotation string
-		want       float64
+		name         string
+		annotation   string
+		providerGPUs string
+		want         float64
 	}{
-		{name: "GPUs are part of the node price", annotation: "3", want: 12.0},
-		{name: "GPUs cost more than the node price", annotation: "10", want: 0.0},
+		{name: "GPUs are part of the node price", annotation: "3", providerGPUs: "4", want: 12.0},
+		{name: "GPUs cost more than the node price", annotation: "10", providerGPUs: "4", want: 0.0},
+		{name: "provider does not report the GPU count", annotation: "3", want: 12.0},
 	}
 
 	for _, tt := range tests {
@@ -813,7 +815,7 @@ func TestGetNodeCostGPUAnnotationWithTotalPrice(t *testing.T) {
 					CustomProvider: &provider.CustomProvider{
 						Config: provider.NewProviderConfig(confMan, "default.json"),
 					},
-					node: models.Node{Cost: "24.0", VCPU: "8", GPU: "4"},
+					node: models.Node{Cost: "24.0", VCPU: "8", GPU: tt.providerGPUs},
 				},
 				Cache: &clustercache.MockClusterCache{
 					Nodes: []*clustercache.Node{

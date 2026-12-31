@@ -1320,9 +1320,11 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 					return nil, err
 				}
 				if pricedGPUCost == "" {
-					// The provider has no separate GPU price, so the annotation
-					// is the best estimate of the GPU part of the node cost.
+					// The provider has no separate GPU price, so the GPUs are part
+					// of the node cost. Remove what they are charged with below,
+					// even if the provider does not report a GPU count.
 					pricedGPUCost = newCnode.GPUCost
+					pricedGPUs = gpuc
 				}
 				if pricedGPUCost != "" {
 					gpuPrice, err := strconv.ParseFloat(pricedGPUCost, 64)
