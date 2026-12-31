@@ -1760,6 +1760,33 @@ func TestParseWindowUTCRejectsInvalidRFC3339Windows(t *testing.T) {
 	}
 }
 
+func TestParseWindowUTCTimestampPairSeparators(t *testing.T) {
+	// The documented separators for a Unix-timestamp pair are a comma and a
+	// hyphen. Both must still parse to the same 24h window.
+	for _, window := range []string{"1586822400,1586908800", "1586822400-1586908800"} {
+		t.Run("accept/"+window, func(t *testing.T) {
+			parsed, err := ParseWindowUTC(window)
+			if err != nil {
+				t.Fatalf("expected %q to parse, got error: %v", window, err)
+			}
+			if parsed.Duration() != 24*time.Hour {
+				t.Fatalf("expected %q to span 24h, got %s", window, parsed)
+			}
+		})
+	}
+
+	// A pipe is not a valid separator; it was accepted only because of a
+	// stray "|" inside the regex character class.
+	for _, window := range []string{"1586822400|1586908800", "1586822400|1586908800|1586995200"} {
+		t.Run("reject/"+window, func(t *testing.T) {
+			parsed, err := ParseWindowUTC(window)
+			if err == nil {
+				t.Fatalf("expected an error for window %q, got %s", window, parsed)
+			}
+		})
+	}
+}
+
 func TestWindow_ValidateQueryBounds_Defaults(t *testing.T) {
 	t.Setenv(env.MaxQueryWindowEnvVar, "")
 	t.Setenv(env.MaxQueryStepsEnvVar, "")
