@@ -62,7 +62,7 @@ func (l *lexer) next() token {
 				continue
 			}
 
-			if unicode.IsLetter(ch) {
+			if unicode.IsLetter(ch) || ch == '_' {
 				l.backup()
 
 				// special handling for NaN and Inf without leading sign

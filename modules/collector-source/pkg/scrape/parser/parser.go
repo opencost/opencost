@@ -158,6 +158,12 @@ func (p *parser) parseMetric() (*MetricRecord, error) {
 func (p *parser) parseValueAndTimestamp() (float64, *time.Time, error) {
 	var ts *time.Time
 
+	// The lexer returns "___123" as a literal because it is also a valid metric or
+	// label name. In the value position, it is an underscore-prefixed number.
+	if p.current.Type == Literal && strings.HasPrefix(p.current.Value, "_") {
+		p.current = token{Type: Value, Value: strings.TrimLeft(p.current.Value, "_")}
+	}
+
 	if p.current.Type != Value {
 		return 0.0, nil, fmt.Errorf("[value and time parse error] expected value, got unexpected token %v", p.current)
 	}
