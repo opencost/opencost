@@ -92,6 +92,32 @@ func TestWeeklyRoundingRepeatedMidnight(t *testing.T) {
 	}
 }
 
+func TestWeeklyRoundingRollbackIntoSaturday(t *testing.T) {
+	loc, err := time.LoadLocation("America/St_Johns")
+	if err != nil {
+		t.Skip(err)
+	}
+	// On November 1, 2009, 00:01 became 23:01 on the preceding Saturday.
+	first := time.Date(2009, time.November, 1, 2, 30, 0, 0, time.UTC).In(loc)
+	previous := time.Date(2009, time.October, 25, 0, 0, 0, 0, loc)
+	next := time.Date(2009, time.November, 8, 0, 0, 0, 0, loc)
+	for _, tc := range []struct {
+		input, back, forward time.Time
+	}{
+		{first.Add(-30 * time.Minute), previous, first}, // first Saturday 23:30
+		{first, first, first},
+		{first.Add(30 * time.Minute), first, next}, // repeated Saturday 23:30
+		{first.Add(time.Hour), first, next},        // repeated Sunday midnight
+	} {
+		if got := RoundBack(tc.input, timeutil.Week); !got.Equal(tc.back) {
+			t.Errorf("RoundBack(%v) = %v, want %v", tc.input, got, tc.back)
+		}
+		if got := RoundForward(tc.input, timeutil.Week); !got.Equal(tc.forward) {
+			t.Errorf("RoundForward(%v) = %v, want %v", tc.input, got, tc.forward)
+		}
+	}
+}
+
 func TestRoundBack(t *testing.T) {
 	boulder := time.FixedZone("Boulder", -7*60*60)
 	beijing := time.FixedZone("Beijing", 8*60*60)

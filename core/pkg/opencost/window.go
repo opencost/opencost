@@ -75,8 +75,13 @@ func sundayBoundary(t time.Time, weeksAhead int) time.Time {
 // in the given time's timezone.
 // e.g. 2020-01-01T12:37:48-0700, 24h = 2020-01-01T00:00:00-0700
 func RoundBack(t time.Time, resolution time.Duration) time.Time {
-	// Weeks start at Sunday midnight in the input location.
 	if resolution == timeutil.Week {
+		// A rollback can repeat Saturday after Sunday's boundary has passed.
+		if t.Weekday() == time.Saturday {
+			if sunday := sundayBoundary(t, 1); !sunday.After(t) {
+				return sunday
+			}
+		}
 		return sundayBoundary(t, 0)
 	}
 	_, offSec := t.Zone()
@@ -93,8 +98,8 @@ func RoundForward(t time.Time, resolution time.Duration) time.Time {
 		return t
 	}
 	if resolution == timeutil.Week {
-		// A local week can span a daylight saving transition.
-		return sundayBoundary(t, 1)
+		// Anchor the next week to the actual boundary, even if t repeated Saturday.
+		return sundayBoundary(back, 1)
 	}
 	return back.Add(resolution)
 }
