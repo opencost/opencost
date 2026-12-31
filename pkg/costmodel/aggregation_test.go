@@ -54,6 +54,85 @@ func TestParseAggregationProperties_All(t *testing.T) {
 	}
 }
 
+// An aggregate value that ParseProperty rejects must be reported, not dropped.
+// Dropping it silently changes the grouping: "namspace" merged every
+// allocation into one unnamed row, and "namespace,podd" grouped by namespace.
+func TestParseAggregationProperties_UnknownPropertyReturnsError(t *testing.T) {
+	for _, aggregations := range [][]string{
+		{"namspace"},
+		{"foo"},
+		{"namespace", "podd"},
+		{"Label:app"},
+	} {
+		got, err := ParseAggregationProperties(aggregations)
+		if err == nil {
+			t.Errorf("ParseAggregationProperties(%q) = %q, nil; want an error", aggregations, got)
+			continue
+		}
+		if !strings.Contains(err.Error(), "invalid allocation property") {
+			t.Errorf("ParseAggregationProperties(%q) error = %q; want it to name the invalid property", aggregations, err)
+		}
+	}
+}
+
+// Case and surrounding spaces do not matter, and label and annotation names
+// are sanitized the way GenerateKey expects them.
+func TestParseAggregationProperties_Normalizes(t *testing.T) {
+	got, err := ParseAggregationProperties([]string{" Namespace ", "POD", "controllerKind", "label:app.kubernetes.io/name", " annotation:owner", ""})
+	if err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	want := []string{
+		opencost.AllocationNamespaceProp,
+		opencost.AllocationPodProp,
+		opencost.AllocationControllerKindProp,
+		"label:app_kubernetes_io_name",
+		"annotation:owner",
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// "all" keeps working regardless of case and surrounding spaces, as it did
+// when unrecognized values were dropped.
+func TestParseAggregationProperties_AllIgnoresCaseAndSpace(t *testing.T) {
+	for _, all := range []string{"all", "All", " ALL "} {
+		got, err := ParseAggregationProperties([]string{all})
+		if err != nil {
+			t.Errorf("ParseAggregationProperties([%q]) unexpected error: %s", all, err)
+			continue
+		}
+		if len(got) != 0 {
+			t.Errorf("ParseAggregationProperties([%q]) = %q, want no properties", all, got)
+		}
+	}
+}
+
+func TestComputeAllocationHandlers_UnknownAggregate_Returns400(t *testing.T) {
+	handlers := map[string]func(*Accesses, http.ResponseWriter, *http.Request, httprouter.Params){
+		"/allocation":         (*Accesses).ComputeAllocationHandler,
+		"/allocation/summary": (*Accesses).ComputeAllocationHandlerSummary,
+	}
+	for path, handler := range handlers {
+		for _, aggregate := range []string{"namspace", "namespace,podd"} {
+			// A nil Model makes the test panic if the handler goes past
+			// parameter validation.
+			a := &Accesses{}
+			r := httptest.NewRequest(http.MethodGet, path+"?window=1d&aggregate="+url.QueryEscape(aggregate), nil)
+			w := httptest.NewRecorder()
+			handler(a, w, r, httprouter.Params{})
+
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("%s aggregate=%q: status %d, want %d", path, aggregate, w.Code, http.StatusBadRequest)
+			}
+			if !strings.Contains(w.Body.String(), "Invalid 'aggregate' parameter: invalid allocation property") {
+				t.Errorf("%s aggregate=%q: body %q, want the invalid aggregate error", path, aggregate, w.Body.String())
+			}
+		}
+	}
+}
+
 func TestResolveAccumulateOption(t *testing.T) {
 	tests := []struct {
 		name       string

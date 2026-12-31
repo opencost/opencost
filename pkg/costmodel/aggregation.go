@@ -29,9 +29,10 @@ const (
 	UnallocatedSubfield = "__unallocated__"
 )
 
-// ParseAggregationProperties attempts to parse and return aggregation properties
-// encoded under the given key. If none exist, or if parsing fails, an error
-// is returned with empty AllocationProperties.
+// ParseAggregationProperties parses aggregation properties, ignoring case and
+// surrounding spaces. No aggregations aggregates to the container, and "all"
+// to a single total. An unknown property returns an error, since dropping it
+// would silently change how results are grouped.
 func ParseAggregationProperties(aggregations []string) ([]string, error) {
 	aggregateBy := []string{}
 	// In case of no aggregation option, aggregate to the container, with a key Cluster/Node/Namespace/Pod/Container
@@ -43,20 +44,19 @@ func ParseAggregationProperties(aggregations []string) ([]string, error) {
 			opencost.AllocationPodProp,
 			opencost.AllocationContainerProp,
 		}
-	} else if len(aggregations) == 1 && aggregations[0] == "all" {
+	} else if len(aggregations) == 1 && strings.EqualFold(strings.TrimSpace(aggregations[0]), "all") {
 		aggregateBy = []string{}
 	} else {
 		for _, agg := range aggregations {
 			aggregate := strings.TrimSpace(agg)
-			if aggregate != "" {
-				if prop, err := opencost.ParseProperty(aggregate); err == nil {
-					aggregateBy = append(aggregateBy, string(prop))
-				} else if strings.HasPrefix(aggregate, "label:") {
-					aggregateBy = append(aggregateBy, aggregate)
-				} else if strings.HasPrefix(aggregate, "annotation:") {
-					aggregateBy = append(aggregateBy, aggregate)
-				}
+			if aggregate == "" {
+				continue
 			}
+			prop, err := opencost.ParseProperty(aggregate)
+			if err != nil {
+				return nil, err
+			}
+			aggregateBy = append(aggregateBy, string(prop))
 		}
 	}
 	return aggregateBy, nil

@@ -538,9 +538,12 @@ func (s *MCPServer) QueryAllocations(ctx context.Context, query *OpenCostQueryRe
 			return nil, fmt.Errorf("invalid step %s: %w", step, err)
 		}
 
-		// Parse aggregation properties
+		// Parse aggregation properties the same way /allocation does
 		if query.AllocationParams.Aggregate != "" {
-			aggregateBy = strings.Split(query.AllocationParams.Aggregate, ",")
+			aggregateBy, err = costmodel.ParseAggregationProperties(strings.Split(query.AllocationParams.Aggregate, ","))
+			if err != nil {
+				return nil, fmt.Errorf("invalid aggregate '%s': %w", query.AllocationParams.Aggregate, err)
+			}
 		}
 
 		// Set boolean parameters
@@ -1197,9 +1200,12 @@ func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryReq
 
 	// 3. Parse efficiency parameters if provided
 	if query.EfficiencyParams != nil {
-		// Parse aggregation properties (default to pod if not specified)
+		// Parse aggregation properties the same way /allocation does (default to pod if not specified)
 		if query.EfficiencyParams.Aggregate != "" {
-			aggregateBy = strings.Split(query.EfficiencyParams.Aggregate, ",")
+			aggregateBy, err = costmodel.ParseAggregationProperties(strings.Split(query.EfficiencyParams.Aggregate, ","))
+			if err != nil {
+				return nil, fmt.Errorf("invalid aggregate '%s': %w", query.EfficiencyParams.Aggregate, err)
+			}
 		} else {
 			aggregateBy = []string{"pod"}
 		}
