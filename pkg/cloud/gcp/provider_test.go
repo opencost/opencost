@@ -350,6 +350,7 @@ func TestParsePage(t *testing.T) {
 						GPU:              "1",
 						GPUName:          "nvidia-tesla-a100",
 						GPUCost:          "2.933908",
+						UsageType:        "ondemand",
 					},
 				},
 				"us-central1,a2highgpu,ondemand": {

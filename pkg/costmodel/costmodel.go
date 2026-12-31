@@ -963,6 +963,7 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 
 		pmd.TotalNodes++
 
+		usesDefaultRates := false
 		cnode, _, err := cp.NodePricing(cp.GetKey(nodeLabels, n))
 		if cnode != nil {
 			// Some providers (e.g. GCP, Azure, Alibaba) return the *Node held in
@@ -982,6 +983,7 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 					VCPUCost: cfg.CPU,
 					RAMCost:  cfg.RAM,
 				}
+				usesDefaultRates = true
 			}
 		}
 
@@ -1168,6 +1170,16 @@ func (cm *CostModel) GetNodeCost() (map[string]*costAnalyzerCloud.Node, error) {
 			} else if len(gpuPricing) > 0 {
 				newCnode.GPUCost = gpuPricing
 				log.Infof("Using custom GPU pricing for node \"%s\": %s", name, gpuPricing)
+			}
+
+			// No price was found for this node, so its CPU and RAM costs are already default rates per unit. There is no
+			// node price to distribute below, only the default GPU rate to add.
+			if newCnode.GPUCost == "" && usesDefaultRates {
+				newCnode.GPUCost = cfg.GPU
+				if newCnode.GPUCost == "" {
+					log.DedupedWarningf(5, "No price and no default GPU price for GPU node %s, its GPUs are counted as free", name)
+					newCnode.GPUCost = "0"
+				}
 			}
 
 			if newCnode.GPUCost == "" {
