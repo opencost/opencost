@@ -2288,7 +2288,12 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		// of a non-filtered allocation will be conserved even when the filter
 		// is removed. (Otherwise, all the shared cost will get redistributed
 		// over the unfiltered results, inflating their shared costs.)
-		if !filter.Matches(alloc) {
+		//
+		// In even mode every aggregate counts as one share, so filtered-out
+		// allocations keep their own key; binning them together would count
+		// them as a single share. Those keys match no result row, so their
+		// shares are dropped.
+		if !filter.Matches(alloc) && shareType != ShareEven {
 			name = "__filtered__"
 		}
 
