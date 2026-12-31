@@ -1054,3 +1054,102 @@ func TestCollector_CombineMetrics_IncludesTimingOnlyKeysInUnion(t *testing.T) {
 		t.Errorf("CachedTokens want 2 got %f", m.CachedTokens)
 	}
 }
+
+func TestParseKey(t *testing.T) {
+	tests := []struct {
+		name          string
+		key           string
+		wantModel     string
+		wantNamespace string
+	}{
+		{
+			name:          "standard model and namespace",
+			key:           "llama-3:llm-prod",
+			wantModel:     "llama-3",
+			wantNamespace: "llm-prod",
+		},
+		{
+			name:          "model name containing colon",
+			key:           "llama3:8b:llm-prod",
+			wantModel:     "llama3:8b",
+			wantNamespace: "llm-prod",
+		},
+		{
+			name:          "model name with dot and colon",
+			key:           "qwen2.5:72b:llm-prod",
+			wantModel:     "qwen2.5:72b",
+			wantNamespace: "llm-prod",
+		},
+		{
+			name:          "model name containing multiple colons",
+			key:           "registry.io:5000/org/llama3:8b:llm-prod",
+			wantModel:     "registry.io:5000/org/llama3:8b",
+			wantNamespace: "llm-prod",
+		},
+		{
+			name:          "key with no colon",
+			key:           "llama-3",
+			wantModel:     "llama-3",
+			wantNamespace: "unknown",
+		},
+		{
+			name:          "model name with colon and empty namespace",
+			key:           "llama3:8b:",
+			wantModel:     "llama3:8b",
+			wantNamespace: "",
+		},
+		{
+			name:          "empty key",
+			key:           "",
+			wantModel:     "",
+			wantNamespace: "unknown",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotModel, gotNamespace := parseKey(tt.key)
+			if gotModel != tt.wantModel || gotNamespace != tt.wantNamespace {
+				t.Errorf("parseKey(%q) = (%q, %q), want (%q, %q)",
+					tt.key, gotModel, gotNamespace, tt.wantModel, tt.wantNamespace)
+			}
+		})
+	}
+}
+
+func TestCollector_CombineMetrics_ModelNameWithColon(t *testing.T) {
+	cfg := baseConfig()
+	c := &Collector{config: cfg}
+
+	key := modelNamespaceKey("llama3:8b", "llm-prod")
+	allocCosts := map[string]*allocationResult{
+		key: {allocationTotalCost: 10.0, usageTotalCost: 6.0, namespace: "llm-prod"},
+	}
+	promptTokens := map[string]float64{key: 500}
+	genTokens := map[string]float64{key: 250}
+
+	now := time.Now()
+	results := c.combineMetrics(
+		allocCosts,
+		promptTokens,
+		genTokens,
+		map[string]float64{},
+		map[string]float64{},
+		map[string]float64{},
+		map[string]*cacheConfig{},
+		now.Add(-1*time.Hour),
+		now,
+	)
+
+	if len(results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(results))
+	}
+
+	m := results[0]
+	if m.Properties.ModelName != "llama3:8b" {
+		t.Errorf("ModelName = %q, want %q", m.Properties.ModelName, "llama3:8b")
+	}
+	if m.Properties.Namespace != "llm-prod" {
+		t.Errorf("Namespace = %q, want %q", m.Properties.Namespace, "llm-prod")
+	}
+}

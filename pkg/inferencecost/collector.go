@@ -617,8 +617,11 @@ func modelNamespaceKey(modelName, namespace string) string {
 	return modelName + ":" + namespace
 }
 
+// parseKey splits a "modelName:namespace" key on the last colon, because
+// model names may contain colons (e.g. "llama3:8b") while Kubernetes
+// namespace names cannot.
 func parseKey(key string) (modelName, namespace string) {
-	idx := strings.IndexByte(key, ':')
+	idx := strings.LastIndexByte(key, ':')
 	if idx < 0 {
 		return key, "unknown"
 	}
