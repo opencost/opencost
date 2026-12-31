@@ -4272,3 +4272,47 @@ func TestAllocation_Add_GPUIdentity(t *testing.T) {
 		t.Errorf("Allocation.Add changed its receiver's GPUAllocation: %+v", a.GPUAllocation)
 	}
 }
+
+func TestAllocationSet_AggregateBy_ShareEvenWithFilter(t *testing.T) {
+	nsEquals := func(ns string) *ast.EqualOp {
+		return &ast.EqualOp{
+			Left:  ast.Identifier{Field: ast.NewField(allocation.FieldNamespace)},
+			Right: ns,
+		}
+	}
+	start := time.Now().UTC().Truncate(day).Add(-day)
+
+	aggregate := func(f ast.FilterNode) map[string]float64 {
+		as := GenerateMockAllocationSetClusterIdle(start)
+		err := as.AggregateBy([]string{AllocationPodProp}, &AllocationAggregationOptions{
+			Filter:     f,
+			Share:      nsEquals("namespace3"),
+			ShareSplit: ShareEven,
+		})
+		if err != nil {
+			t.Fatalf("aggregating: %s", err)
+		}
+		shared := map[string]float64{}
+		for name, alloc := range as.Allocations {
+			shared[name] = alloc.SharedCost
+		}
+		return shared
+	}
+
+	unfiltered := aggregate(nil)
+	filtered := aggregate(nsEquals("namespace1"))
+
+	for _, pod := range []string{"pod-abc", "pod-def", "pod1"} {
+		want, ok := unfiltered[pod]
+		if !ok {
+			t.Fatalf("pod %s missing from unfiltered results", pod)
+		}
+		got, ok := filtered[pod]
+		if !ok {
+			t.Fatalf("pod %s missing from filtered results", pod)
+		}
+		if math.Abs(want-got) > 1e-6 {
+			t.Errorf("pod %s shared cost with filter = %f, want %f (unfiltered)", pod, got, want)
+		}
+	}
+}
