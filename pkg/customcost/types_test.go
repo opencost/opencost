@@ -216,6 +216,20 @@ func TestParseCustomCostResponse(t *testing.T) {
 			},
 		},
 		{
+			name: "NegativeBilledCredit",
+			ccResponse: &pb.CustomCostResponse{
+				Costs: []*pb.CustomCost{{
+					BilledCost: -10.0,
+					ListCost:   20.0,
+				}},
+			},
+			costType: CostTypeBlended,
+			expected: []*CustomCost{{
+				Cost:     -10.0,
+				CostType: CostTypeBilled,
+			}},
+		},
+		{
 			name: "ZeroCost",
 			ccResponse: &pb.CustomCostResponse{
 				Costs: []*pb.CustomCost{
