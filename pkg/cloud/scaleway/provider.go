@@ -149,14 +149,22 @@ func (c *Scaleway) NodePricing(key models.Key) (*models.Node, models.PricingMeta
 	split := strings.Split(key.Features(), ",")
 	if pricing, ok := c.Pricing[split[0]]; ok {
 		if info, ok := pricing.NodesInfos[split[1]]; ok {
+			gpu := uint64(0)
+			if info.Gpu != nil {
+				gpu = *info.Gpu
+			}
+			storage := "0"
+			if info.PerVolumeConstraint != nil && info.PerVolumeConstraint.LSSD != nil {
+				storage = fmt.Sprintf("%d", info.PerVolumeConstraint.LSSD.MinSize)
+			}
 			return &models.Node{
 				Cost:        fmt.Sprintf("%f", info.HourlyPrice),
 				PricingType: models.DefaultPrices,
 				VCPU:        fmt.Sprintf("%d", info.Ncpus),
 				RAM:         fmt.Sprintf("%d", info.RAM),
 				// This is tricky, as instances can have local volumes or not
-				Storage:      fmt.Sprintf("%d", info.PerVolumeConstraint.LSSD.MinSize),
-				GPU:          fmt.Sprintf("%d", *info.Gpu),
+				Storage:      storage,
+				GPU:          fmt.Sprintf("%d", gpu),
 				InstanceType: split[1],
 				Region:       split[0],
 				GPUName:      key.GPUType(),
