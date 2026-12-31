@@ -884,6 +884,15 @@ func (s *MCPServer) QueryCloudCosts(ctx context.Context, query *OpenCostQueryReq
 		request = s.buildCloudCostQueryRequest(request, query.CloudCostParams)
 	}
 
+	// Normalize and validate aggregate properties like the cloud cost API.
+	for i, aggBy := range request.AggregateBy {
+		prop, err := opencost.ParseCloudCostProperty(aggBy)
+		if err != nil {
+			return nil, fmt.Errorf("invalid 'aggregate' parameter: %w", err)
+		}
+		request.AggregateBy[i] = string(prop)
+	}
+
 	// 5. Create a timeout context for the query with configured timeout
 	queryTimeout := env.GetMCPQueryTimeout()
 	queryCtx, cancel := context.WithTimeout(ctx, queryTimeout)
