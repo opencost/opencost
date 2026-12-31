@@ -1031,3 +1031,297 @@ func TestPVPricing_CaseInsensitive(t *testing.T) {
 		}
 	})
 }
+
+const csvPricingHeader = "EndTimestamp,InstanceID,Region,AssetClass,InstanceIDField,InstanceType,MarketPriceHourly,Version"
+
+func writePricingCSV(t *testing.T, csvData string) string {
+	t.Helper()
+	csvPath := filepath.Join(t.TempDir(), "pricing.csv")
+	if err := os.WriteFile(csvPath, []byte(csvData), 0o600); err != nil {
+		t.Fatalf("failed to write CSV: %s", err)
+	}
+	return csvPath
+}
+
+func nodePriceFromCSV(t *testing.T, c *provider.CSVProvider, n *clustercache.Node) (string, bool) {
+	t.Helper()
+	node, _, err := c.NodePricing(c.GetKey(n.Labels, n))
+	if err != nil {
+		return "", false
+	}
+	return node.Cost, true
+}
+
+// The first line of a pricing CSV holds the column titles. It must be skipped,
+// not read as a price: otherwise its "Region" title makes the provider key nodes
+// by region even when no row has a region, and a "region,instanceid" entry shows
+// up in the node prices.
+func TestCSVHeaderRowIsNotReadAsPrice(t *testing.T) {
+	const row = "2019-04-17 23:34:22 UTC,node-a,,node,metadata.name,,0.10,\n"
+
+	testCases := []struct {
+		name    string
+		csvData string
+	}{
+		{name: "header", csvData: csvPricingHeader + "\n" + row},
+		{name: "lower case header", csvData: strings.ToLower(csvPricingHeader) + "\n" + row},
+		{name: "header with spaces", csvData: strings.ReplaceAll(csvPricingHeader, ",", ", ") + "\n" + row},
+		{name: "header with byte order mark", csvData: "\ufeff" + csvPricingHeader + "\n" + row},
+		{name: "header with CRLF", csvData: csvPricingHeader + "\r\n" + strings.TrimSuffix(row, "\n") + "\r\n"},
+		{name: "comment before header", csvData: "# custom prices\n" + csvPricingHeader + "\n" + row},
+		{name: "header repeated", csvData: csvPricingHeader + "\n" + row + csvPricingHeader + "\n"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &provider.CSVProvider{CSVLocation: writePricingCSV(t, tc.csvData)}
+			if err := c.DownloadPricingData(); err != nil {
+				t.Fatalf("DownloadPricingData: %s", err)
+			}
+
+			if c.UsesRegion {
+				t.Errorf("UsesRegion is true, but no row has a region")
+			}
+			if len(c.Pricing) != 1 {
+				t.Errorf("Wanted 1 node price, got %d: %v", len(c.Pricing), c.Pricing)
+			}
+
+			n := &clustercache.Node{}
+			n.Name = "node-a"
+			n.Labels = map[string]string{v1.LabelTopologyRegion: "regionone"}
+			if got := c.GetKey(n.Labels, n).ID(); got != "node-a" {
+				t.Errorf("Wanted key 'node-a', got '%s'", got)
+			}
+			if got, ok := nodePriceFromCSV(t, c, n); !ok || got != "0.10" {
+				t.Errorf("Wanted price '0.10', got '%s' (found: %t)", got, ok)
+			}
+		})
+	}
+}
+
+// A CSV that has region rows still keys nodes by region.
+func TestCSVWithRegionUsesRegion(t *testing.T) {
+	c := &provider.CSVProvider{CSVLocation: "../../../configs/pricing_schema_region.csv"}
+	if err := c.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData: %s", err)
+	}
+	if !c.UsesRegion {
+		t.Fatalf("UsesRegion is false, but the CSV has region rows")
+	}
+
+	n := &clustercache.Node{}
+	n.SpecProviderID = "gke-standard-cluster-1-pool-1-91dc432d-cg69"
+	n.Labels = map[string]string{v1.LabelTopologyRegion: "regiontwo"}
+	if got, ok := nodePriceFromCSV(t, c, n); !ok || got != "0.1338" {
+		t.Errorf("Wanted price '0.1338', got '%s' (found: %t)", got, ok)
+	}
+}
+
+// A CSV without a header row is read as before: every line is a price.
+func TestCSVWithoutHeaderRow(t *testing.T) {
+	csvData := "2019-04-17 23:34:22 UTC,node-a,,node,metadata.name,,0.10,\n" +
+		"2019-04-17 23:34:22 UTC,node-b,regionone,node,metadata.name,,0.20,\n"
+
+	c := &provider.CSVProvider{CSVLocation: writePricingCSV(t, csvData)}
+	if err := c.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData: %s", err)
+	}
+	if len(c.Pricing) != 2 {
+		t.Errorf("Wanted 2 node prices, got %d: %v", len(c.Pricing), c.Pricing)
+	}
+	if !c.UsesRegion {
+		t.Errorf("UsesRegion is false, but a row has a region")
+	}
+
+	n := &clustercache.Node{}
+	n.Name = "node-b"
+	n.Labels = map[string]string{v1.LabelTopologyRegion: "regionone"}
+	if got, ok := nodePriceFromCSV(t, c, n); !ok || got != "0.20" {
+		t.Errorf("Wanted price '0.20', got '%s' (found: %t)", got, ok)
+	}
+}
+
+// A CSV that only prices persistent volumes is loaded, with or without a
+// header row.
+func TestCSVWithOnlyPVRows(t *testing.T) {
+	const row = "2019-04-17 23:34:22 UTC,pv-a,,pv,metadata.name,,0.1337,\n"
+
+	testCases := []struct {
+		name    string
+		csvData string
+	}{
+		{name: "with header", csvData: csvPricingHeader + "\n" + row},
+		{name: "without header", csvData: row},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &provider.CSVProvider{CSVLocation: writePricingCSV(t, tc.csvData)}
+			if err := c.DownloadPricingData(); err != nil {
+				t.Fatalf("DownloadPricingData: %s", err)
+			}
+
+			pv := &clustercache.PersistentVolume{}
+			pv.Name = "pv-a"
+			resPV, err := c.PVPricing(c.GetPVKey(pv, map[string]string{}, ""))
+			if err != nil {
+				t.Fatalf("PVPricing: %s", err)
+			}
+			if resPV.Cost != "0.1337" {
+				t.Errorf("Wanted price '0.1337', got '%s'", resPV.Cost)
+			}
+		})
+	}
+}
+
+// UsesRegion follows the prices that are left after a reload: a reload that
+// replaces or clears them recomputes it, and a reload that keeps them keeps it.
+func TestCSVReloadUpdatesUsesRegion(t *testing.T) {
+	const regionCSV = csvPricingHeader + "\n" +
+		"2019-04-17 23:34:22 UTC,node-a,regionone,node,metadata.name,,0.10,\n"
+
+	n := &clustercache.Node{}
+	n.Name = "node-a"
+	n.Labels = map[string]string{v1.LabelTopologyRegion: "regionone"}
+
+	testCases := []struct {
+		name           string
+		reloadFrom     func(t *testing.T) string
+		wantUsesRegion bool
+		wantKey        string
+		wantPrice      string // empty when the reload leaves no price for the node
+	}{
+		{
+			name: "CSV without regions",
+			reloadFrom: func(t *testing.T) string {
+				return writePricingCSV(t, csvPricingHeader+"\n"+"2019-04-17 23:34:22 UTC,node-a,,node,metadata.name,,0.30,\n")
+			},
+			wantUsesRegion: false,
+			wantKey:        "node-a",
+			wantPrice:      "0.30",
+		},
+		{
+			name:           "missing file",
+			reloadFrom:     func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing.csv") },
+			wantUsesRegion: false,
+			wantKey:        "node-a",
+		},
+		{
+			name:           "invalid s3 URI",
+			reloadFrom:     func(t *testing.T) string { return "s3://bucket-without-key" },
+			wantUsesRegion: false,
+			wantKey:        "node-a",
+		},
+		{
+			name:           "empty file",
+			reloadFrom:     func(t *testing.T) string { return writePricingCSV(t, "") },
+			wantUsesRegion: true,
+			wantKey:        "regionone,node-a",
+			wantPrice:      "0.10",
+		},
+		{
+			name:           "header only",
+			reloadFrom:     func(t *testing.T) string { return writePricingCSV(t, csvPricingHeader+"\n") },
+			wantUsesRegion: true,
+			wantKey:        "regionone,node-a",
+			wantPrice:      "0.10",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &provider.CSVProvider{CSVLocation: writePricingCSV(t, regionCSV)}
+			if err := c.DownloadPricingData(); err != nil {
+				t.Fatalf("DownloadPricingData: %s", err)
+			}
+			if !c.UsesRegion {
+				t.Fatalf("UsesRegion is false after loading a CSV with regions")
+			}
+
+			c.CSVLocation = tc.reloadFrom(t)
+			_ = c.DownloadPricingData() // the invalid s3 URI returns an error
+
+			if c.UsesRegion != tc.wantUsesRegion {
+				t.Errorf("Wanted UsesRegion %t, got %t", tc.wantUsesRegion, c.UsesRegion)
+			}
+			if got := c.GetKey(n.Labels, n).ID(); got != tc.wantKey {
+				t.Errorf("Wanted key '%s', got '%s'", tc.wantKey, got)
+			}
+			got, ok := nodePriceFromCSV(t, c, n)
+			if tc.wantPrice == "" && ok {
+				t.Errorf("Wanted no price, got '%s'", got)
+			}
+			if tc.wantPrice != "" && got != tc.wantPrice {
+				t.Errorf("Wanted price '%s', got '%s' (found: %t)", tc.wantPrice, got, ok)
+			}
+		})
+	}
+}
+
+// A reload that keeps the previous prices also keeps the labels used to find a
+// node's GPU type, so the node is still charged for its GPUs.
+func TestCSVReloadKeepsGPUPrice(t *testing.T) {
+	const nodeRow = "2019-04-17 23:34:22 UTC,node-a,,node,metadata.name,,0.10,\n"
+	const gpuRow = "2019-04-17 23:34:22 UTC,gpu-a,,gpu,nvidia.com/gpu_type,,0.75,\n"
+
+	n := &clustercache.Node{}
+	n.Name = "node-a"
+	n.Labels = map[string]string{"nvidia.com/gpu_type": "gpu-a"}
+	n.Status.Capacity = v1.ResourceList{"nvidia.com/gpu": *resource.NewScaledQuantity(2, 0)}
+
+	testCases := []struct {
+		name        string
+		reloadFrom  func(t *testing.T) string
+		wantGPUType string
+		wantPrice   string // empty when the reload leaves no price for the node
+	}{
+		{
+			name:        "empty file",
+			reloadFrom:  func(t *testing.T) string { return writePricingCSV(t, "") },
+			wantGPUType: "gpu-a",
+			wantPrice:   "1.600000",
+		},
+		{
+			name:        "header only",
+			reloadFrom:  func(t *testing.T) string { return writePricingCSV(t, csvPricingHeader+"\n") },
+			wantGPUType: "gpu-a",
+			wantPrice:   "1.600000",
+		},
+		{
+			name:       "CSV without GPU rows",
+			reloadFrom: func(t *testing.T) string { return writePricingCSV(t, csvPricingHeader+"\n"+nodeRow) },
+			wantPrice:  "0.10",
+		},
+		{
+			name:       "missing file",
+			reloadFrom: func(t *testing.T) string { return filepath.Join(t.TempDir(), "missing.csv") },
+		},
+		{
+			name:       "invalid s3 URI",
+			reloadFrom: func(t *testing.T) string { return "s3://bucket-without-key" },
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &provider.CSVProvider{CSVLocation: writePricingCSV(t, csvPricingHeader+"\n"+nodeRow+gpuRow)}
+			if err := c.DownloadPricingData(); err != nil {
+				t.Fatalf("DownloadPricingData: %s", err)
+			}
+			if got, ok := nodePriceFromCSV(t, c, n); !ok || got != "1.600000" {
+				t.Fatalf("Wanted price '1.600000' before the reload, got '%s' (found: %t)", got, ok)
+			}
+
+			c.CSVLocation = tc.reloadFrom(t)
+			_ = c.DownloadPricingData() // the invalid s3 URI returns an error
+
+			if got := c.GetKey(n.Labels, n).GPUType(); got != tc.wantGPUType {
+				t.Errorf("Wanted GPU type '%s', got '%s'", tc.wantGPUType, got)
+			}
+			got, ok := nodePriceFromCSV(t, c, n)
+			if ok != (tc.wantPrice != "") || got != tc.wantPrice {
+				t.Errorf("Wanted price '%s', got '%s' (found: %t)", tc.wantPrice, got, ok)
+			}
+		})
+	}
+}

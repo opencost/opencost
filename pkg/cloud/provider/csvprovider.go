@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,7 +70,7 @@ func (c *CSVProvider) DownloadPricingData() error {
 	pvpricing := make(map[string]*price)
 	gpupricing := make(map[string]*price)
 	gpulabelpricing := make(map[string]*price)
-	c.GPUMapFields = make([]string, 0, 1)
+	gpuMapFields := make([]string, 0, 1)
 	header, err := csvutil.Header(price{}, "csv")
 	if err != nil {
 		return err
@@ -100,6 +101,8 @@ func (c *CSVProvider) DownloadPricingData() error {
 			c.PricingPV = pvpricing
 			c.GPUClassPricing = gpupricing
 			c.GPULabelPricing = gpulabelpricing
+			c.GPUMapFields = gpuMapFields
+			c.UsesRegion = false
 			return fmt.Errorf("Invalid s3 URI: %s", c.CSVLocation)
 		}
 	} else {
@@ -113,6 +116,8 @@ func (c *CSVProvider) DownloadPricingData() error {
 		c.PricingPV = pvpricing
 		c.GPUClassPricing = gpupricing
 		c.GPULabelPricing = gpulabelpricing
+		c.GPUMapFields = gpuMapFields
+		c.UsesRegion = false
 		return nil
 	}
 	csvReader := csv.NewReader(csvr)
@@ -127,8 +132,11 @@ func (c *CSVProvider) DownloadPricingData() error {
 		c.PricingPV = pvpricing
 		c.GPUClassPricing = gpupricing
 		c.GPULabelPricing = gpulabelpricing
+		c.GPUMapFields = gpuMapFields
+		c.UsesRegion = false
 		return err
 	}
+	usesRegion := false
 	for {
 		p := price{}
 		err := dec.Decode(&p)
@@ -151,11 +159,14 @@ func (c *CSVProvider) DownloadPricingData() error {
 			log.Infof("Error during spot info decode: %+v", err)
 			continue
 		}
+		if isHeaderRecord(dec.Record(), header) {
+			continue
+		}
 		log.Infof("Found price info %+v", p)
 		key := strings.ToLower(p.InstanceID)
 		if p.Region != "" { // strip the casing from region and add to key.
 			key = fmt.Sprintf("%s,%s", strings.ToLower(p.Region), strings.ToLower(p.InstanceID))
-			c.UsesRegion = true
+			usesRegion = true
 		}
 		if p.AssetClass == "pv" {
 			pvpricing[key] = &p
@@ -182,7 +193,7 @@ func (c *CSVProvider) DownloadPricingData() error {
 			c.NodeMapField = p.InstanceIDField
 		} else if p.AssetClass == "gpu" {
 			gpupricing[key] = &p
-			c.GPUMapFields = append(c.GPUMapFields, strings.ToLower(p.InstanceIDField))
+			gpuMapFields = append(gpuMapFields, strings.ToLower(p.InstanceIDField))
 		} else if p.AssetClass == "gpulabel" {
 			labelKeyValue := p.InstanceIDField + "=" + p.InstanceID
 			gpulabelpricing[labelKeyValue] = &p
@@ -192,17 +203,28 @@ func (c *CSVProvider) DownloadPricingData() error {
 			c.NodeMapField = p.InstanceIDField
 		}
 	}
-	if len(pricing) > 0 || len(gpupricing) > 0 || len(gpulabelpricing) > 0 {
+	if len(pricing) > 0 || len(pvpricing) > 0 || len(gpupricing) > 0 || len(gpulabelpricing) > 0 {
 		c.Pricing = pricing
 		c.NodeClassPricing = nodeclasspricing
 		c.NodeClassCount = nodeclasscount
 		c.PricingPV = pvpricing
 		c.GPUClassPricing = gpupricing
 		c.GPULabelPricing = gpulabelpricing
+		c.GPUMapFields = gpuMapFields
+		c.UsesRegion = usesRegion
 	} else {
 		log.DedupedWarningf(5, "No data received from csv at %s", c.CSVLocation)
 	}
 	return nil
+}
+
+// isHeaderRecord reports whether record is the CSV's column title row. The
+// decoder is given the header, so it reads that row as data unless it is
+// skipped. Case, surrounding spaces and a UTF-8 byte order mark are ignored.
+func isHeaderRecord(record, header []string) bool {
+	return slices.EqualFunc(record, header, func(field, title string) bool {
+		return strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(field, "\ufeff")), title)
+	})
 }
 
 type csvKey struct {
