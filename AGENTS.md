@@ -84,6 +84,11 @@ just test-core
 just test-opencost
 just test-prometheus-source
 just test-collector-source
+just test-pricing-basic
+just test-pricing-public
+
+# The pull-request regression workflow also runs the local suite documented in
+# tools/regression/README.md.
 
 # Build local binary
 just build-local

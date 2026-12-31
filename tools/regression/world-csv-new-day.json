@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "origin": "Simulated Kubernetes objects and telemetry values; not a recorded workload.",
+  "interval": "5m",
+  "window": "[T-24h,T] where T is a captured UTC midnight",
+  "warmup": "none; each pod's samples start at its first active instant",
+  "units": {
+    "cpu_request": "cores",
+    "memory_request": "bytes",
+    "cpu_price": "USD/core-hour",
+    "memory_price": "USD/GiB-hour",
+    "active": "[hours before T when the pod starts, hours before T when it ends]"
+  },
+  "id": "world-csv-new-day",
+  "inputs": {
+    "node_cpu_cores": 2,
+    "node_memory_bytes": 4294967296,
+    "cpu_price": 0.031611,
+    "memory_price": 0.004237,
+    "days": 2
+  },
+  "objects": {
+    "pods": [
+      {
+        "name": "steady",
+        "namespace": "default",
+        "labels": {
+          "team": "world"
+        },
+        "cpu_request": 0.5,
+        "cpu_usage": 0.25,
+        "memory_request": 1073741824,
+        "memory_usage": 805306368,
+        "active": [
+          48,
+          0
+        ],
+        "end_state": "running"
+      }
+    ]
+  },
+  "seeded_csv": {
+    "date_hours_before_T": 48,
+    "total_cost": 9.99999,
+    "pod": "seeded-earlier-export"
+  }
+}

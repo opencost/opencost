@@ -139,6 +139,10 @@ Testing is provided by the `just test` command which runs
 - [go test](https://go.dev/doc/tutorial/add-a-test) unit tests
 - [go vet](https://pkg.go.dev/cmd/vet) code quality checks
 
+The pull-request regression workflow also exercises the checked-out agent with
+disposable simulated clusters. See [the local regression suite](tools/regression/README.md)
+for setup, execution, and coverage limitations.
+
 ## Running the integration tests
 
 End-to-end tests live in [opencost-integration-tests](https://github.com/opencost/opencost-integration-tests) and run against a running OpenCost set by `OPENCOST_URL`; see its README.
