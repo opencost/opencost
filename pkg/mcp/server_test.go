@@ -1827,3 +1827,27 @@ func TestQueries_RejectWindowsOverTheLimit(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "maximum of 100")
 }
+
+func TestQueryCloudCosts_AggregateNormalization(t *testing.T) {
+	dq := &dummyQuerier{}
+	s := &MCPServer{cloudQuerier: dq}
+	req := &OpenCostQueryRequest{QueryType: CloudCostQueryType, Window: "5d", CloudCostParams: &CloudCostQuery{Aggregate: " PROVIDER,Service, label:Team"}}
+	_, err := s.QueryCloudCosts(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"provider", "service", "label:Team"}, dq.last.AggregateBy)
+
+	req.CloudCostParams.Aggregate = ""
+	_, err = s.QueryCloudCosts(context.Background(), req)
+	require.NoError(t, err)
+	assert.Nil(t, dq.last.AggregateBy)
+}
+
+func TestQueryCloudCosts_InvalidAggregate(t *testing.T) {
+	dq := &dummyQuerier{}
+	s := &MCPServer{cloudQuerier: dq}
+	req := &OpenCostQueryRequest{QueryType: CloudCostQueryType, Window: "5d", CloudCostParams: &CloudCostQuery{Aggregate: "provider,unknown"}}
+	_, err := s.QueryCloudCosts(context.Background(), req)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid 'aggregate'")
+	assert.Nil(t, dq.last.AggregateBy)
+}
