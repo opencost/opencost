@@ -39,12 +39,6 @@ func (c *Calculator) calculateModelCosts(m *InferenceCost) {
 		m.CostPerMillionTokens[CostBasisUsage] = m.UsageTotalCost / m.TotalTokens * 1_000_000
 	}
 
-	// Case 1: no tokens or no cost — allocation method not applicable.
-	if m.TotalTokens == 0 || (m.AllocationTotalCost == 0 && m.UsageTotalCost == 0) {
-		m.AllocationMethod = ""
-		return
-	}
-
 	// Cache savings fraction: fraction of prompt tokens served from KV cache.
 	// Clamped to [0, 1]: vllm:prefix_cache_hits_total counts tokens retrieved
 	// from cache per request, while vllm:prompt_tokens_total counts new input
@@ -56,6 +50,12 @@ func (c *Calculator) calculateModelCosts(m *InferenceCost) {
 		m.CacheSavingsFraction = 0
 	} else if m.PromptTokens > 0 {
 		m.CacheSavingsFraction = min(m.CachedTokens/m.PromptTokens, 1.0)
+	}
+
+	// Skip the cost split when there are no tokens or no costs to allocate.
+	if m.TotalTokens == 0 || (m.AllocationTotalCost == 0 && m.UsageTotalCost == 0) {
+		m.AllocationMethod = ""
+		return
 	}
 
 	// Input/output split — choose the allocation method.
