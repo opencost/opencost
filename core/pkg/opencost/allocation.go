@@ -425,12 +425,12 @@ func (pva *PVAllocation) SanitizeNaN() {
 	if pva == nil {
 		return
 	}
-	if math.IsNaN(pva.ByteHours) {
-		log.DedupedWarningf(5, "PVAllocation: Unexpected NaN found for ByteHours")
+	if math.IsNaN(pva.ByteHours) || math.IsInf(pva.ByteHours, 0) {
+		log.DedupedWarningf(5, "PVAllocation: Unexpected NaN or Inf found for ByteHours")
 		pva.ByteHours = 0
 	}
-	if math.IsNaN(pva.Cost) {
-		log.DedupedWarningf(5, "PVAllocation: Unexpected NaN found for Cost")
+	if math.IsNaN(pva.Cost) || math.IsInf(pva.Cost, 0) {
+		log.DedupedWarningf(5, "PVAllocation: Unexpected NaN or Inf found for Cost")
 		pva.Cost = 0
 	}
 }
@@ -561,68 +561,68 @@ func (parcs ProportionalAssetResourceCosts) Add(that ProportionalAssetResourceCo
 
 func (parcs ProportionalAssetResourceCosts) SanitizeNaN() {
 	for key, parc := range parcs {
-		if math.IsNaN(parc.CPUPercentage) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for CPUPercentage name:%s", parc.Name)
+		if math.IsNaN(parc.CPUPercentage) || math.IsInf(parc.CPUPercentage, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for CPUPercentage name:%s", parc.Name)
 			parc.CPUPercentage = 0
 		}
-		if math.IsNaN(parc.GPUPercentage) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for GPUPercentage name:%s", parc.Name)
+		if math.IsNaN(parc.GPUPercentage) || math.IsInf(parc.GPUPercentage, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for GPUPercentage name:%s", parc.Name)
 			parc.GPUPercentage = 0
 		}
-		if math.IsNaN(parc.RAMPercentage) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for RAMPercentage name:%s", parc.Name)
+		if math.IsNaN(parc.RAMPercentage) || math.IsInf(parc.RAMPercentage, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for RAMPercentage name:%s", parc.Name)
 			parc.RAMPercentage = 0
 		}
-		if math.IsNaN(parc.LoadBalancerPercentage) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for LoadBalancerPercentage name:%s", parc.Name)
+		if math.IsNaN(parc.LoadBalancerPercentage) || math.IsInf(parc.LoadBalancerPercentage, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for LoadBalancerPercentage name:%s", parc.Name)
 			parc.LoadBalancerPercentage = 0
 		}
-		if math.IsNaN(parc.PVPercentage) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for PVPercentage name:%s", parc.Name)
+		if math.IsNaN(parc.PVPercentage) || math.IsInf(parc.PVPercentage, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for PVPercentage name:%s", parc.Name)
 			parc.PVPercentage = 0
 		}
-		if math.IsNaN(parc.NodeResourceCostPercentage) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for NodeResourceCostPercentage name:%s", parc.Name)
+		if math.IsNaN(parc.NodeResourceCostPercentage) || math.IsInf(parc.NodeResourceCostPercentage, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for NodeResourceCostPercentage name:%s", parc.Name)
 			parc.NodeResourceCostPercentage = 0
 		}
-		if math.IsNaN(parc.GPUTotalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for GPUTotalCost name:%s", parc.Name)
+		if math.IsNaN(parc.GPUTotalCost) || math.IsInf(parc.GPUTotalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for GPUTotalCost name:%s", parc.Name)
 			parc.GPUTotalCost = 0
 		}
-		if math.IsNaN(parc.GPUProportionalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for GPUProportionalCost name:%s", parc.Name)
+		if math.IsNaN(parc.GPUProportionalCost) || math.IsInf(parc.GPUProportionalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for GPUProportionalCost name:%s", parc.Name)
 			parc.GPUProportionalCost = 0
 		}
-		if math.IsNaN(parc.CPUTotalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for CPUTotalCost name:%s", parc.Name)
+		if math.IsNaN(parc.CPUTotalCost) || math.IsInf(parc.CPUTotalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for CPUTotalCost name:%s", parc.Name)
 			parc.CPUTotalCost = 0
 		}
-		if math.IsNaN(parc.CPUProportionalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for CPUProportionalCost name:%s", parc.Name)
+		if math.IsNaN(parc.CPUProportionalCost) || math.IsInf(parc.CPUProportionalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for CPUProportionalCost name:%s", parc.Name)
 			parc.CPUProportionalCost = 0
 		}
-		if math.IsNaN(parc.RAMTotalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for RAMTotalCost name:%s", parc.Name)
+		if math.IsNaN(parc.RAMTotalCost) || math.IsInf(parc.RAMTotalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for RAMTotalCost name:%s", parc.Name)
 			parc.RAMTotalCost = 0
 		}
-		if math.IsNaN(parc.RAMProportionalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for RAMProportionalCost name:%s", parc.Name)
+		if math.IsNaN(parc.RAMProportionalCost) || math.IsInf(parc.RAMProportionalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for RAMProportionalCost name:%s", parc.Name)
 			parc.RAMProportionalCost = 0
 		}
-		if math.IsNaN(parc.LoadBalancerProportionalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for LoadBalancerProportionalCost name:%s", parc.Name)
+		if math.IsNaN(parc.LoadBalancerProportionalCost) || math.IsInf(parc.LoadBalancerProportionalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for LoadBalancerProportionalCost name:%s", parc.Name)
 			parc.LoadBalancerProportionalCost = 0
 		}
-		if math.IsNaN(parc.LoadBalancerTotalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for LoadBalancerTotalCost name:%s", parc.Name)
+		if math.IsNaN(parc.LoadBalancerTotalCost) || math.IsInf(parc.LoadBalancerTotalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for LoadBalancerTotalCost name:%s", parc.Name)
 			parc.LoadBalancerTotalCost = 0
 		}
-		if math.IsNaN(parc.PVProportionalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for PVProportionalCost name:%s", parc.Name)
+		if math.IsNaN(parc.PVProportionalCost) || math.IsInf(parc.PVProportionalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for PVProportionalCost name:%s", parc.Name)
 			parc.PVProportionalCost = 0
 		}
-		if math.IsNaN(parc.PVTotalCost) {
-			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN found for PVTotalCost name:%s", parc.Name)
+		if math.IsNaN(parc.PVTotalCost) || math.IsInf(parc.PVTotalCost, 0) {
+			log.DedupedWarningf(5, "ProportionalAssetResourceCosts: Unexpected NaN or Inf found for PVTotalCost name:%s", parc.Name)
 			parc.PVTotalCost = 0
 		}
 
@@ -679,36 +679,36 @@ func (scbs SharedCostBreakdowns) Add(that SharedCostBreakdowns) {
 
 func (scbs SharedCostBreakdowns) SanitizeNaN() {
 	for key, scb := range scbs {
-		if math.IsNaN(scb.CPUCost) {
-			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN found for CPUCost name:%s", scb.Name)
+		if math.IsNaN(scb.CPUCost) || math.IsInf(scb.CPUCost, 0) {
+			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN or Inf found for CPUCost name:%s", scb.Name)
 			scb.CPUCost = 0
 		}
-		if math.IsNaN(scb.GPUCost) {
-			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN found for GPUCost name:%s", scb.Name)
+		if math.IsNaN(scb.GPUCost) || math.IsInf(scb.GPUCost, 0) {
+			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN or Inf found for GPUCost name:%s", scb.Name)
 			scb.GPUCost = 0
 		}
-		if math.IsNaN(scb.RAMCost) {
-			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN found for RAMCost name:%s", scb.Name)
+		if math.IsNaN(scb.RAMCost) || math.IsInf(scb.RAMCost, 0) {
+			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN or Inf found for RAMCost name:%s", scb.Name)
 			scb.RAMCost = 0
 		}
-		if math.IsNaN(scb.PVCost) {
-			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN found for PVCost name:%s", scb.Name)
+		if math.IsNaN(scb.PVCost) || math.IsInf(scb.PVCost, 0) {
+			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN or Inf found for PVCost name:%s", scb.Name)
 			scb.PVCost = 0
 		}
-		if math.IsNaN(scb.NetworkCost) {
-			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN found for NetworkCost name:%s", scb.Name)
+		if math.IsNaN(scb.NetworkCost) || math.IsInf(scb.NetworkCost, 0) {
+			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN or Inf found for NetworkCost name:%s", scb.Name)
 			scb.NetworkCost = 0
 		}
-		if math.IsNaN(scb.LBCost) {
-			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN found for LBCost name:%s", scb.Name)
+		if math.IsNaN(scb.LBCost) || math.IsInf(scb.LBCost, 0) {
+			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN or Inf found for LBCost name:%s", scb.Name)
 			scb.LBCost = 0
 		}
-		if math.IsNaN(scb.ExternalCost) {
-			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN found for ExternalCost name:%s", scb.Name)
+		if math.IsNaN(scb.ExternalCost) || math.IsInf(scb.ExternalCost, 0) {
+			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN or Inf found for ExternalCost name:%s", scb.Name)
 			scb.ExternalCost = 0
 		}
-		if math.IsNaN(scb.TotalCost) {
-			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN found for TotalCost name:%s", scb.Name)
+		if math.IsNaN(scb.TotalCost) || math.IsInf(scb.TotalCost, 0) {
+			log.DedupedWarningf(5, "SharedCostBreakdown: Unexpected NaN or Inf found for TotalCost name:%s", scb.Name)
 			scb.TotalCost = 0
 		}
 		scbs[key] = scb
