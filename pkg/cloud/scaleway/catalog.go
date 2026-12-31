@@ -437,6 +437,8 @@ func (s *catalogStore) add(p *catalogProduct) {
 			s.dropped["unmapped_volume_class"]++
 			return
 		}
+		// Catalog volume rates are per decimal GB-hour; allocation is GiB-based.
+		price *= 1024 * 1024 * 1024 / 1e9
 		key := volumeKey{Locality: p.LocalityValue, StorageClass: storageClass}
 		s.volumesSet(key, price, p.SKU)
 	case "load_balancer":
@@ -513,7 +515,7 @@ func (s *catalogStore) instancePrice(zone, offerID string) (float64, bool) {
 	return 0, false
 }
 
-// volumePrice resolves a per-GB-hour volume price by cascading zone → region → global (FR-008).
+// volumePrice resolves a per-GiB-hour volume price by cascading zone → region → global (FR-008).
 func (s *catalogStore) volumePrice(zone, storageClass string) (float64, bool) {
 	if p, ok := s.volumes[volumeKey{Locality: zone, StorageClass: storageClass}]; ok {
 		return p, true

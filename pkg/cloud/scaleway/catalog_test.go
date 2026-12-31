@@ -523,12 +523,12 @@ func TestBuildStoreAllTypes(t *testing.T) {
 		t.Errorf("currency-mismatch product must be used as-is: got (%v, %v)", price, ok)
 	}
 
-	// Volumes (per GB-hour)
-	if price, ok := store.volumePrice("fr-par-1", "volume-bssd"); !ok || !closeEnough(price, 0.000129999) {
-		t.Errorf("volume bssd = (%v, %v), want (0.000129999, true)", price, ok)
+	// Volumes (per GiB-hour, converted from decimal GB-hour)
+	if price, ok := store.volumePrice("fr-par-1", "volume-bssd"); !ok || !closeEnough(price, 0.000139585363378176) {
+		t.Errorf("volume bssd = (%v, %v), want (0.000139585363378176, true)", price, ok)
 	}
-	if price, ok := store.volumePrice("fr-par-1", "volume-ll-15k"); !ok || !closeEnough(price, 0.000177) {
-		t.Errorf("volume ll-15k = (%v, %v), want (0.000177, true)", price, ok)
+	if price, ok := store.volumePrice("fr-par-1", "volume-ll-15k"); !ok || !closeEnough(price, 0.000190052302848) {
+		t.Errorf("volume ll-15k = (%v, %v), want (0.000190052302848, true)", price, ok)
 	}
 	if _, ok := store.volumePrice("fr-par-1", "volume-lssd"); ok {
 		t.Error("unmapped volume class must not be in the store (legacy fallback)")
@@ -658,8 +658,8 @@ func TestBuildStoreLiveShapes(t *testing.T) {
 	if price, ok := store.controlPlanePrice("fr-par"); !ok || price != 0 {
 		t.Errorf("live-shape mutualized @ fr-par = (%v, %v), want (0, true)", price, ok)
 	}
-	if price, ok := store.volumePrice("fr-par-1", "volume-bssd"); !ok || !closeEnough(price, 0.000129999) {
-		t.Errorf("end_of_growth bssd @ fr-par-1 = (%v, %v), want (0.000129999, true)", price, ok)
+	if price, ok := store.volumePrice("fr-par-1", "volume-bssd"); !ok || !closeEnough(price, 0.000139585363378176) {
+		t.Errorf("end_of_growth bssd @ fr-par-1 = (%v, %v), want (0.000139585363378176, true)", price, ok)
 	}
 	if _, ok := store.controlPlaneTiers["fr-par/"]; ok {
 		t.Error("multicloud SKU must not create an empty-tier entry")

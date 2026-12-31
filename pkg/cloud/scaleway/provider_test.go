@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
 	instance "github.com/scaleway/scaleway-sdk-go/api/instance/v1"
@@ -266,13 +267,13 @@ func TestNodePricingCatalogFirst(t *testing.T) {
 func TestPVPricingCatalogFirst(t *testing.T) {
 	c := newProviderWithCatalog(t)
 
-	// Catalog hit (per GB-hour).
+	// Catalog hit (per GiB-hour).
 	pv, err := c.PVPricing(pvKey("fr-par-1", "volume-bssd"))
 	if err != nil || pv == nil {
 		t.Fatalf("PVPricing = (%+v, %v)", pv, err)
 	}
-	if !strings.HasPrefix(pv.Cost, "0.000129999") {
-		t.Errorf("pv.Cost = %q, want catalog price 0.000129999", pv.Cost)
+	if !strings.HasPrefix(pv.Cost, "0.000139585363378176") {
+		t.Errorf("pv.Cost = %q, want catalog price 0.000139585363378176", pv.Cost)
 	}
 	if pv.Class != "volume-bssd" {
 		t.Errorf("pv.Class = %q", pv.Class)
@@ -294,6 +295,49 @@ func TestPVPricingCatalogFirst(t *testing.T) {
 	}
 	if pv.Cost != "" {
 		t.Errorf("pv.Cost = %q, want empty", pv.Cost)
+	}
+}
+
+func TestResolveClusterZoneDeterministic(t *testing.T) {
+	fr1 := &clustercache.Node{Labels: map[string]string{"topology.kubernetes.io/zone": "fr-par-1"}}
+	fr2 := &clustercache.Node{Labels: map[string]string{"topology.kubernetes.io/zone": "fr-par-2"}}
+	for _, nodes := range [][]*clustercache.Node{{fr2, fr1}, {fr1, fr2}} {
+		cache := &clustercache.MockClusterCache{Nodes: nodes}
+		if got := resolveClusterZone(cache); got != "fr-par-1" {
+			t.Errorf("resolveClusterZone = %q, want fr-par-1", got)
+		}
+	}
+}
+
+func TestClusterZoneCachedUntilPricingRefresh(t *testing.T) {
+	cache := &clustercache.MockClusterCache{Nodes: []*clustercache.Node{
+		{Labels: map[string]string{"topology.kubernetes.io/zone": "fr-par-2"}},
+		{Labels: map[string]string{"topology.kubernetes.io/zone": "fr-par-1"}},
+	}}
+	c := newProviderWithCatalog(t)
+	c.Clientset = cache
+	c.Config = scalewayTestConfig{}
+	c.catalogFetchFn = func(string) (*catalogStore, error) { return buildTestStore(t), nil }
+	if err := c.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData() error: %v", err)
+	}
+	if got := c.clusterZone(); got != "fr-par-1" {
+		t.Fatalf("clusterZone = %q, want fr-par-1", got)
+	}
+	lb, err := c.LoadBalancerPricing()
+	if err != nil || !closeEnough(lb.Cost, 0.023) {
+		t.Fatalf("LoadBalancerPricing = (%+v, %v), want 0.023", lb, err)
+	}
+
+	cache.Nodes = []*clustercache.Node{{Labels: map[string]string{"topology.kubernetes.io/zone": "nl-ams-1"}}}
+	if got := c.clusterZone(); got != "fr-par-1" {
+		t.Fatalf("clusterZone changed without pricing refresh: %q", got)
+	}
+	if err := c.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData() error: %v", err)
+	}
+	if got := c.clusterZone(); got != "nl-ams-1" {
+		t.Fatalf("clusterZone after refresh = %q, want nl-ams-1", got)
 	}
 }
 

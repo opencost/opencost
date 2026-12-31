@@ -45,9 +45,10 @@ type Scaleway struct {
 	// Catalog is the catalog-backed pricing store (see catalog.go). It is
 	// swapped in atomically under DownloadPricingDataLock and is nil until
 	// the first successful fetch (edge case 1: a failed fetch never wipes it).
-	Catalog        *catalogStore
-	catalogFetched bool // true iff the last full catalog fetch completed
-	catalogError   string
+	Catalog          *catalogStore
+	catalogFetched   bool // true iff the last full catalog fetch completed
+	catalogError     string
+	clusterZoneValue string // cluster locality cached on pricing refresh
 
 	// test overrides for network fetchers; nil uses the real implementation
 	catalogFetchFn func(string) (*catalogStore, error)
@@ -115,8 +116,11 @@ func (c *Scaleway) DownloadPricingData() error {
 		pricing, legacyErr = c.fetchLegacyPricing()
 	}
 
+	clusterZone := resolveClusterZone(c.Clientset)
+
 	var catalogErrorMsg string
 	c.DownloadPricingDataLock.Lock()
+	c.clusterZoneValue = clusterZone
 	if catalogErr != nil {
 		c.catalogFetched = false
 		c.catalogError = catalogErr.Error()
@@ -322,18 +326,25 @@ func (c *Scaleway) LoadBalancerPricing() (*models.LoadBalancer, error) {
 	}, nil
 }
 
-// clusterZone resolves the cluster's zone from cached node labels, when
-// available (used for catalog lookups that require a zone).
+// clusterZone returns the cluster locality resolved on the last pricing
+// refresh. Callers must hold DownloadPricingDataLock.
 func (c *Scaleway) clusterZone() string {
-	if c.Clientset == nil {
+	return c.clusterZoneValue
+}
+
+// resolveClusterZone selects the lexicographically first node zone so
+// multi-zone clusters resolve deterministically.
+func resolveClusterZone(cache clustercache.ClusterCache) string {
+	if cache == nil {
 		return ""
 	}
-	for _, n := range c.Clientset.GetAllNodes() {
-		if zone, ok := util.GetZone(n.Labels); ok {
-			return zone
+	zone := ""
+	for _, n := range cache.GetAllNodes() {
+		if z, ok := util.GetZone(n.Labels); ok && z != "" && (zone == "" || z < zone) {
+			zone = z
 		}
 	}
-	return ""
+	return zone
 }
 
 func (c *Scaleway) NetworkPricing() (*models.Network, error) {
