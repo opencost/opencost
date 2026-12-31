@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
@@ -287,7 +288,7 @@ func (cp *CustomProvider) GetKey(labels map[string]string, n *clustercache.Node)
 		}
 	}
 
-	return &customProviderKey{
+	key := &customProviderKey{
 		SpotLabel:      cp.SpotLabel,
 		SpotLabelValue: cp.SpotLabelValue,
 		GPULabel:       cp.GPULabel,
@@ -296,6 +297,14 @@ func (cp *CustomProvider) GetKey(labels map[string]string, n *clustercache.Node)
 		GPUCountValue:  gpuCount,
 		Labels:         labels,
 	}
+	// Spot nodes are left out because there is no "default,spot,gpu" price: their prices would become 0.
+	if n != nil && gpuTypeName == "" && key.Features() == "default" {
+		if count := sharedGPUCount(n); count > 0 {
+			key.GPUTypeName = "nvidia.com/gpu"
+			key.GPUCountValue = count
+		}
+	}
+	return key
 }
 
 // ExternalAllocations represents tagged assets outside the scope of kubernetes.
@@ -444,6 +453,24 @@ func (key *customPVKey) Features() string {
 		log.Debugf("No voltype mapping for %s's storageClass: %s", key.Name, storageClass)
 	}
 	return region + "," + class
+}
+
+// sharedGPUCount returns the number of physical GPUs of a node that lists them only as "nvidia.com/gpu.shared" or as MIG
+// slices ("nvidia.com/mig-..."), or 0. GetNodeCost counts these GPUs from the same labels of NVIDIA's GPU Feature Discovery.
+func sharedGPUCount(n *clustercache.Node) int {
+	if _, ok := n.Labels["nvidia.com/gpu.replicas"]; !ok {
+		return 0
+	}
+	for name, quantity := range n.Status.Capacity {
+		if (name == "nvidia.com/gpu.shared" || strings.HasPrefix(string(name), "nvidia.com/mig-")) && quantity.Value() > 0 {
+			count, err := strconv.Atoi(n.Labels["nvidia.com/gpu.count"])
+			if err != nil {
+				return 0
+			}
+			return count
+		}
+	}
+	return 0
 }
 
 func (k *customProviderKey) GPUCount() int {
