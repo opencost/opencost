@@ -39,19 +39,27 @@ func (bq *BoaQuerier) Equals(config cloud.Config) bool {
 	return bq.BOAConfiguration.Equals(&thatConfig.BOAConfiguration)
 }
 
-// QueryInstanceBill performs the request to the BSS client and get the response for the current page number
-func (bq *BoaQuerier) QueryInstanceBill(client *bssopenapi.Client, isBillingItem bool, invocationScheme, granularity, billingCycle, billingDate string, pageNum int) (*bssopenapi.QueryInstanceBillResponse, error) {
-	log.Debugf("QueryInstanceBill: query for BSS Open API for billing date: %s with pageNum: %d ", billingDate, pageNum)
+func buildQueryInstanceBillRequest(isBillingItem bool, invocationScheme, granularity, billingCycle, billingDate string, pageNum int) *bssopenapi.QueryInstanceBillRequest {
 	request := bssopenapi.CreateQueryInstanceBillRequest()
 	request.Scheme = invocationScheme
 	request.BillingCycle = billingCycle
-	request.IsBillingItem = requests.NewBoolean(true)
+	request.IsBillingItem = requests.NewBoolean(isBillingItem)
 	request.Granularity = granularity
 	request.BillingDate = billingDate
 	request.PageNum = requests.NewInteger(pageNum)
+	return request
+}
+
+// QueryInstanceBill performs the request to the BSS client and get the response for the current page number
+func (bq *BoaQuerier) QueryInstanceBill(client *bssopenapi.Client, isBillingItem bool, invocationScheme, granularity, billingCycle, billingDate string, pageNum int) (*bssopenapi.QueryInstanceBillResponse, error) {
+	log.Debugf("QueryInstanceBill: query for BSS Open API for billing date: %s with pageNum: %d ", billingDate, pageNum)
+	request := buildQueryInstanceBillRequest(isBillingItem, invocationScheme, granularity, billingCycle, billingDate, pageNum)
 	response, err := client.QueryInstanceBill(request)
 	if err != nil {
 		return nil, fmt.Errorf("QueryInstanceBill: Failed to hit the BSS Open API with error for page num %d: %v", pageNum, err)
+	}
+	if response == nil {
+		return nil, fmt.Errorf("QueryInstanceBill: Received nil response from BSS Open API for page num %d", pageNum)
 	}
 	log.Debugf("QueryInstanceBill: Total Number of total items for billing Date: %s pageNum: %d is %d", billingDate, pageNum, response.Data.TotalCount)
 	return response, nil
@@ -60,17 +68,31 @@ func (bq *BoaQuerier) QueryInstanceBill(client *bssopenapi.Client, isBillingItem
 // QueryBoaPaginated Calls the API in a paginated fashion. There's no paramter in API that can distinguish if it hasMorePages
 // hence the logic of processedItem <= TotalItem.
 func (bq *BoaQuerier) QueryBoaPaginated(client *bssopenapi.Client, isBillingItem bool, invocationScheme, granularity, billingCycle, billingDate string, fn func(*bssopenapi.QueryInstanceBillResponse) bool) error {
+	return queryBoaPaginatedWith(func(pageNum int) (*bssopenapi.QueryInstanceBillResponse, error) {
+		return bq.QueryInstanceBill(client, isBillingItem, invocationScheme, granularity, billingCycle, billingDate, pageNum)
+	}, billingCycle, billingDate, fn)
+}
+
+func queryBoaPaginatedWith(queryFn func(pageNum int) (*bssopenapi.QueryInstanceBillResponse, error), billingCycle, billingDate string, fn func(*bssopenapi.QueryInstanceBillResponse) bool) error {
 	pageNum := 1
 	processedItem := 0 // setting default here to hit the API for the first time
 	totalItem := 1
 	for processedItem < totalItem {
 		log.Debugf("QueryBoaPaginated: query for BSS Open API for billing date: %s with pageNum: %d", billingDate, pageNum)
-		response, err := bq.QueryInstanceBill(client, isBillingItem, invocationScheme, granularity, billingCycle, billingDate, pageNum)
+		response, err := queryFn(pageNum)
 		if err != nil {
 			return fmt.Errorf("QueryBoaPaginated for billing cycle : %s, billing date: %s, page num %d: %v", billingCycle, billingDate, pageNum, err)
 		}
-		fn(response)
+		if response == nil {
+			return fmt.Errorf("QueryBoaPaginated for billing cycle : %s, billing date: %s, page num %d: received nil response", billingCycle, billingDate, pageNum)
+		}
+		if !fn(response) {
+			break
+		}
 		totalItem = response.Data.TotalCount
+		if response.Data.PageSize <= 0 && processedItem < totalItem {
+			return fmt.Errorf("QueryBoaPaginated for billing cycle : %s, billing date: %s, page num %d: invalid PageSize %d for TotalCount %d", billingCycle, billingDate, pageNum, response.Data.PageSize, totalItem)
+		}
 		processedItem += response.Data.PageSize
 		pageNum += 1
 	}
