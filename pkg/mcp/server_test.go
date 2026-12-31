@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"io"
+	"math"
 	"testing"
 	"time"
 
@@ -1451,6 +1452,37 @@ func TestQueryEfficiency_InvalidWindow(t *testing.T) {
 	_, err := s.QueryEfficiency(context.Background(), req)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to parse window")
+}
+
+func TestQueryEfficiency_InvalidBufferMultiplier(t *testing.T) {
+	s := &MCPServer{}
+
+	tests := []struct {
+		name  string
+		value float64
+	}{
+		{name: "zero", value: 0},
+		{name: "negative", value: -1.0},
+		{name: "nan", value: math.NaN()},
+		{name: "pos_inf", value: math.Inf(1)},
+		{name: "neg_inf", value: math.Inf(-1)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v := tc.value
+			req := &OpenCostQueryRequest{
+				QueryType: EfficiencyQueryType,
+				Window:    "24h",
+				EfficiencyParams: &EfficiencyQuery{
+					EfficiencyBufferMultiplier: &v,
+				},
+			}
+			_, err := s.QueryEfficiency(context.Background(), req)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "invalid efficiencyBufferMultiplier")
+		})
+	}
 }
 
 func TestQueryEfficiency_DefaultBufferMultiplier(t *testing.T) {
