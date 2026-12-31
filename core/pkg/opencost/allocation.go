@@ -1091,6 +1091,23 @@ func (a *Allocation) GPUEfficiency() float64 {
 	return 1.0
 }
 
+// GPUUsageAvailable reports whether this allocation has GPU usage data at all.
+// GPUEfficiency returns zero both when a GPU is idle and when its usage series
+// never arrived, so a consumer that reads only the efficiency cannot tell a
+// quiet GPU from a missing DCGM exporter. Callers that need to distinguish the
+// two should check this first: when it is false, GPUEfficiency says nothing
+// about the GPU. The flag reflects the value that reached the allocation: a
+// source that has already collapsed a missing or NaN series into a numeric
+// average upstream is indistinguishable here from a measured value, so this
+// cannot tell whether every device reported.
+func (a *Allocation) GPUUsageAvailable() bool {
+	if a == nil || a.GPUAllocation == nil {
+		return false
+	}
+	v := a.GPUAllocation.GPUUsageAverage
+	return v != nil && !math.IsNaN(*v) && !math.IsInf(*v, 0)
+}
+
 // TotalEfficiency is the cost-weighted average of CPU and RAM efficiency. If
 // there is no cost at all, then efficiency is zero.
 func (a *Allocation) TotalEfficiency() float64 {
