@@ -9,6 +9,8 @@ import (
 	"github.com/opencost/opencost/core/pkg/log"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util"
+	"github.com/opencost/opencost/core/pkg/util/promutil"
+	v1 "k8s.io/api/core/v1"
 )
 
 //go:embed carbonlookupdata.csv
@@ -33,6 +35,11 @@ var (
 	carbonLookupNode    map[carbonLookupKeyNode]float64
 	carbonLookupDisk    map[carbonLookupKeyRegion]float64
 	carbonLookupNetwork map[carbonLookupKeyRegion]float64
+
+	// staticNodeProviders is the set of providers with rows in the static
+	// embedded Node table. The runtime coefficient registry (see registry.go)
+	// is consulted only for providers not in this set.
+	staticNodeProviders map[string]struct{}
 )
 
 func init() {
@@ -58,6 +65,7 @@ func init() {
 	carbonLookupNode = make(map[carbonLookupKeyNode]float64)
 	carbonLookupDisk = make(map[carbonLookupKeyRegion]float64)
 	carbonLookupNetwork = make(map[carbonLookupKeyRegion]float64)
+	staticNodeProviders = make(map[string]struct{})
 
 	for _, row := range rows {
 		// Skip blank records (e.g. a trailing newline in the CSV).
@@ -82,6 +90,7 @@ func init() {
 
 		switch assetType {
 		case "Node":
+			staticNodeProviders[provider] = struct{}{}
 			carbonLookupNode[carbonLookupKeyNode{
 				provider:     provider,
 				region:       region,
@@ -138,11 +147,21 @@ func lookupCarbonCoeff(asset opencost.Asset) float64 {
 		return 0
 	}
 
-	region, _ := util.GetRegion(asset.GetLabels())
-	instanceType, _ := util.GetInstanceType(asset.GetLabels())
+	labels := asset.GetLabels()
+	region := regionFromLabels(labels)
+	instanceType := instanceTypeFromLabels(labels)
 
 	switch asset.Type() {
 	case opencost.NodeAssetType:
+		// Providers with no static rows (e.g. Scaleway) resolve node
+		// coefficients from the runtime registry populated by the cloud
+		// provider (FR-012).
+		if _, ok := staticNodeProviders[provider]; !ok {
+			if coeff, ok := runtimeNodeCoefficient(provider, region, instanceType); ok {
+				return coeff
+			}
+			return 0
+		}
 		if coeff, ok := carbonLookupNode[carbonLookupKeyNode{provider, region, instanceType}]; ok {
 			return coeff
 		}
@@ -169,6 +188,35 @@ func lookupCarbonCoeff(asset opencost.Asset) float64 {
 	return 0
 }
 
+// regionFromLabels resolves the region from raw or Prometheus-sanitized
+// Kubernetes labels (stable and legacy keys).
+func regionFromLabels(labels map[string]string) string {
+	if region, ok := util.GetRegion(labels); ok {
+		return region
+	}
+	return firstLabelValue(labels, v1.LabelTopologyRegion, v1.LabelZoneRegion)
+}
+
+// instanceTypeFromLabels resolves the instance type from raw or
+// Prometheus-sanitized Kubernetes labels (stable and legacy keys).
+func instanceTypeFromLabels(labels map[string]string) string {
+	if instanceType, ok := util.GetInstanceType(labels); ok {
+		return instanceType
+	}
+	return firstLabelValue(labels, v1.LabelInstanceTypeStable, v1.LabelInstanceType)
+}
+
+// firstLabelValue returns the first present label value, accepting both raw
+// and Prometheus-sanitized keys.
+func firstLabelValue(labels map[string]string, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := promutil.LookupWithSanitizedFallback(labels, key); ok {
+			return value
+		}
+	}
+	return ""
+}
+
 func isCarbonTrackedAsset(t opencost.AssetType) bool {
 	switch t {
 	case opencost.NodeAssetType, opencost.DiskAssetType, opencost.NetworkAssetType:
@@ -187,7 +235,7 @@ func resolveProvider(asset opencost.Asset) string {
 	}
 
 	switch props.Provider {
-	case opencost.AWSProvider, opencost.GCPProvider, opencost.AzureProvider:
+	case opencost.AWSProvider, opencost.GCPProvider, opencost.AzureProvider, opencost.ScalewayProvider:
 		return props.Provider
 	}
 
@@ -215,6 +263,8 @@ func inferProviderFromProviderID(providerID string) string {
 		return opencost.GCPProvider
 	case strings.HasPrefix(id, "azure:"):
 		return opencost.AzureProvider
+	case strings.HasPrefix(id, "scaleway"):
+		return opencost.ScalewayProvider
 	}
 	return ""
 }

@@ -86,6 +86,7 @@ func TestInferProviderFromProviderID(t *testing.T) {
 		{"gce standard", "gce://my-project/us-central1-a/gke-node-1", opencost.GCPProvider},
 		{"legacy gke prefix", "gke-node-1", opencost.GCPProvider},
 		{"azure standard", "azure:///subscriptions/x/resourceGroups/y/providers/Microsoft.Compute/virtualMachines/z", opencost.AzureProvider},
+		{"scaleway", "scaleway://fr-par/instance/scw-1234", opencost.ScalewayProvider},
 		{"unknown prefix", "something-else", ""},
 		{"whitespace and case", "  AWS:///eu-west-1a/i-xyz  ", opencost.AWSProvider},
 	}
@@ -115,10 +116,42 @@ func TestResolveProvider_FallsBackToProviderID(t *testing.T) {
 	}
 }
 
+func TestResolveProvider_Scaleway(t *testing.T) {
+	n := nodeWithLabels(opencost.ScalewayProvider, "scaleway://fr-par/instance/scw-1234", "fr-par", "BASIC3-X2C-4G", 60)
+	if got := resolveProvider(n); got != opencost.ScalewayProvider {
+		t.Fatalf("resolveProvider = %q, want %q", got, opencost.ScalewayProvider)
+	}
+}
+
 func TestLookupCarbonCoeff_Node_ExactMatch(t *testing.T) {
 	n := nodeWithLabels(opencost.AWSProvider, "aws:///us-east-1a/i-1", "us-east-1", "t4g.nano", 60)
 	if got := lookupCarbonCoeff(n); !floatEqual(got, awsT4gNanoUSEast1Coeff) {
 		t.Fatalf("lookupCarbonCoeff = %g, want %g", got, awsT4gNanoUSEast1Coeff)
+	}
+}
+
+func TestLookupCarbonCoeff_Node_SanitizedLabels(t *testing.T) {
+	cases := map[string]opencost.AssetLabels{
+		"stable sanitized": {
+			"topology_kubernetes_io_region":    "us-east-1",
+			"node_kubernetes_io_instance_type": "t4g.nano",
+		},
+		"legacy sanitized": {
+			"failure_domain_beta_kubernetes_io_region": "us-east-1",
+			"beta_kubernetes_io_instance_type":         "t4g.nano",
+		},
+	}
+	for name, labels := range cases {
+		t.Run(name, func(t *testing.T) {
+			start := time.Date(2026, time.April, 1, 0, 0, 0, 0, time.UTC)
+			end := start.Add(60 * time.Minute)
+			n := opencost.NewNode("node", "cluster", "aws:///us-east-1a/i-1", start, end, opencost.NewWindow(&start, &end))
+			n.Properties.Provider = opencost.AWSProvider
+			n.Labels = labels
+			if got := lookupCarbonCoeff(n); !floatEqual(got, awsT4gNanoUSEast1Coeff) {
+				t.Fatalf("lookupCarbonCoeff = %g, want %g", got, awsT4gNanoUSEast1Coeff)
+			}
+		})
 	}
 }
 
