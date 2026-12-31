@@ -670,6 +670,27 @@ func TestProcessMCPRequest_ValidationError(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestProcessMCPRequest_NilRequestOrQuery(t *testing.T) {
+	s := &MCPServer{}
+
+	t.Run("nil request", func(t *testing.T) {
+		resp, err := s.ProcessMCPRequest(context.Background(), nil)
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		assert.Contains(t, err.Error(), "validation failed")
+	})
+
+	t.Run("nil query", func(t *testing.T) {
+		resp, err := s.ProcessMCPRequest(context.Background(), &MCPRequest{
+			SessionID: "session-1",
+			Query:     nil,
+		})
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		assert.Contains(t, err.Error(), "validation failed")
+	})
+}
+
 // ---- Additional comprehensive tests for missing functionality ----
 
 func TestNewMCPServer(t *testing.T) {

@@ -44,7 +44,7 @@ const (
 // MCPRequest represents a single turn in a conversation with the OpenCost MCP server.
 type MCPRequest struct {
 	SessionID string                `json:"sessionId"`
-	Query     *OpenCostQueryRequest `json:"query"`
+	Query     *OpenCostQueryRequest `json:"query" validate:"required"`
 }
 
 // MCPResponse is the response from the OpenCost MCP server for a single turn.
@@ -383,6 +383,10 @@ func NewMCPServer(costModel *costmodel.CostModel, provider models.Provider, clou
 // ProcessMCPRequest processes an MCP request and returns an MCP response.
 // It accepts a context for proper timeout handling and cancellation.
 func (s *MCPServer) ProcessMCPRequest(ctx context.Context, request *MCPRequest) (*MCPResponse, error) {
+	if request == nil || request.Query == nil {
+		return nil, fmt.Errorf("validation failed: request and query are required")
+	}
+
 	// 1. Validate Request
 	if err := validate.Struct(request); err != nil {
 		return nil, fmt.Errorf("validation failed: %w", err)
