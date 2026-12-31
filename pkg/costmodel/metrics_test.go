@@ -1,9 +1,12 @@
 package costmodel
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/opencost/opencost/pkg/cloud/models"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 )
 
 func TestGPUAllocationForRequest(t *testing.T) {
@@ -69,5 +72,55 @@ func TestGPUAllocationForRequest(t *testing.T) {
 				t.Errorf("gpuAllocationForRequest(%v) = %v, want %v", tt.request, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRecordNodeGPU(t *testing.T) {
+	newGauge := func(name string) *prometheus.GaugeVec {
+		return prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name}, []string{"node"})
+	}
+	values := func(vec *prometheus.GaugeVec) []float64 {
+		t.Helper()
+		ch := make(chan prometheus.Metric, 10)
+		vec.Collect(ch)
+		close(ch)
+		var got []float64
+		for m := range ch {
+			var out dto.Metric
+			if err := m.Write(&out); err != nil {
+				t.Fatalf("writing metric: %v", err)
+			}
+			got = append(got, out.GetGauge().GetValue())
+		}
+		return got
+	}
+
+	cmme := &CostModelMetricsEmitter{
+		GPUCountRecorder: newGauge("node_gpu_count"),
+		GPUPriceRecorder: newGauge("node_gpu_hourly_cost"),
+	}
+
+	// The same node, in order: its device plugin has not started, then runs, then stops.
+	steps := []struct {
+		name      string
+		count     float64
+		cost      float64
+		wantPrice []float64
+	}{
+		{"no GPU yet", 0, 0, nil},
+		{"GPUs appear", 2, 0.95, []float64{0.95}},
+		{"GPUs with a price of 0", 2, 0, []float64{0}},
+		{"GPUs are gone", 0, 0, nil},
+		{"no GPU, but the provider knows a price", 0, 0.95, nil},
+	}
+	for _, s := range steps {
+		cmme.recordNodeGPU(s.count, s.cost, "node-1")
+
+		if got := values(cmme.GPUCountRecorder); !slices.Equal(got, []float64{s.count}) {
+			t.Errorf("%s: node_gpu_count = %v, want [%v]", s.name, got, s.count)
+		}
+		if got := values(cmme.GPUPriceRecorder); !slices.Equal(got, s.wantPrice) {
+			t.Errorf("%s: node_gpu_hourly_cost = %v, want %v", s.name, got, s.wantPrice)
+		}
 	}
 }
