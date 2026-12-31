@@ -1219,6 +1219,9 @@ func (s *MCPServer) QueryEfficiency(ctx context.Context, query *OpenCostQueryReq
 		// Set buffer multiplier if provided, otherwise use default
 		if query.EfficiencyParams.EfficiencyBufferMultiplier != nil {
 			bufferMultiplier = *query.EfficiencyParams.EfficiencyBufferMultiplier
+			if math.IsNaN(bufferMultiplier) || math.IsInf(bufferMultiplier, 0) || bufferMultiplier <= 0 {
+				return nil, fmt.Errorf("invalid efficiencyBufferMultiplier %v: must be a finite number greater than 0", bufferMultiplier)
+			}
 		}
 	} else {
 		// Default to pod-level aggregation
