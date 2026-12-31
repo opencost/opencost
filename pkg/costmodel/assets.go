@@ -166,8 +166,10 @@ func (cm *CostModel) ComputeAssets(start, end time.Time) (*opencost.AssetSet, er
 			node.Overhead = &opencost.NodeOverhead{
 				RamOverheadFraction: n.Overhead.RamOverheadFraction,
 				CpuOverheadFraction: n.Overhead.CpuOverheadFraction,
-				OverheadCostFraction: ((n.Overhead.CpuOverheadFraction * n.CPUCost) +
-					(n.Overhead.RamOverheadFraction * n.RAMCost)) / node.TotalCost(),
+			}
+			if totalCost := node.TotalCost(); totalCost > 0.0 {
+				node.Overhead.OverheadCostFraction = ((n.Overhead.CpuOverheadFraction * n.CPUCost) +
+					(n.Overhead.RamOverheadFraction * n.RAMCost)) / totalCost
 			}
 		} else {
 			node.Overhead = &opencost.NodeOverhead{}

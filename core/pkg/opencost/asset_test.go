@@ -1832,3 +1832,34 @@ func TestIsLocalPersistentVolume(t *testing.T) {
 		})
 	}
 }
+
+func TestNode_Add_OverheadZeroCost(t *testing.T) {
+	newNode := func(name string, cost float64) *Node {
+		n := NewNode(name, "cluster1", name, *windows[0].start, *windows[0].end, windows[0])
+		n.CPUCost = cost
+		n.RAMCost = cost
+		n.Overhead = &NodeOverhead{CpuOverheadFraction: 0.1, RamOverheadFraction: 0.3}
+		return n
+	}
+
+	// Two nodes without a cost, for example on-prem nodes priced at zero
+	sum := newNode("node1", 0).Add(newNode("node2", 0)).(*Node)
+	if !util.IsApproximately(sum.Overhead.CpuOverheadFraction, 0.1) {
+		t.Errorf("expected CPU overhead 0.1; got %f", sum.Overhead.CpuOverheadFraction)
+	}
+	if !util.IsApproximately(sum.Overhead.RamOverheadFraction, 0.3) {
+		t.Errorf("expected RAM overhead 0.3; got %f", sum.Overhead.RamOverheadFraction)
+	}
+	if sum.Overhead.OverheadCostFraction != 0 {
+		t.Errorf("expected overhead cost fraction 0; got %f", sum.Overhead.OverheadCostFraction)
+	}
+
+	// A node with a cost must not inherit NaN from the nodes without one
+	sum = sum.Add(newNode("node3", 5)).(*Node)
+	if !util.IsApproximately(sum.Overhead.CpuOverheadFraction, 0.1) {
+		t.Errorf("expected CPU overhead 0.1; got %f", sum.Overhead.CpuOverheadFraction)
+	}
+	if !util.IsApproximately(sum.Overhead.OverheadCostFraction, 0.2) {
+		t.Errorf("expected overhead cost fraction 0.2; got %f", sum.Overhead.OverheadCostFraction)
+	}
+}
