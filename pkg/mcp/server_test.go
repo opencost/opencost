@@ -1831,7 +1831,7 @@ func TestQueries_RejectWindowsOverTheLimit(t *testing.T) {
 func TestQueryCloudCosts_AggregateNormalization(t *testing.T) {
 	dq := &dummyQuerier{}
 	s := &MCPServer{cloudQuerier: dq}
-	req := &OpenCostQueryRequest{QueryType: CloudCostQueryType, Window: "5d", CloudCostParams: &CloudCostQuery{Aggregate: " PROVIDER,Service,label:Team"}}
+	req := &OpenCostQueryRequest{QueryType: CloudCostQueryType, Window: "5d", CloudCostParams: &CloudCostQuery{Aggregate: " PROVIDER,Service, label:Team"}}
 	_, err := s.QueryCloudCosts(context.Background(), req)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"provider", "service", "label:Team"}, dq.last.AggregateBy)
