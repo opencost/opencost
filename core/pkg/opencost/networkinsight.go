@@ -470,32 +470,34 @@ func NewNetworkInsightSet(start, end time.Time, networkInsight ...*NetworkInsigh
 }
 
 func (nis *NetworkInsightSet) Add(that *NetworkInsightSet, keyProperties []NetworkInsightProperty) (*NetworkInsightSet, error) {
-	if (nis == nil || len(nis.NetworkInsights) == 0) && (that == nil || len(that.NetworkInsights) == 0) {
-		return nis, nil
-	}
-
-	if nis == nil || len(nis.NetworkInsights) == 0 {
+	if nis == nil {
 		return that, nil
 	}
-
-	if that == nil || len(that.NetworkInsights) == 0 {
+	if that == nil {
 		return nis, nil
 	}
 
-	start := *nis.Window.Start()
-	end := *nis.Window.End()
-
-	if that.Window.Start().Before(start) {
-		start = *that.Window.Start()
+	start := nis.Window.Start()
+	if thatStart := that.Window.Start(); thatStart != nil && (start == nil || thatStart.Before(*start)) {
+		start = thatStart
+	}
+	if start != nil {
+		s := *start
+		start = &s
 	}
 
-	if that.Window.End().After(end) {
-		end = *that.Window.End()
+	end := nis.Window.End()
+	if thatEnd := that.Window.End(); thatEnd != nil && (end == nil || thatEnd.After(*end)) {
+		end = thatEnd
+	}
+	if end != nil {
+		e := *end
+		end = &e
 	}
 
 	acc := &NetworkInsightSet{
-		NetworkInsights: make(map[string]*NetworkInsight, len(nis.NetworkInsights)),
-		Window:          NewClosedWindow(start, end),
+		NetworkInsights: make(map[string]*NetworkInsight, len(nis.NetworkInsights)+len(that.NetworkInsights)),
+		Window:          NewWindow(start, end),
 	}
 
 	for _, ni := range nis.NetworkInsights {

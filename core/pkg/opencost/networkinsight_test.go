@@ -298,21 +298,29 @@ func Test_NetworkInsightSet_Add_PreservesNonEmptyReceiver(t *testing.T) {
 
 	nis := NewNetworkInsightSet(start, end, ni)
 	empty := NewNetworkInsightSet(end, end.Add(time.Hour))
+	openEmpty := &NetworkInsightSet{NetworkInsights: map[string]*NetworkInsight{}, Window: NewWindow(nil, nil)}
 
 	for _, tc := range []struct {
-		name string
-		that *NetworkInsightSet
+		name           string
+		recv           *NetworkInsightSet
+		that           *NetworkInsightSet
+		expectedWindow Window
 	}{
-		{"nil that", nil},
-		{"empty that", empty},
+		{"nil that", nis, nil, NewClosedWindow(start, end)},
+		{"empty that", nis, empty, NewClosedWindow(start, end.Add(time.Hour))},
+		{"empty receiver", empty, nis, NewClosedWindow(start, end.Add(time.Hour))},
+		{"empty open window that", nis, openEmpty, NewClosedWindow(start, end)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := nis.Add(tc.that, []NetworkInsightProperty{})
+			got, err := tc.recv.Add(tc.that, []NetworkInsightProperty{})
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if got == nil || len(got.NetworkInsights) != 1 {
 				t.Fatalf("expected 1 insight preserved, got %+v", got)
+			}
+			if !got.Window.Equal(tc.expectedWindow) {
+				t.Fatalf("expected window %s, got %s", tc.expectedWindow, got.Window)
 			}
 		})
 	}
@@ -350,5 +358,19 @@ func Test_NetworkInsightSetRange_AccumulateByDay_OneDayRangeOfHourlySets(t *test
 	}
 	if len(got.NetworkInsightsSet[0].NetworkInsights) != 1 {
 		t.Fatalf("expected 1 insight preserved across empty hours, got %d", len(got.NetworkInsightsSet[0].NetworkInsights))
+	}
+	expectedWindow := NewClosedWindow(dayStart, dayEnd)
+	if !got.NetworkInsightsSet[0].Window.Equal(expectedWindow) {
+		t.Fatalf("expected daily set window %s, got %s", expectedWindow, got.NetworkInsightsSet[0].Window)
+	}
+	if !got.Window.Equal(expectedWindow) {
+		t.Fatalf("expected range window %s, got %s", expectedWindow, got.Window)
+	}
+	weekly, err := got.Accumulate(AccumulateOptionWeek, []NetworkInsightProperty{})
+	if err != nil {
+		t.Fatalf("weekly accumulation failed on daily set: %v", err)
+	}
+	if len(weekly.NetworkInsightsSet) != 1 || !weekly.NetworkInsightsSet[0].Window.Equal(expectedWindow) {
+		t.Fatalf("unexpected weekly accumulation result: %+v", weekly)
 	}
 }
