@@ -2138,8 +2138,7 @@ func (n *Node) IsPreemptible() bool {
 //
 //	(4*24 + 3*24) / 24 = (4 + 3) = 7 cores
 func (n *Node) CPUCores() float64 {
-	// [core*hr]*([min/hr]*[1/min]) = [core*hr]/[hr] = core
-	return n.CPUCoreHours * (60.0 / n.Minutes())
+	return n.averageResource(n.CPUCoreHours)
 }
 
 // RAMBytes returns the amount of RAM belonging to the node. This could be
@@ -2156,8 +2155,7 @@ func (n *Node) CPUCores() float64 {
 //
 //	(12*24 + 16*24) / 24 = (12 + 16) = 28GiB RAM
 func (n *Node) RAMBytes() float64 {
-	// [b*hr]*([min/hr]*[1/min]) = [b*hr]/[hr] = b
-	return n.RAMByteHours * (60.0 / n.Minutes())
+	return n.averageResource(n.RAMByteHours)
 }
 
 // GPUs returns the amount of GPUs belonging to the node. This could be
@@ -2174,8 +2172,17 @@ func (n *Node) RAMBytes() float64 {
 //
 //	(2*24 + 1*24) / 24 = (2 + 1) = 3 GPUs
 func (n *Node) GPUs() float64 {
-	// [b*hr]*([min/hr]*[1/min]) = [b*hr]/[hr] = b
-	return n.GPUHours * (60.0 / n.Minutes())
+	return n.averageResource(n.GPUHours)
+}
+
+// averageResource converts resource-hours to an average over active minutes.
+// As with Allocation, a node with no active time contributes zero.
+func (n *Node) averageResource(resourceHours float64) float64 {
+	minutes := n.Minutes()
+	if minutes <= 0 {
+		return 0
+	}
+	return resourceHours * (60.0 / minutes)
 }
 
 func (n *Node) SanitizeNaN() {
