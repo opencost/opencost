@@ -246,6 +246,7 @@ The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (5m), `WriteTimeou
 | `CLOUD_COST_ENABLED` | `false` | Enable cloud cost ingestion |
 | `CARBON_ESTIMATES_ENABLED` | `false` | Enable carbon estimation |
 | `COLLECTOR_DATA_SOURCE_ENABLED` | `false` | Use collector instead of Prometheus |
+| `EMIT_DEPLOYMENT_ANNOTATIONS_METRIC`, `EMIT_STATEFULSET_ANNOTATIONS_METRIC`, `EMIT_JOB_ANNOTATIONS_METRIC`, `EMIT_CRONJOB_ANNOTATIONS_METRIC`, `EMIT_REPLICASET_ANNOTATIONS_METRIC` | `false` | Emit the matching `<kind>_annotations` metric on `/metrics`, and scrape it with the collector data source |
 
 ## API Endpoints
 

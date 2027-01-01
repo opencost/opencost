@@ -35,6 +35,15 @@ type KubeMetricsOpts struct {
 	// EmitDaemonSetArguments emits the daemonset_arguments metric (EMIT_DAEMONSET_ARGUMENTS_METRIC).
 	// Container arguments and annotations can hold credentials, so both default to off.
 	EmitDaemonSetArguments bool
+	// EmitDeploymentAnnotations, EmitStatefulSetAnnotations, EmitJobAnnotations,
+	// EmitCronJobAnnotations and EmitReplicaSetAnnotations emit the matching
+	// <kind>_annotations metrics (EMIT_<KIND>_ANNOTATIONS_METRIC). They default to
+	// off, as they do in the collector data source.
+	EmitDeploymentAnnotations  bool
+	EmitStatefulSetAnnotations bool
+	EmitJobAnnotations         bool
+	EmitCronJobAnnotations     bool
+	EmitReplicaSetAnnotations  bool
 }
 
 // DefaultKubeMetricsOpts returns KubeMetricsOpts with default values set
@@ -48,6 +57,11 @@ func DefaultKubeMetricsOpts() *KubeMetricsOpts {
 		EmitDeprecatedMetrics:         false,
 		EmitDaemonSetAnnotations:      false,
 		EmitDaemonSetArguments:        false,
+		EmitDeploymentAnnotations:     false,
+		EmitStatefulSetAnnotations:    false,
+		EmitJobAnnotations:            false,
+		EmitCronJobAnnotations:        false,
+		EmitReplicaSetAnnotations:     false,
 	}
 }
 
@@ -59,6 +73,25 @@ func disableSensitiveDaemonSetMetrics(opts *KubeMetricsOpts, metricsConfig *Metr
 	}
 	if !opts.EmitDaemonSetArguments {
 		metricsConfig.DisabledMetrics = append(metricsConfig.DisabledMetrics, "daemonset_arguments")
+	}
+}
+
+// disableWorkloadAnnotationMetrics adds the Deployment, StatefulSet, Job, CronJob and
+// ReplicaSet annotation metrics to the disabled list unless opts enables them.
+func disableWorkloadAnnotationMetrics(opts *KubeMetricsOpts, metricsConfig *MetricsConfig) {
+	for _, m := range []struct {
+		emit bool
+		name string
+	}{
+		{opts.EmitDeploymentAnnotations, "deployment_annotations"},
+		{opts.EmitStatefulSetAnnotations, "statefulset_annotations"},
+		{opts.EmitJobAnnotations, "job_annotations"},
+		{opts.EmitCronJobAnnotations, "cronjob_annotations"},
+		{opts.EmitReplicaSetAnnotations, "replicaset_annotations"},
+	} {
+		if !m.emit {
+			metricsConfig.DisabledMetrics = append(metricsConfig.DisabledMetrics, m.name)
+		}
 	}
 }
 
@@ -89,6 +122,7 @@ func InitKubeMetrics(
 		}
 
 		disableSensitiveDaemonSetMetrics(opts, metricsConfig)
+		disableWorkloadAnnotationMetrics(opts, metricsConfig)
 
 		prometheus.MustRegister(KubeModelCollector{
 			KubeClusterCache: clusterCache,
