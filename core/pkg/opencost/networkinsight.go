@@ -273,6 +273,7 @@ func (ni *NetworkInsight) Clone() *NetworkInsight {
 		Cluster:                ni.Cluster,
 		Namespace:              ni.Namespace,
 		Pod:                    ni.Pod,
+		Controller:             ni.Controller,
 		Node:                   ni.Node,
 		Labels:                 ni.Labels,
 		Region:                 ni.Region,
@@ -501,14 +502,14 @@ func (nis *NetworkInsightSet) Add(that *NetworkInsightSet, keyProperties []Netwo
 	}
 
 	for _, ni := range nis.NetworkInsights {
-		err := acc.Insert(ni, keyProperties)
+		err := acc.Insert(ni.Clone(), keyProperties)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	for _, ni := range that.NetworkInsights {
-		err := acc.Insert(ni, keyProperties)
+		err := acc.Insert(ni.Clone(), keyProperties)
 		if err != nil {
 			return nil, err
 		}

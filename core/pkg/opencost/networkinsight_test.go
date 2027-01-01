@@ -374,3 +374,63 @@ func Test_NetworkInsightSetRange_AccumulateByDay_OneDayRangeOfHourlySets(t *test
 		t.Fatalf("unexpected weekly accumulation result: %+v", weekly)
 	}
 }
+
+func Test_NetworkInsightSet_Add_DoesNotMutateOperands(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mid := start.Add(time.Hour)
+	end := mid.Add(time.Hour)
+
+	makePodInsight := func(pod string, cost float64) *NetworkInsight {
+		details := make(NetworkDetailsSet)
+		d, _ := createMockNetworkDetail(cost, 100, mockCloudService1, NetworkTrafficDirectionEgress, NetworkTrafficTypeInternet)
+		details[d.Key()] = d
+		return createMockNetworkInsight(MockNetworkInsightImportantKeys{
+			Cluster:    mockCluster1,
+			Namespace:  mockNamespace1,
+			Controller: "deploy/app",
+			Pod:        pod,
+		}, details)
+	}
+
+	empty := NewNetworkInsightSet(start, mid)
+	twoPods := NewNetworkInsightSet(mid, end, makePodInsight("pod1", 1), makePodInsight("pod2", 1))
+
+	got, err := empty.Add(twoPods, []NetworkInsightProperty{NetworkInsightsCluster})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.NetworkInsights) != 1 {
+		t.Fatalf("expected 1 aggregated insight, got %d", len(got.NetworkInsights))
+	}
+	for _, agg := range got.NetworkInsights {
+		if agg.NetworkTotalCost != 2 {
+			t.Fatalf("expected aggregated cost 2, got %v", agg.NetworkTotalCost)
+		}
+		if agg.Pod != "" {
+			t.Fatalf("expected cleared pod name after cluster aggregation, got %q", agg.Pod)
+		}
+		if agg.Controller != "deploy/app" {
+			t.Fatalf("expected shared controller preserved, got %q", agg.Controller)
+		}
+	}
+	if !got.Window.Equal(NewClosedWindow(start, end)) {
+		t.Fatalf("expected merged window [%s, %s), got %s", start, end, got.Window)
+	}
+
+	if len(twoPods.NetworkInsights) != 2 {
+		t.Fatalf("expected original set to keep 2 insights, got %d", len(twoPods.NetworkInsights))
+	}
+	total := 0.0
+	for _, orig := range twoPods.NetworkInsights {
+		if orig.Pod != "pod1" && orig.Pod != "pod2" {
+			t.Fatalf("original insight pod name was mutated to %q", orig.Pod)
+		}
+		if orig.NetworkTotalCost != 1 {
+			t.Fatalf("original insight %s cost was mutated to %v", orig.Pod, orig.NetworkTotalCost)
+		}
+		total += orig.NetworkTotalCost
+	}
+	if total != 2 {
+		t.Fatalf("expected original set total 2, got %v", total)
+	}
+}
