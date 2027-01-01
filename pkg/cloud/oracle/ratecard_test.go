@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,6 +68,22 @@ func TestRCSForKey(t *testing.T) {
 			assertFloatStrings(t, testCase.cost, node.Cost, 0.001)
 		})
 	}
+}
+
+func TestRCSForKey_UnknownShapeMarksDefaultPricing(t *testing.T) {
+	rcs, server := testSetupRateCardStore(t)
+	defer server.Close()
+
+	node, _, err := rcs.ForKey(&oracleKey{
+		instanceType: "unknown-shape",
+		labels:       make(map[string]string),
+	}, DefaultPricing{
+		OCPU:   "0.2",
+		Memory: "0.1",
+		GPU:    "0.3",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, models.DefaultPrices, node.PricingType)
 }
 
 func TestRCSForKey_KarpenterFlexShape(t *testing.T) {
