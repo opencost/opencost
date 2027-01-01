@@ -2,6 +2,7 @@ package costmodel
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
@@ -156,45 +157,28 @@ func GetNetworkCost(usage *NetworkUsageData, cloud costAnalyzerCloud.Provider) (
 	natGatewayEgressCost := pricing.NatGatewayEgressCost
 	natGatewayIngressCost := pricing.NatGatewayIngressCost
 
-	zlen := len(usage.NetworkZoneEgress)
-	rlen := len(usage.NetworkRegionEgress)
-	ilen := len(usage.NetworkInternetEgress)
-	ngelen := len(usage.NetworkNatGatewayEgress)
-	ngilen := len(usage.NetworkNatGatewayIngress)
-
-	l := max(zlen, rlen, ilen, ngelen, ngilen)
-	for i := 0; i < l; i++ {
-		var cost float64 = 0
-		var timestamp float64
-
-		if i < zlen {
-			cost += usage.NetworkZoneEgress[i].Value * zoneCost
-			timestamp = usage.NetworkZoneEgress[i].Timestamp
+	costByTimestamp := make(map[float64]float64)
+	addSeries := func(series []*util.Vector, rate float64) {
+		for _, v := range series {
+			costByTimestamp[v.Timestamp] += v.Value * rate
 		}
+	}
+	addSeries(usage.NetworkZoneEgress, zoneCost)
+	addSeries(usage.NetworkRegionEgress, regionCost)
+	addSeries(usage.NetworkInternetEgress, internetCost)
+	addSeries(usage.NetworkNatGatewayEgress, natGatewayEgressCost)
+	addSeries(usage.NetworkNatGatewayIngress, natGatewayIngressCost)
 
-		if i < rlen {
-			cost += usage.NetworkRegionEgress[i].Value * regionCost
-			timestamp = usage.NetworkRegionEgress[i].Timestamp
-		}
+	timestamps := make([]float64, 0, len(costByTimestamp))
+	for ts := range costByTimestamp {
+		timestamps = append(timestamps, ts)
+	}
+	sort.Float64s(timestamps)
 
-		if i < ilen {
-			cost += usage.NetworkInternetEgress[i].Value * internetCost
-			timestamp = usage.NetworkInternetEgress[i].Timestamp
-		}
-
-		if i < ngelen {
-			cost += usage.NetworkNatGatewayEgress[i].Value * natGatewayEgressCost
-			timestamp = usage.NetworkNatGatewayEgress[i].Timestamp
-		}
-
-		if i < ngilen {
-			cost += usage.NetworkNatGatewayIngress[i].Value * natGatewayIngressCost
-			timestamp = usage.NetworkNatGatewayIngress[i].Timestamp
-		}
-
+	for _, ts := range timestamps {
 		results = append(results, &util.Vector{
-			Value:     cost,
-			Timestamp: timestamp,
+			Value:     costByTimestamp[ts],
+			Timestamp: ts,
 		})
 	}
 
