@@ -316,3 +316,15 @@ func TestUsageApiConfiguration_JSON(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageApiConfiguration_UnmarshalJSON_NonObject(t *testing.T) {
+	inputs := []string{"null", "[]", "123", `"text"`, "true"}
+	for _, input := range inputs {
+		t.Run(input, func(t *testing.T) {
+			cfg := &UsageApiConfiguration{}
+			if err := json.Unmarshal([]byte(input), cfg); err == nil {
+				t.Fatalf("expected error for input %s, got nil", input)
+			}
+		})
+	}
+}

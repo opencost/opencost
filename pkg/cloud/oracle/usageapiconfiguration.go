@@ -103,7 +103,10 @@ func (uac *UsageApiConfiguration) UnmarshalJSON(b []byte) error {
 		return err
 	}
 
-	fmap := f.(map[string]interface{})
+	fmap, ok := f.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("UsageApiConfiguration: UnmarshalJSON: expected object")
+	}
 
 	tenancyId, err := cloud.GetInterfaceValue[string](fmap, "tenancyID")
 	if err != nil {
