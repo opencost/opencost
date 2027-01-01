@@ -44,6 +44,8 @@ func (asi *AzureStorageIntegration) GetCloudCost(start, end time.Time) (*opencos
 				Service:           abv.Service,
 				Category:          SelectAzureCategory(abv.MeterCategory),
 				Labels:            abv.Tags,
+				// empty unless CLOUD_COST_PROVIDER_PROPERTIES_ENABLED is set
+				ProviderProperties: abv.ProviderProperties,
 			},
 			Window: window,
 			AmortizedNetCost: opencost.CostMetric{

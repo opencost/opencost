@@ -68,6 +68,8 @@ func cloudCostFieldMap(cc *CloudCost, identifier ast.Identifier) (string, error)
 		return cc.Properties.Service, nil
 	case ccfilter.FieldLabel:
 		return cc.Properties.Labels[identifier.Key], nil
+	case ccfilter.FieldProviderProperty:
+		return cc.Properties.ProviderProperties[identifier.Key], nil
 	}
 
 	return "", fmt.Errorf("Failed to find string identifier on CloudCost: %s", identifier.Field.Name)
@@ -83,6 +85,8 @@ func cloudCostMapFieldMap(cc *CloudCost, identifier ast.Identifier) (map[string]
 	switch ccfilter.CloudCostField(identifier.Field.Name) {
 	case ccfilter.FieldLabel:
 		return cc.Properties.Labels, nil
+	case ccfilter.FieldProviderProperty:
+		return cc.Properties.ProviderProperties, nil
 	}
 	return nil, fmt.Errorf("Failed to find map[string]string identifier on CloudCost: %s", identifier.Field.Name)
 }

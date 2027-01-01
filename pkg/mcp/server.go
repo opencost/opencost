@@ -304,6 +304,8 @@ type CloudCostProperties struct {
 	Service           string            `json:"service,omitempty"`
 	Category          string            `json:"category,omitempty"`
 	Labels            map[string]string `json:"labels,omitempty"`
+	// ProviderProperties holds provider-specific billing fields (CLOUD_COST_PROVIDER_PROPERTIES_ENABLED).
+	ProviderProperties map[string]string `json:"providerProperties,omitempty"`
 }
 
 // CloudCost represents a single cloud cost data point.
@@ -1055,17 +1057,18 @@ func transformCloudCostSetRange(ccsr *opencost.CloudCostSetRange) *CloudCostResp
 
 			mcpCC := &CloudCost{
 				Properties: CloudCostProperties{
-					ProviderID:        item.Properties.ProviderID,
-					Provider:          item.Properties.Provider,
-					AccountID:         item.Properties.AccountID,
-					AccountName:       item.Properties.AccountName,
-					InvoiceEntityID:   item.Properties.InvoiceEntityID,
-					InvoiceEntityName: item.Properties.InvoiceEntityName,
-					RegionID:          item.Properties.RegionID,
-					AvailabilityZone:  item.Properties.AvailabilityZone,
-					Service:           item.Properties.Service,
-					Category:          item.Properties.Category,
-					Labels:            item.Properties.Labels,
+					ProviderID:         item.Properties.ProviderID,
+					Provider:           item.Properties.Provider,
+					AccountID:          item.Properties.AccountID,
+					AccountName:        item.Properties.AccountName,
+					InvoiceEntityID:    item.Properties.InvoiceEntityID,
+					InvoiceEntityName:  item.Properties.InvoiceEntityName,
+					RegionID:           item.Properties.RegionID,
+					AvailabilityZone:   item.Properties.AvailabilityZone,
+					Service:            item.Properties.Service,
+					Category:           item.Properties.Category,
+					Labels:             item.Properties.Labels,
+					ProviderProperties: item.Properties.ProviderProperties,
 				},
 				Window: TimeWindow{
 					Start: *item.Window.Start(),

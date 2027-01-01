@@ -15,6 +15,9 @@ import (
 type CloudCostLoader struct {
 	CloudCost        *opencost.CloudCost
 	FlexibleCUDRates map[time.Time]FlexibleCUDRates
+	// ProviderPropertiesEnabled keeps the SKU in properties.providerProperties
+	// (CLOUD_COST_PROVIDER_PROPERTIES_ENABLED).
+	ProviderPropertiesEnabled bool
 }
 
 // Load populates the fields of a CloudCostValues with bigquery.Value from provided slice
@@ -222,6 +225,12 @@ func (ccl *CloudCostLoader) Load(values []bigquery.Value, schema bigquery.Schema
 
 	// Determine Category
 	properties.Category = SelectCategory(properties.Service, description)
+
+	// The query already groups by SKU, so keeping it separates rows that were previously merged
+	// into one cloud cost; the query itself is unchanged.
+	if ccl.ProviderPropertiesEnabled && description != "" {
+		properties.ProviderProperties = opencost.CloudCostLabels{"skuDescription": description}
+	}
 
 	// price_at_list is a new column in the billing export which may be nil
 	if listCost == 0.0 {

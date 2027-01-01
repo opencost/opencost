@@ -16,6 +16,7 @@ var cloudCostFilterFields []*ast.Field = []*ast.Field{
 	ast.NewField(FieldCategory),
 	ast.NewField(FieldService),
 	ast.NewMapField(FieldLabel),
+	ast.NewMapField(FieldProviderProperty),
 }
 
 // fieldMap is a lazily loaded mapping from CloudAggregationField to ast.Field
