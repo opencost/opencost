@@ -1,9 +1,15 @@
 package storage
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/stretchr/testify/require"
 )
 
 // TestS3Storage_protocol tests the protocol() method returns correct values based on insecure flag
@@ -93,6 +99,37 @@ func TestSetGetObjectRange(t *testing.T) {
 			if !tt.expectErr && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
+		})
+	}
+}
+
+func TestS3StorageReadClassifiesMissingObjects(t *testing.T) {
+	for _, tc := range []struct {
+		code    string
+		status  int
+		missing bool
+	}{
+		{code: "NoSuchKey", status: http.StatusNotFound, missing: true},
+		{code: "NotFoundObject", status: http.StatusNotFound, missing: true},
+		{code: "AccessDenied", status: http.StatusForbidden},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, "<Error><Code>"+tc.code+"</Code><Message>"+tc.code+"</Message></Error>")
+			}))
+			defer server.Close()
+
+			client, err := minio.New(strings.TrimPrefix(server.URL, "http://"), &minio.Options{
+				Creds:  credentials.NewStaticV4("", "", ""),
+				Region: "us-east-1",
+			})
+			require.NoError(t, err)
+			store := &S3Storage{name: "test-bucket", client: client, insecure: true}
+			_, err = store.Read("test-object")
+			require.Error(t, err)
+			require.Equal(t, tc.missing, IsNotExist(err), "%v", err)
 		})
 	}
 }

@@ -71,9 +71,13 @@ func (q *querier) Query(window opencost.Window) ([]*coremodel.KubeModelSet, erro
 }
 
 func (q *querier) readWindow(formatter pathing.StoragePathFormatter[opencost.Window], window opencost.Window) (*coremodel.KubeModelSet, error) {
-	path := formatter.ToFullPath("", window, exporter.BingenExt)
-
+	// The KubeModel pipeline writes uncompressed Bingen objects without an extension.
+	path := formatter.ToFullPath("", window, "")
 	data, err := q.store.Read(path)
+	if storage.IsNotExist(err) {
+		// Keep reading objects stored at the key accepted by earlier queriers.
+		data, err = q.store.Read(formatter.ToFullPath("", window, exporter.BingenExt))
+	}
 	if err != nil {
 		return nil, err
 	}
