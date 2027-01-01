@@ -2,6 +2,7 @@ package costmodel
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -689,5 +690,50 @@ func TestCalculateStartAndEnd(t *testing.T) {
 				t.Errorf("end does not match: expected %v; got %v", testCase.expectedEnd, end)
 			}
 		})
+	}
+}
+
+func TestApplyLoadBalancersToPods_PerServiceCost(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	w := opencost.NewClosedWindow(start, end)
+
+	keyA := newServiceKey("c1", "ns", "svc-a")
+	keyB := newServiceKey("c1", "ns", "svc-b")
+
+	alloc := &opencost.Allocation{
+		Name:       "c1/n1/ns/pod/ctr",
+		Start:      start,
+		End:        end,
+		Properties: &opencost.AllocationProperties{Cluster: "c1", Node: "n1", Namespace: "ns", Pod: "pod", Container: "ctr"},
+	}
+	lbMap := map[serviceKey]*lbCost{
+		keyA: {Start: start, End: end, TotalCost: 1, Ip: "1.2.3.4"},
+		keyB: {Start: start, End: end, TotalCost: 3, Ip: "5.6.7.8"},
+	}
+
+	applyLoadBalancersToPods(w, map[podKey]*pod{}, lbMap, map[serviceKey][]*opencost.Allocation{
+		keyA: {alloc},
+		keyB: {alloc},
+	})
+
+	// The result must not depend on the order lbMap is iterated in.
+	want := map[serviceKey]float64{keyA: 1, keyB: 3}
+	sum := 0.0
+	for k, wantCost := range want {
+		lb, ok := alloc.LoadBalancers[k.String()]
+		if !ok {
+			t.Fatalf("missing LoadBalancers entry for %s", k)
+		}
+		if math.Abs(lb.Cost-wantCost) > 1e-9 {
+			t.Errorf("%s: expected cost %.2f; got %.2f", k, wantCost, lb.Cost)
+		}
+		sum += lb.Cost
+	}
+	if math.Abs(alloc.LoadBalancerCost-4) > 1e-9 {
+		t.Errorf("expected LoadBalancerCost 4.00; got %.2f", alloc.LoadBalancerCost)
+	}
+	if math.Abs(sum-alloc.LoadBalancerCost) > 1e-9 {
+		t.Errorf("per-service costs sum to %.2f; expected LoadBalancerCost %.2f", sum, alloc.LoadBalancerCost)
 	}
 }
