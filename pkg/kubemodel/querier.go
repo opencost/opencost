@@ -34,7 +34,7 @@ func NewQuerier(appName, clusterId string, store storage.Storage) Querier {
 }
 
 // Query returns KubeModelSets covering the given window split into resolution-sized sub-windows.
-// resolution is snapped to the nearest supported pipeline resolution (1h or 1d).
+// The resolution is the largest supported pipeline resolution (1h or 1d) that the window is aligned to.
 // Sub-windows with no file in storage are silently skipped.
 func (q *querier) Query(window opencost.Window) ([]*coremodel.KubeModelSet, error) {
 	if window.IsOpen() {
@@ -86,14 +86,14 @@ func (q *querier) readWindow(formatter pathing.StoragePathFormatter[opencost.Win
 	return kms, nil
 }
 
-// snapResolution returns the largest supported resolution that evenly divides
-// the window duration. Falls back to the smallest supported resolution if none
-// divides evenly.
+// snapResolution returns the largest supported resolution that both the start and
+// the end of the window are aligned to. Falls back to the smallest supported
+// resolution if they are not aligned to any.
 func snapResolution(window opencost.Window) time.Duration {
-	dur := window.Duration()
 	for i := len(supportedResolutions) - 1; i >= 0; i-- {
-		if dur%supportedResolutions[i] == 0 {
-			return supportedResolutions[i]
+		res := supportedResolutions[i]
+		if window.Start().Truncate(res).Equal(*window.Start()) && window.End().Truncate(res).Equal(*window.End()) {
+			return res
 		}
 	}
 	return supportedResolutions[0]
