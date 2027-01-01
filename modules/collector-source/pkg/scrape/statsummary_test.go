@@ -547,3 +547,34 @@ func TestStatScraper_Scrape(t *testing.T) {
 		})
 	}
 }
+
+func TestScrapeNetworkStats_InterfaceLabels(t *testing.T) {
+	podLabels := map[string]string{
+		source.UIDLabel:       "uid1",
+		source.PodLabel:       "pod1",
+		source.NamespaceLabel: "namespace1",
+	}
+	var results []metric.Update
+	for _, iface := range []stats.InterfaceStats{
+		{Name: "eth0", RxBytes: util.Ptr(uint64(100))},
+		{Name: "eth1", RxBytes: util.Ptr(uint64(1000))},
+		{Name: "cni0", RxBytes: util.Ptr(uint64(5))},
+	} {
+		scrapeNetworkStats(&results, podLabels, iface)
+	}
+
+	if len(results) != 2 {
+		t.Fatalf("got %d updates, want 2", len(results))
+	}
+	for i, want := range []string{"eth0", "eth1"} {
+		if got := results[i].Labels[source.InterfaceLabel]; got != want {
+			t.Errorf("update %d: interface label = %q, want %q", i, got, want)
+		}
+	}
+	if util.HashLabels(results[0].Labels) == util.HashLabels(results[1].Labels) {
+		t.Error("eth0 and eth1 hash to the same series")
+	}
+	if _, ok := podLabels[source.InterfaceLabel]; ok {
+		t.Error("scrapeNetworkStats modified the shared pod labels")
+	}
+}

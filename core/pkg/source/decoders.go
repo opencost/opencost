@@ -26,6 +26,7 @@ const (
 	PodVolumeNameLabel   = "pod_volume_name"
 	ProviderIDLabel      = "provider_id"
 	DeviceLabel          = "device"
+	InterfaceLabel       = "interface"
 	PVCLabel             = "persistentvolumeclaim"
 	PVCUIDLabel          = "persistentvolumeclaim_uid"
 	PVLabel              = "persistentvolume"

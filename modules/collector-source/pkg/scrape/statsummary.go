@@ -187,6 +187,16 @@ func scrapeNetworkStats(scrapeResults *[]metric.Update, labels map[string]string
 	if networkStats.Name == "cni0" {
 		return
 	}
+	// Each interface is its own counter, so keep the interface name in the labels.
+	// Without it, eth0 and eth1 of one pod share a series and look like resets.
+	if networkStats.Name != "" {
+		interfaceLabels := make(map[string]string, len(labels)+1)
+		for k, v := range labels {
+			interfaceLabels[k] = v
+		}
+		interfaceLabels[source.InterfaceLabel] = networkStats.Name
+		labels = interfaceLabels
+	}
 	if networkStats.RxBytes != nil {
 		*scrapeResults = append(*scrapeResults, metric.Update{
 			Name:   metric.ContainerNetworkReceiveBytesTotal,

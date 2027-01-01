@@ -16,6 +16,8 @@ type rateAggregator struct {
 	current      float64
 	runningAvg   float64
 	seconds      float64
+	// counters is used instead of the fields above once UpdateSeries is called.
+	counters *counterState
 }
 
 func Rate(labelValues []string) MetricAggregator {
@@ -63,9 +65,34 @@ func (a *rateAggregator) Update(value float64, timestamp time.Time, additionalIn
 	a.current += value
 }
 
+// UpdateSeries records a sample of one source series. Each series is tracked on its
+// own and a value lower than the series' previous value is treated as a counter reset.
+// The rate is the summed increase divided by the time between the first and the last
+// sample. Do not mix it with Update on the same aggregator.
+func (a *rateAggregator) UpdateSeries(seriesKey uint64, value float64, timestamp time.Time, additionalInfo map[string]string) {
+	a.lock.Lock()
+	defer a.lock.Unlock()
+	if a.counters == nil {
+		c := newCounterState()
+		a.counters = &c
+	}
+	a.counters.update(seriesKey, value, timestamp)
+}
+
 func (a *rateAggregator) Value() []MetricValue {
 	a.lock.Lock()
 	defer a.lock.Unlock()
+	if a.counters != nil {
+		seconds := a.counters.seconds()
+		if seconds == 0 {
+			return []MetricValue{
+				{Value: 0},
+			}
+		}
+		return []MetricValue{
+			{Value: a.counters.totalIncrease() / seconds},
+		}
+	}
 	average, seconds := a.getRunningAvgSeconds()
 	if seconds == 0 {
 		return []MetricValue{
