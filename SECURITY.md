@@ -20,7 +20,9 @@ are no long-lived signing keys to manage or rotate. Each signature is recorded
 in the public [Rekor](https://docs.sigstore.dev/logging/overview/) transparency
 log, and every signed image is additionally accompanied by a
 [SLSA v1](https://slsa.dev/spec/v1.0/) build provenance attestation produced
-with `cosign attest`.
+with `cosign attest`. The OpenCost UI image, published from
+[`opencost/opencost-ui`](https://github.com/opencost/opencost-ui), is signed
+and attested the same way.
 
 > **Note:** `workflow_dispatch` runs of `build-and-publish-release.yml`
 > intentionally skip signing. A manual dispatch runs from a branch ref rather
@@ -37,6 +39,8 @@ with `cosign attest`.
 |----------|----------|--------------------|
 | Release images (`:latest`, `:X.Y.Z`, `:<shorthash>`) | `ghcr.io/opencost/opencost` | `.github/workflows/build-and-publish-release.yml` |
 | Develop images (`:develop-latest`, `:develop-<shorthash>`) | `ghcr.io/opencost/opencost` | `.github/workflows/build-and-publish-develop.yml` |
+| UI release images (`:latest`, `:X.Y.Z`, `:<shorthash>`), releases after `1.121.5` | `ghcr.io/opencost/opencost-ui` | `opencost/opencost-ui` — `.github/workflows/build-and-publish-release.yml` |
+| UI develop images (`:develop-latest`, `:develop-<shorthash>`) | `ghcr.io/opencost/opencost-ui` | `opencost/opencost-ui` — `.github/workflows/build-and-publish-develop.yml` |
 | Helm chart OCI artifacts | `ghcr.io/opencost/charts/opencost` | `opencost/opencost-helm-chart` — `.github/workflows/publish.yml` |
 
 Signatures are attached to the image **by digest**, so any tag that resolves
@@ -50,6 +54,11 @@ to a signed manifest is verifiable regardless of tag mutation.
 | `--certificate-identity` (release tag `vX.Y.Z`) | `https://github.com/opencost/opencost/.github/workflows/build-and-publish-release.yml@refs/tags/vX.Y.Z` |
 | `--certificate-identity-regexp` (any release) | `^https://github\.com/opencost/opencost/\.github/workflows/build-and-publish-release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$` |
 | `--certificate-identity-regexp` (develop) | `^https://github\.com/opencost/opencost/\.github/workflows/build-and-publish-develop\.yml@refs/heads/develop$` |
+| `--certificate-identity-regexp` (UI, any release) | `^https://github\.com/opencost/opencost-ui/\.github/workflows/build-and-publish-release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$` |
+| `--certificate-identity-regexp` (UI develop) | `^https://github\.com/opencost/opencost-ui/\.github/workflows/build-and-publish-develop\.yml@refs/heads/main$` |
+
+The UI repository builds its develop images from `main`, so the UI develop
+identity names `refs/heads/main`.
 
 ### Verifying an image signature
 
@@ -68,6 +77,15 @@ cosign verify \
 
 A successful verification prints the signed payload and confirms the Rekor
 inclusion proof.
+
+Verify the UI image the same way, with the UI identity:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp "^https://github\.com/opencost/opencost-ui/\.github/workflows/build-and-publish-develop\.yml@refs/heads/main$" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  "ghcr.io/opencost/opencost-ui:develop-latest"
+```
 
 ### Verifying SLSA provenance
 
@@ -139,6 +157,25 @@ spec:
 If your cluster pulls development builds, extend `imageReferences` with
 `ghcr.io/opencost/opencost:develop-*` and add a second attestor entry whose
 `subjectRegExp` targets the `build-and-publish-develop.yml` workflow.
+
+To enforce signatures on the UI image too, add a second `verifyImages` entry
+to the same rule:
+
+```yaml
+        - imageReferences:
+            - "ghcr.io/opencost/opencost-ui:*"
+          attestors:
+            - entries:
+                - keyless:
+                    subjectRegExp: "^https://github\\.com/opencost/opencost-ui/\\.github/workflows/build-and-publish-release\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$"
+                    issuer: "https://token.actions.githubusercontent.com"
+                    rekor:
+                      url: "https://rekor.sigstore.dev"
+```
+
+UI release images up to and including `1.121.5` are not signed, so with
+`Enforce` this entry blocks them. Enable it only once you run a later UI
+release.
 
 ## Supported Versions
 
