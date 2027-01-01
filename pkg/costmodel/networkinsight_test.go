@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
@@ -133,5 +134,92 @@ func TestApplyNetworkCosts_SkipsEmptyData(t *testing.T) {
 	}
 	if len(set.NetworkInsights) != 0 {
 		t.Fatalf("expected 0 insights for empty Data, got %d", len(set.NetworkInsights))
+	}
+}
+
+func TestComputeNetworkInsights_EmptyBoundaryBatchesPreserveWindow(t *testing.T) {
+	start := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	end := start.Add(3 * time.Hour)
+	q := &recordingNetZoneQuerier{price: 0.5}
+	cm := &CostModel{
+		DataSource:    &emptyBoundaryNetInsightDataSource{querier: q, nonEmptyHour: 1},
+		BatchDuration: time.Hour,
+	}
+
+	got, err := cm.ComputeNetworkInsights(start, end)
+	if err != nil {
+		t.Fatalf("ComputeNetworkInsights returned unexpected error: %v", err)
+	}
+	wantWindow := opencost.NewClosedWindow(start, end)
+	if !got.Window.Equal(wantWindow) {
+		t.Fatalf("Window = %s, want %s", got.Window, wantWindow)
+	}
+}
+
+type emptyBoundaryNetInsightDataSource struct {
+	source.OpenCostDataSource
+	querier      *recordingNetZoneQuerier
+	nonEmptyHour int
+}
+
+func (s *emptyBoundaryNetInsightDataSource) Metrics() source.MetricsQuerier {
+	return &emptyBoundaryNetZoneQuerier{
+		NoOpMetricsQuerier: s.querier.NoOpMetricsQuerier,
+		parent:             s.querier,
+		nonEmptyHour:       s.nonEmptyHour,
+	}
+}
+
+type emptyBoundaryNetZoneQuerier struct {
+	source.NoOpMetricsQuerier
+	parent       *recordingNetZoneQuerier
+	nonEmptyHour int
+	call         int
+}
+
+func (q *emptyBoundaryNetZoneQuerier) QueryNetZoneGiB(start, end time.Time) *source.Future[source.NetZoneGiBResult] {
+	idx := q.call
+	q.call++
+	if idx != q.nonEmptyHour {
+		return source.NewFutureFrom([]*source.NetZoneGiBResult{})
+	}
+	return q.parent.QueryNetZoneGiB(start, end)
+}
+
+func (q *emptyBoundaryNetZoneQuerier) QueryNetZonePricePerGiB(start, end time.Time) *source.Future[source.NetZonePricePerGiBResult] {
+	return q.parent.QueryNetZonePricePerGiB(start, end)
+}
+
+func TestApplyNetworkCosts_NormalizesEmptyPriceCluster(t *testing.T) {
+	start := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	set := opencost.NewNetworkInsightSet(start, start.Add(time.Hour))
+	localCluster := coreenv.GetClusterID()
+
+	gib := []*source.NetworkGiBResult{{
+		Cluster:   "",
+		Namespace: "default",
+		Pod:       "web-0",
+		Data:      []*util.Vector{{Timestamp: float64(start.Unix()), Value: 10}},
+	}}
+	price := []*source.NetworkPricePerGiBResult{
+		{
+			Cluster: "remote-cluster",
+			Data:    []*util.Vector{{Timestamp: float64(start.Unix()), Value: 0.5}},
+		},
+		{
+			Cluster: "",
+			Data:    []*util.Vector{{Timestamp: float64(start.Unix()), Value: 0.1}},
+		},
+	}
+
+	if err := applyNetworkCosts(set, gib, price, opencost.NetworkTrafficTypeCrossZone, opencost.NetworkTrafficDirectionEgress); err != nil {
+		t.Fatalf("applyNetworkCosts: %v", err)
+	}
+	ni, ok := set.NetworkInsights[localCluster+"/default/web-0"]
+	if !ok {
+		t.Fatalf("missing insight for %s/default/web-0; got %+v", localCluster, set.NetworkInsights)
+	}
+	if math.Abs(ni.NetworkCrossZoneCost-1.0) > 1e-9 {
+		t.Errorf("NetworkCrossZoneCost = %v, want 1.0 (local empty-cluster price 0.1 * 10)", ni.NetworkCrossZoneCost)
 	}
 }

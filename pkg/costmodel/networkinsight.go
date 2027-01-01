@@ -43,6 +43,9 @@ func (cm *CostModel) ComputeNetworkInsights(start, end time.Time) (*opencost.Net
 		}
 		s = e
 	}
+	if totalNis != nil {
+		totalNis.Window = window
+	}
 	return totalNis, nil
 }
 
@@ -136,7 +139,11 @@ func applyNetworkCosts(
 			defaultCost = p.Data[0].Value
 			hasDefault = true
 		}
-		costByCluster[p.Cluster] = p.Data[0].Value
+		cluster := p.Cluster
+		if cluster == "" {
+			cluster = coreenv.GetClusterID()
+		}
+		costByCluster[cluster] = p.Data[0].Value
 	}
 
 	for _, res := range resNetworkGiB {
