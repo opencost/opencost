@@ -218,6 +218,22 @@ Admin responses carry `Cache-Control: no-store` and `Pragma: no-cache`. A missin
 
 The HTTP server sets `ReadHeaderTimeout` (10s), `ReadTimeout` (5m), `WriteTimeout` (15m), `IdleTimeout` (2m) and a 128 KiB request line and header limit. Request bodies on `POST` handlers are capped at 1 MiB. Filter expressions are limited to 32 KiB and 32 levels of parenthesis nesting. HTTP metrics (`kubecost_http_*`) label the `handler` by registered route (unknown paths share `unmatched`), not by raw URL path. Errors returned by `/refreshPricing` and similar responses have credential-looking text (private keys, client secrets, account keys, SAS signatures, bearer tokens, AWS keys) replaced by `REDACTED`.
 
+### User Identity
+
+`GET /me` returns the caller's identity. No endpoint is scoped by identity yet.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AUTH_MODE` | `none` | `none` (no identity, current behaviour) or `proxy` (a trusted reverse proxy passes the user in headers) |
+| `AUTH_PROXY_USER_HEADER` | `X-Forwarded-User` | Header carrying the user |
+| `AUTH_PROXY_GROUPS_HEADER` | `X-Forwarded-Groups` | Header carrying comma-separated groups |
+| `AUTH_PROXY_TRUSTED_CIDRS` | (unset) | Comma-separated CIDRs or IPs that identity headers are accepted from |
+| `AUTH_PROXY_SECRET` | (unset) | Shared secret the proxy must send |
+| `AUTH_PROXY_SECRET_HEADER` | `X-OpenCost-Proxy-Secret` | Header carrying the shared secret |
+| `AUTH_ADMIN_GROUPS` | (unset) | Comma-separated groups whose members are admins |
+
+In `proxy` mode, at least one of `AUTH_PROXY_TRUSTED_CIDRS` or `AUTH_PROXY_SECRET` is required, and OpenCost won't start without one. When both are set, both must match. `X-Forwarded-For` is ignored.
+
 ### Cloud Providers
 
 | Variable | Description |
