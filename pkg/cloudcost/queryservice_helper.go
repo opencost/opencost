@@ -25,6 +25,9 @@ func ParseCloudCostRequest(qp httputil.QueryParams) (*QueryRequest, error) {
 	if window.IsOpen() {
 		return nil, fmt.Errorf("invalid window parameter: %s", window.String())
 	}
+	if err := window.ValidateQueryBounds(0); err != nil {
+		return nil, fmt.Errorf("invalid window parameter: %w", err)
+	}
 
 	aggregateByRaw := qp.GetList("aggregate", ",")
 	var aggregateBy []string

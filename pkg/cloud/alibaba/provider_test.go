@@ -2325,3 +2325,42 @@ func TestAlibabaRefreshCustomPricing(t *testing.T) {
 		t.Errorf("BaseGPUPrice = %q, want %q", pricingEntry.Node.BaseGPUPrice, cp.GPU)
 	}
 }
+
+func TestParseAlibabaAccessKey(t *testing.T) {
+	ak, err := parseAlibabaAccessKey([]byte(`{"alibaba_access_key_id":"id","alibaba_secret_access_key":"secret"}`))
+	if err != nil {
+		t.Fatalf("valid key file rejected: %v", err)
+	}
+	if ak.AccessKeyID != "id" || ak.SecretAccessKey != "secret" {
+		t.Errorf("unexpected key: %+v", ak)
+	}
+
+	if _, err := parseAlibabaAccessKey([]byte(`null`)); err == nil {
+		t.Error("an empty key file (null) must be rejected, not dereferenced")
+	}
+}
+
+// The decoder excerpts the input into its errors, and the input is the key file.
+func TestParseAlibabaAccessKey_DoesNotLeakSecret(t *testing.T) {
+	const secret = "s3cr3t-access-key-VALUE"
+	_, err := parseAlibabaAccessKey([]byte(`{"alibaba_access_key_id":"id","alibaba_secret_access_key":"` + secret + `",}`))
+	if err == nil {
+		t.Fatal("malformed key file must be rejected")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("error leaks the secret: %v", err)
+	}
+}
+
+func TestAlibabaAccessKey_FormattingRedactsSecret(t *testing.T) {
+	const secret = "s3cr3t-access-key-VALUE"
+	ak := AlibabaAccessKey{AccessKeyID: "id", SecretAccessKey: secret}
+	for _, format := range []string{"%v", "%+v", "%#v"} {
+		if out := fmt.Sprintf(format, ak); strings.Contains(out, secret) {
+			t.Errorf("%s leaks the secret: %s", format, out)
+		}
+		if out := fmt.Sprintf(format, &ak); strings.Contains(out, secret) {
+			t.Errorf("%s of a pointer leaks the secret: %s", format, out)
+		}
+	}
+}

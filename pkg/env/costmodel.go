@@ -96,7 +96,10 @@ const (
 	MCPHTTPPortEnvVar      = "MCP_HTTP_PORT"
 
 	// Admin write operations (e.g. serviceKey, cloud config)
-	AdminTokenEnvVar = "ADMIN_TOKEN"
+	AdminTokenEnvVar = env.AdminTokenEnvVar
+
+	// CORS: comma-separated list of exact origins allowed to call the API from a browser
+	CORSAllowedOriginsEnvVar = "CORS_ALLOWED_ORIGINS"
 
 	// Metrics Emitter
 	MetricsEmitterQueryWindowEnvVar = "METRICS_EMITTER_QUERY_WINDOW"
@@ -113,8 +116,10 @@ func GetGCPAuthSecretFilePath() string {
 	return env.GetPathFromConfig(GCPAuthSecretFile)
 }
 
-func GetAdminToken() string {
-	return env.Get(AdminTokenEnvVar, "")
+// GetCORSAllowedOrigins returns the origins allowed to make cross-origin requests, from the
+// comma-separated CORS_ALLOWED_ORIGINS. When it is empty no CORS headers are sent.
+func GetCORSAllowedOrigins() []string {
+	return env.GetList(CORSAllowedOriginsEnvVar, ",")
 }
 
 func GetExportCSVFile() string {
@@ -306,9 +311,11 @@ func IsLogCollectionEnabled() bool {
 	return env.GetBool(LogCollectionEnabledEnvVar, true)
 }
 
-// IsProductAnalyticsEnabled returns the environment variable value for ProductAnalyticsEnabledEnvVar
+// IsProductAnalyticsEnabled returns the environment variable value for ProductAnalyticsEnabledEnvVar.
+// It defaults to false: OpenCost does not send product analytics, and /clusterInfo reports this
+// value, so a true default advertised telemetry that is never sent.
 func IsProductAnalyticsEnabled() bool {
-	return env.GetBool(ProductAnalyticsEnabledEnvVar, true)
+	return env.GetBool(ProductAnalyticsEnabledEnvVar, false)
 }
 
 // IsErrorReportingEnabled returns the environment variable value for ErrorReportingEnabledEnvVar

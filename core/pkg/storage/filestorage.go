@@ -16,11 +16,22 @@ import (
 // FileStorage leverages the file system to write data to disk.
 type FileStorage struct {
 	baseDir string
+	// private makes Write and WriteStream create files readable by their owner only (0600) and tighten an existing
+	// file with looser permissions. It is for storage that holds credentials, such as configuration files. Other
+	// storage keeps the modes files already have, so a process that reads exports through group permissions keeps
+	// working.
+	private bool
 }
 
 // NewFileStorage returns a new storage API which leverages the file system.
 func NewFileStorage(baseDir string) Storage {
-	return &FileStorage{baseDir}
+	return &FileStorage{baseDir: baseDir}
+}
+
+// NewPrivateFileStorage returns a FileStorage for files that hold credentials: Write and WriteStream create files
+// with mode 0600 and tighten an existing file with looser permissions to 0600.
+func NewPrivateFileStorage(baseDir string) Storage {
+	return &FileStorage{baseDir: baseDir, private: true}
 }
 
 // String returns the base directory for the file storage.
@@ -170,14 +181,19 @@ func (fs *FileStorage) ReadToLocalFile(path, destPath string) error {
 // Write uses the relative path of the storage combined with the provided path
 // to write a new file or overwrite an existing file.
 //
-// It takes advantage of flock() based locking to improve safety.
+// It takes advantage of flock() based locking to improve safety, so it coordinates with
+// WriteStream and Read. A storage made with NewPrivateFileStorage writes the file with mode 0600.
 func (fs *FileStorage) Write(path string, data []byte) error {
 	f, err := fs.prepare(path)
 	if err != nil {
 		return errors.Wrap(err, "Failed to prepare path")
 	}
 
-	if _, err := fileutil.WriteLocked(f, data); err != nil {
+	write := fileutil.WriteLocked
+	if fs.private {
+		write = fileutil.WriteLockedPrivate
+	}
+	if _, err := write(f, data); err != nil {
 		return fmt.Errorf("writing %s: %w", f, err)
 	}
 
@@ -195,7 +211,11 @@ func (fs *FileStorage) WriteStream(path string) (io.WriteCloser, error) {
 		return nil, errors.Wrap(err, "Failed to prepare path")
 	}
 
-	w, err := fileutil.NewLockedFileWriter(f)
+	newWriter := fileutil.NewLockedFileWriter
+	if fs.private {
+		newWriter = fileutil.NewPrivateLockedFileWriter
+	}
+	w, err := newWriter(f)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load file writer for: %s - %w", f, err)
 	}

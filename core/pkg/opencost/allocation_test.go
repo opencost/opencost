@@ -4195,3 +4195,80 @@ func TestAllocation_Add_MultiGPU(t *testing.T) {
 	checkOperand("fourGPUs", fourGPUs, 4, 0.5, 48)
 	checkOperand("oneGPU", oneGPU, 1, 0.25, 18)
 }
+
+// TestAllocation_Add_GPUIdentity checks that Add keeps GPU model, UUID, device
+// and shared flag when only one operand has them, in either order, and that
+// the receiver's own non-empty values win.
+func TestAllocation_Add_GPUIdentity(t *testing.T) {
+	s1 := time.Date(2021, time.January, 1, 0, 0, 0, 0, time.UTC)
+	e1 := s1.Add(time.Hour)
+	s2 := e1
+	e2 := s2.Add(time.Hour)
+
+	usage := 0.5
+	makeAlloc := func(s, e time.Time, g *GPUAllocation) *Allocation {
+		return &Allocation{
+			Start:         s,
+			End:           e,
+			Window:        NewWindow(&s, &e),
+			Properties:    &AllocationProperties{},
+			GPUHours:      1,
+			GPUAllocation: g,
+		}
+	}
+	shared, notShared := true, false
+	blank := func() *GPUAllocation { return &GPUAllocation{GPUUsageAverage: &usage} }
+	full := func() *GPUAllocation {
+		return &GPUAllocation{GPUModel: "Tesla T4", GPUUUID: "GPU-1", GPUDevice: "nvidia0", IsGPUShared: &shared, GPUUsageAverage: &usage}
+	}
+	other := func() *GPUAllocation {
+		return &GPUAllocation{GPUModel: "A100", GPUUUID: "GPU-2", GPUDevice: "nvidia1", IsGPUShared: &notShared, GPUUsageAverage: &usage}
+	}
+
+	cases := map[string]struct {
+		first, second *GPUAllocation
+		want          *GPUAllocation
+	}{
+		"blank then full":      {blank(), full(), full()},
+		"full then blank":      {full(), blank(), full()},
+		"full then other full": {full(), other(), full()},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			a := makeAlloc(s1, e1, tc.first)
+			b := makeAlloc(s2, e2, tc.second)
+
+			act, err := a.Add(b)
+			if err != nil {
+				t.Fatalf("Allocation.Add: unexpected error: %s", err)
+			}
+
+			g := act.GPUAllocation
+			if g == nil {
+				t.Fatalf("expected non-nil GPUAllocation")
+			}
+			if g.GPUModel != tc.want.GPUModel || g.GPUUUID != tc.want.GPUUUID || g.GPUDevice != tc.want.GPUDevice {
+				t.Errorf("expected model %q, UUID %q, device %q; got %q, %q, %q",
+					tc.want.GPUModel, tc.want.GPUUUID, tc.want.GPUDevice, g.GPUModel, g.GPUUUID, g.GPUDevice)
+			}
+			if g.IsGPUShared == nil || *g.IsGPUShared != *tc.want.IsGPUShared {
+				t.Errorf("expected IsGPUShared %v, got %v", *tc.want.IsGPUShared, g.IsGPUShared)
+			}
+
+			// The result must not share its GPUAllocation with the operands.
+			if g == a.GPUAllocation || g == b.GPUAllocation {
+				t.Errorf("result shares a GPUAllocation with an operand")
+			}
+		})
+	}
+
+	// Add must not write the identity into the operand it came from.
+	a := makeAlloc(s1, e1, blank())
+	if _, err := a.Add(makeAlloc(s2, e2, full())); err != nil {
+		t.Fatalf("Allocation.Add: unexpected error: %s", err)
+	}
+	if a.GPUAllocation.GPUModel != "" || a.GPUAllocation.IsGPUShared != nil {
+		t.Errorf("Allocation.Add changed its receiver's GPUAllocation: %+v", a.GPUAllocation)
+	}
+}

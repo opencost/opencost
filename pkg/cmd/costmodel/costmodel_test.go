@@ -76,3 +76,53 @@ func TestGracefulShutdownConfiguration(t *testing.T) {
 		t.Error("Shutdown timeout is too short for graceful shutdown")
 	}
 }
+
+// TestExecuteShutsDownWithoutKubernetes verifies that cancelling the context
+// stops a cost-model that runs without Kubernetes, where there are no
+// Kubernetes accessors to stop.
+func TestExecuteShutsDownWithoutKubernetes(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	result := make(chan any, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				result <- r
+			}
+		}()
+		result <- execute(ctx, &Config{Port: port})
+	}()
+
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not start listening on %s", addr)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	cancel()
+
+	select {
+	case r := <-result:
+		if r != nil {
+			t.Fatalf("execute did not shut down cleanly: %v", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("execute did not return after the context was cancelled")
+	}
+}
