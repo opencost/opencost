@@ -773,6 +773,10 @@ func applyGPUUsageMax(podMap map[podKey]*pod, resGPUUsageMax []*source.GPUsUsage
 func applyGPUUsageShared(podMap map[podKey]*pod, resIsGPUShared []*source.IsGPUSharedResult, podUIDKeyMap map[podKey][]podKey) {
 	// Example PromQueryResult: {container="dcgmproftester12", namespace="gpu", pod="dcgmproftester3-deployment-fc89c8dd6-ph7z5"} 0.997307
 	for _, res := range resIsGPUShared {
+		if len(res.Data) == 0 || res.Data[0] == nil {
+			continue
+		}
+
 		key, err := newResultPodKey(res.Cluster, res.Namespace, res.Pod)
 		if err != nil {
 			log.DedupedWarningf(10, "CostModel.ComputeAllocation: GPU usage avg/max result missing field: %s", err)
@@ -809,8 +813,8 @@ func applyGPUUsageShared(podMap map[podKey]*pod, resIsGPUShared []*source.IsGPUS
 			// if a container is using GPU and it is NOT shared, isGPUShared will be false
 			// if a container is NOT using a GPU, isGPUShared will be null
 			if promutil.SanitizedEqual(res.Resource, "nvidia.com/gpu.shared") {
-				trueVal := true
-				if res.Data[0].Value == 1 {
+				if res.Data[0].Value > 0 {
+					trueVal := true
 					if thisPod.Allocations[container].GPUAllocation == nil {
 						thisPod.Allocations[container].GPUAllocation = &opencost.GPUAllocation{IsGPUShared: &trueVal}
 					} else {
@@ -818,8 +822,8 @@ func applyGPUUsageShared(podMap map[podKey]*pod, resIsGPUShared []*source.IsGPUS
 					}
 				}
 			} else if promutil.SanitizedEqual(res.Resource, "nvidia.com/gpu") {
-				falseVal := false
-				if res.Data[0].Value == 1 {
+				if res.Data[0].Value > 0 {
+					falseVal := false
 					if thisPod.Allocations[container].GPUAllocation == nil {
 						thisPod.Allocations[container].GPUAllocation = &opencost.GPUAllocation{IsGPUShared: &falseVal}
 					} else {
