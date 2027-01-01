@@ -15,7 +15,6 @@ type LogExcludeRequestResponse struct {
 
 func GetLogExclude(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	exclusionPatterns := log.GetExcludePatterns()
 	lerr := LogExcludeRequestResponse{
@@ -35,6 +34,7 @@ func GetLogExclude(w http.ResponseWriter, r *http.Request, _ httprouter.Params) 
 }
 
 func SetLogExclude(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
 	params := LogExcludeRequestResponse{}
 	err := json.NewDecoder(r.Body).Decode(&params)
 	if err != nil {

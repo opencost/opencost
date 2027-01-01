@@ -20,7 +20,7 @@ jobs:
             ismaintainer: ${{ steps.determine-maintainer.outputs.ismaintainer }}
         steps:
           - name: Check team membership
-            uses: tspascoal/get-user-teams-membership@v3
+            uses: tspascoal/get-user-teams-membership@57e9f42acd78f4d0f496b3be4368fc5f62696662 # v3.0.0
             if: ${{ github.actor != 'dependabot[bot]' }}
             id: teamAffiliation
             with:
@@ -32,7 +32,7 @@ jobs:
             env:
               TEAMS: ${{ join(steps.teamAffiliation.outputs.teams, ',') }}
               ACTOR: ${{ github.actor }}
-              IS_MAINTAINER: ${{ contains(join(steps.teamAffiliation.outputs.teams, ','), 'OpenCost Maintainers') || (github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == 'opencost/opencost') }}
+              IS_MAINTAINER: ${{ (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository) && (contains(join(steps.teamAffiliation.outputs.teams, ','), 'OpenCost Maintainers') || (github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
             run: |
                 echo "Actor: $ACTOR"
                 echo "teams: $TEAMS"
@@ -42,15 +42,18 @@ jobs:
   build-and-publish-test-image:
     runs-on: ubuntu-latest
     needs: check_actor_permissions
-    if: ${{ (always() && !cancelled()) && ( github.event_name == 'merge_group' || (github.event_name == 'pull_request_target' && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
+    # Fork code must never run with packages: write. For pull_request_target the PR head
+    # must live in this repository (never decide by github.actor alone).
+    if: ${{ (always() && !cancelled()) && ( github.event_name == 'merge_group' || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && needs.check_actor_permissions.outputs.ismaintainer == 'true')) }}
     permissions:
       contents: read
       packages: write
     steps:
       - name: Checkout Repo
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
+          persist-credentials: false
       - name: Set SHA
         id: sha
         run: |

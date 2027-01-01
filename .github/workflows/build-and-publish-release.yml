@@ -59,9 +59,10 @@ jobs:
           echo "release version: $RELEASE_VERSION"
 
       - name: Checkout Repo
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: 'refs/tags/v${{ steps.version_number.outputs.RELEASE_VERSION }}'
+          persist-credentials: false
 
       - name: Verify the checkout is the tagged commit
         env:
@@ -100,14 +101,30 @@ jobs:
           release_version: ${{ steps.version_number.outputs.RELEASE_VERSION }}
 
       - name: Log into registry ${{ env.REGISTRY }}
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
             registry: ${{ env.REGISTRY }}
             username: ${{ github.actor }}
             password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Run the install-crane action from this workflow's own commit, not from
+      # the release tag checked out above: tags made before the action was
+      # added do not have it, so a workflow_dispatch rebuild of one of them
+      # would fail here.
+      - name: Check out the install-crane action
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: workflow-actions
+          sparse-checkout: .github/actions/install-crane
+          persist-credentials: false
+
       - name: Install crane
-        uses: imjasonh/setup-crane@v0.6
+        uses: ./workflow-actions/.github/actions/install-crane
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove the action checkout
+        run: rm -rf "${GITHUB_WORKSPACE}/workflow-actions"
 
       - name: Copy tags
         env:

@@ -603,3 +603,84 @@ func TestAssetset_Unmarshal(t *testing.T) {
 	}
 
 }
+
+// Asset JSON that is structurally wrong (missing keys, wrong types, nulls) must never panic a
+// decoder. Inputs that no asset type can accept must also produce an error; the rest are
+// ignored by some types (for example Any does not read "breakdown"), so only panics are checked.
+func TestAssetUnmarshal_MalformedInputReturnsError(t *testing.T) {
+	malformed := map[string]string{
+		"not an object":            `[1,2,3]`,
+		"string":                   `"asset"`,
+		"null":                     `null`,
+		"empty object":             `{}`,
+		"properties is a string":   `{"properties":"x","labels":{},"start":"2020-01-01T00:00:00Z","end":"2020-01-02T00:00:00Z"}`,
+		"labels is a list":         `{"properties":{},"labels":[],"start":"2020-01-01T00:00:00Z","end":"2020-01-02T00:00:00Z"}`,
+		"label value is a number":  `{"properties":{},"labels":{"a":1},"start":"2020-01-01T00:00:00Z","end":"2020-01-02T00:00:00Z"}`,
+		"start is a number":        `{"properties":{},"labels":{},"start":5,"end":"2020-01-02T00:00:00Z"}`,
+		"missing end":              `{"properties":{},"labels":{},"start":"2020-01-01T00:00:00Z"}`,
+		"window is a string":       `{"properties":{},"labels":{},"start":"2020-01-01T00:00:00Z","end":"2020-01-02T00:00:00Z","window":"x"}`,
+		"breakdown is a string":    `{"properties":{},"labels":{},"start":"2020-01-01T00:00:00Z","end":"2020-01-02T00:00:00Z","breakdown":"x","cpuBreakdown":"x","ramBreakdown":"x"}`,
+		"properties is null":       `{"properties":null,"labels":{},"start":"2020-01-01T00:00:00Z","end":"2020-01-02T00:00:00Z"}`,
+		"labels is null":           `{"properties":{},"labels":null,"start":"2020-01-01T00:00:00Z","end":"2020-01-02T00:00:00Z"}`,
+		"storageClass is a number": `{"properties":{},"labels":{},"start":"2020-01-01T00:00:00Z","end":"2020-01-02T00:00:00Z","breakdown":{},"storageClass":5}`,
+	}
+
+	targets := map[string]func() json.Unmarshaler{
+		"Any":               func() json.Unmarshaler { return &Any{} },
+		"Cloud":             func() json.Unmarshaler { return &Cloud{} },
+		"ClusterManagement": func() json.Unmarshaler { return &ClusterManagement{} },
+		"Disk":              func() json.Unmarshaler { return &Disk{} },
+		"Network":           func() json.Unmarshaler { return &Network{} },
+		"Node":              func() json.Unmarshaler { return &Node{} },
+		"LoadBalancer":      func() json.Unmarshaler { return &LoadBalancer{} },
+		"SharedAsset":       func() json.Unmarshaler { return &SharedAsset{} },
+	}
+
+	for tname, newTarget := range targets {
+		for iname, input := range malformed {
+			t.Run(tname+"/"+iname, func(t *testing.T) {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("panic: %v", r)
+					}
+				}()
+				err := newTarget().UnmarshalJSON([]byte(input))
+				switch iname {
+				case "not an object", "string", "empty object", "properties is a string", "labels is a list":
+					if err == nil {
+						t.Errorf("expected an error for %s", input)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAssetSetResponse_Unmarshal_MalformedInputReturnsError(t *testing.T) {
+	inputs := []string{
+		`{"a":null}`,
+		`{"a":"str"}`,
+		`{"a":[1]}`,
+		`{"a":{}}`,
+		`{"a":{"type":"Disk"}}`,
+		`{"a":{"type":"Node","properties":{}}}`,
+		`{"a":{"type":5}}`,
+	}
+	for _, in := range inputs {
+		t.Run(in, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("panic: %v", r)
+				}
+			}()
+			var asr AssetSetResponse
+			if err := json.Unmarshal([]byte(in), &asr); err == nil {
+				t.Errorf("expected an error")
+			}
+			var asrr AssetSetRangeResponse
+			if err := json.Unmarshal([]byte("["+in+"]"), &asrr); err == nil {
+				t.Errorf("expected an error for the range form")
+			}
+		})
+	}
+}

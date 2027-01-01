@@ -41,7 +41,7 @@ func (bqq *BigQueryQuerier) Query(ctx context.Context, queryStr string) (*bigque
 	client, err := bqq.GetBigQueryClient(ctx)
 	if err != nil {
 		bqq.ConnectionStatus = cloud.FailedConnection
-		return nil, err
+		return nil, err // already redacted by GetBigQueryClient
 	}
 
 	query := client.Query(queryStr)
@@ -57,7 +57,7 @@ func (bqq *BigQueryQuerier) Query(ctx context.Context, queryStr string) (*bigque
 	}
 
 	if err != nil {
-		return iter, fmt.Errorf("BigQueryQuerier: Query: error reading query results: %w", err)
+		return iter, fmt.Errorf("BigQueryQuerier: Query: error reading query results: %w", bqq.redact(err))
 	}
 	return iter, nil
 }

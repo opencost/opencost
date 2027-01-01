@@ -240,22 +240,29 @@ func getRegions(service string, subscriptionsClient subscriptions.Client, provid
 	}
 }
 
+// odataQuote escapes a value for use inside a single quoted OData string literal
+// (the filter syntax of the retail prices and rate card APIs), so a value taken
+// from config or a node label cannot close the literal and add filter terms.
+func odataQuote(v string) string {
+	return strings.ReplaceAll(v, "'", "''")
+}
+
 func buildAzureRetailPricesURL(region string, skuName string, currencyCode string) string {
 	pricingURL := "https://prices.azure.com/api/retail/prices?$skip=0"
 
 	if currencyCode != "" {
-		pricingURL += fmt.Sprintf("&currencyCode='%s'", currencyCode)
+		pricingURL += fmt.Sprintf("&currencyCode='%s'", url.QueryEscape(currencyCode))
 	}
 
 	var filterParams []string
 
 	if region != "" {
-		regionParam := fmt.Sprintf("armRegionName eq '%s'", region)
+		regionParam := fmt.Sprintf("armRegionName eq '%s'", odataQuote(region))
 		filterParams = append(filterParams, regionParam)
 	}
 
 	if skuName != "" {
-		skuNameParam := fmt.Sprintf("armSkuName eq '%s'", skuName)
+		skuNameParam := fmt.Sprintf("armSkuName eq '%s'", odataQuote(skuName))
 		filterParams = append(filterParams, skuNameParam)
 	}
 
@@ -916,6 +923,7 @@ func (az *Azure) DownloadPricingData() error {
 		credentialsConfig := NewClientCredentialsConfig(config.AzureClientID, config.AzureClientSecret, config.AzureTenantID, azureEnv)
 		a, err := credentialsConfig.Authorizer()
 		if err != nil {
+			err = sanitizeError(err, config.AzureClientSecret)
 			az.rateCardPricingError = err
 			return err
 		}
@@ -928,6 +936,7 @@ func (az *Azure) DownloadPricingData() error {
 		if err != nil {
 			a, err := auth.NewAuthorizerFromFile(azureEnv.ResourceManagerEndpoint)
 			if err != nil {
+				err = sanitizeError(err, config.AzureClientSecret)
 				az.rateCardPricingError = err
 				return err
 			}
@@ -944,7 +953,7 @@ func (az *Azure) DownloadPricingData() error {
 	providersClient := resources.NewProvidersClientWithBaseURI(azureEnv.ResourceManagerEndpoint, config.AzureSubscriptionID)
 	providersClient.Authorizer = authorizer
 
-	rateCardFilter := fmt.Sprintf("OfferDurableId eq '%s' and Currency eq '%s' and Locale eq '%s' and RegionInfo eq '%s'", config.AzureOfferDurableID, currency, locale, regionInfo)
+	rateCardFilter := fmt.Sprintf("OfferDurableId eq '%s' and Currency eq '%s' and Locale eq '%s' and RegionInfo eq '%s'", odataQuote(config.AzureOfferDurableID), odataQuote(currency), odataQuote(locale), odataQuote(regionInfo))
 
 	// create a preparer (the same way rcClient.Get() does) so that we can log the azureRateCard URL
 	log.Infof("Using azureRateCard query %s", rateCardFilter)
@@ -964,6 +973,7 @@ func (az *Azure) DownloadPricingData() error {
 	result, err := rcClient.Get(ctx, rateCardFilter)
 	if err != nil {
 		log.Warnf("Error in pricing download query from API")
+		err = sanitizeError(err, config.AzureClientSecret)
 		az.rateCardPricingError = err
 		return err
 	}
@@ -971,6 +981,7 @@ func (az *Azure) DownloadPricingData() error {
 	regions, err := getRegions("compute", sClient, providersClient, config.AzureSubscriptionID)
 	if err != nil {
 		log.Warnf("Error in pricing download regions from API")
+		err = sanitizeError(err, config.AzureClientSecret)
 		az.rateCardPricingError = err
 		return err
 	}
@@ -1692,6 +1703,7 @@ func (az *Azure) getDisks() ([]*compute.Disk, error) {
 		credentialsConfig := NewClientCredentialsConfig(config.AzureClientID, config.AzureClientSecret, config.AzureTenantID, azureEnv)
 		a, err := credentialsConfig.Authorizer()
 		if err != nil {
+			err = sanitizeError(err, config.AzureClientSecret)
 			az.rateCardPricingError = err
 			return nil, err
 		}
@@ -1704,6 +1716,7 @@ func (az *Azure) getDisks() ([]*compute.Disk, error) {
 		if err != nil {
 			a, err := auth.NewAuthorizerFromFile(azureEnv.ResourceManagerEndpoint)
 			if err != nil {
+				err = sanitizeError(err, config.AzureClientSecret)
 				az.rateCardPricingError = err
 				return nil, err
 			}
@@ -1719,7 +1732,7 @@ func (az *Azure) getDisks() ([]*compute.Disk, error) {
 
 	diskPage, err := client.List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("error getting disks: %v", err)
+		return nil, fmt.Errorf("error getting disks: %v", sanitizeError(err, config.AzureClientSecret))
 	}
 
 	for diskPage.NotDone() {
@@ -1729,7 +1742,7 @@ func (az *Azure) getDisks() ([]*compute.Disk, error) {
 		}
 		err := diskPage.NextWithContext(context.Background())
 		if err != nil {
-			return nil, fmt.Errorf("error getting next page: %v", err)
+			return nil, fmt.Errorf("error getting next page: %v", sanitizeError(err, config.AzureClientSecret))
 		}
 	}
 

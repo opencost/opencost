@@ -107,6 +107,36 @@ func TestAthenaQuerier_GetColumns(t *testing.T) {
 	})
 }
 
+func TestAthenaQuerier_GetColumns_RejectsInvalidIdentifiers(t *testing.T) {
+	for _, bad := range []string{"x'; DROP", `x"`, "x`", "x -- y", "x/**/y", "tablé", "", strings.Repeat("a", 256)} {
+		for _, field := range []string{"database", "table"} {
+			called := false
+			mockClient := &MockAthenaClient{
+				StartQueryExecutionFunc: func(ctx context.Context, params *athena.StartQueryExecutionInput, optFns ...func(*athena.Options)) (*athena.StartQueryExecutionOutput, error) {
+					called = true
+					return nil, errors.New("must not be called")
+				},
+			}
+			cfg := AthenaConfiguration{
+				Bucket: "test-bucket", Region: "us-east-1", Database: "db", Table: "tbl", Account: "1",
+				Authorizer: &AccessKey{ID: "id", Secret: "secret"},
+			}
+			if field == "database" {
+				cfg.Database = bad
+			} else {
+				cfg.Table = bad
+			}
+			querier := &AthenaQuerier{AthenaConfiguration: cfg, client: mockClient}
+			if _, err := querier.GetColumns(); err == nil {
+				t.Errorf("%s %q must be rejected", field, bad)
+			}
+			if called {
+				t.Errorf("%s %q: query must not be sent", field, bad)
+			}
+		}
+	}
+}
+
 func TestAthenaQuerier_Query(t *testing.T) {
 	// Create mock client
 	mockClient := &MockAthenaClient{}
