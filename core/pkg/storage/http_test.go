@@ -1,13 +1,17 @@
 package storage
 
 import (
+	"bytes"
 	"crypto/tls"
 	"net/http"
 	"os"
 	"path"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/log"
 	assert2 "github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -561,4 +565,33 @@ func TestHTTPConfigIntegration(t *testing.T) {
 	assert2.Equal(t, "test-server.com", httpTransport.TLSClientConfig.ServerName)
 	assert2.NotNil(t, httpTransport.Proxy)
 	assert2.NotNil(t, httpTransport.DialContext)
+}
+
+func TestHTTPConfig_GetHTTPTransportWarnsOnceWhenVerificationIsOff(t *testing.T) {
+	var buf bytes.Buffer
+	prev := *log.GetLogger()
+	logger := prev.Output(&buf)
+	log.SetLogger(&logger)
+	t.Cleanup(func() { log.SetLogger(&prev) })
+
+	const warning = "insecure_skip_verify"
+	countWarnings := func() int { return strings.Count(buf.String(), warning) }
+
+	insecureSkipVerifyWarning = sync.Once{}
+	_, err := HTTPConfig{}.GetHTTPTransport()
+	require.NoError(t, err)
+	assert2.Equal(t, 0, countWarnings(), "no warning while verification is on")
+
+	for _, config := range []HTTPConfig{
+		{InsecureSkipVerify: true},
+		{TLSConfig: TLSConfig{InsecureSkipVerify: true}},
+	} {
+		insecureSkipVerifyWarning = sync.Once{}
+		buf.Reset()
+		for range 3 {
+			_, err := config.GetHTTPTransport()
+			require.NoError(t, err)
+		}
+		assert2.Equal(t, 1, countWarnings(), "expected exactly one warning, got log: %s", buf.String())
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/log"
@@ -18,6 +19,9 @@ const (
 	defaultConcurrentPollers = 10
 	serviceAccountCaCert     = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 )
+
+// nodeStatsInsecureWarning makes sure the NODESTATS_INSECURE warning is logged once per process.
+var nodeStatsInsecureWarning sync.Once
 
 func NewNodeClientConfigFromEnv() (*nodes.NodeClientConfig, error) {
 	clusterId := coreenv.GetClusterID()
@@ -34,6 +38,9 @@ func NewNodeClientConfigFromEnv() (*nodes.NodeClientConfig, error) {
 
 	var transport *http.Transport
 	if insecure {
+		nodeStatsInsecureWarning.Do(func() {
+			log.Warnf("%s is true: TLS certificate verification is disabled for node stats connections", env.NodeStatsInsecureEnvVar)
+		})
 		transport = &http.Transport{
 			TLSClientConfig: &tls.Config{
 				InsecureSkipVerify: true,

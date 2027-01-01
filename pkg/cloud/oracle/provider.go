@@ -231,13 +231,6 @@ func (o *Oracle) UpdateConfig(r io.Reader, _ string) (*models.CustomPricing, err
 				return fmt.Errorf("type error while updating config for %s", kUpper)
 			}
 		}
-
-		if env.IsRemoteEnabled() {
-			err := utils.UpdateClusterMeta(coreenv.GetClusterID(), o.getClusterName(pricing))
-			if err != nil {
-				return err
-			}
-		}
 		return nil
 	})
 }

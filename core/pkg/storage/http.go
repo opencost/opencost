@@ -7,8 +7,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
+
+	"github.com/opencost/opencost/core/pkg/log"
 )
+
+// insecureSkipVerifyWarning makes sure the storage insecure_skip_verify warning is logged once per process.
+var insecureSkipVerifyWarning sync.Once
 
 // HTTPConfig configures HTTP client settings that can be used across different storage implementations.
 type HTTPConfig struct {
@@ -42,6 +48,11 @@ func (config HTTPConfig) GetHTTPTransport() (http.RoundTripper, error) {
 
 	if config.InsecureSkipVerify {
 		tlsConfig.InsecureSkipVerify = true
+	}
+	if tlsConfig.InsecureSkipVerify {
+		insecureSkipVerifyWarning.Do(func() {
+			log.Warn("Storage configuration sets insecure_skip_verify: TLS certificate verification is disabled for storage connections")
+		})
 	}
 
 	return &http.Transport{

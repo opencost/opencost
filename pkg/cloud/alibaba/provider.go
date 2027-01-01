@@ -780,13 +780,6 @@ func (alibaba *Alibaba) UpdateConfig(r io.Reader, updateType string) (*models.Cu
 				}
 			}
 		}
-
-		if env.IsRemoteEnabled() {
-			err := utils.UpdateClusterMeta(coreenv.GetClusterID(), c.ClusterName)
-			if err != nil {
-				return err
-			}
-		}
 		return nil
 	})
 }

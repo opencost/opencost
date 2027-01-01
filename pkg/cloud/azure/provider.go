@@ -1961,13 +1961,6 @@ func (az *Azure) UpdateConfig(r io.Reader, updateType string) (*models.CustomPri
 			}
 		}
 
-		if env.IsRemoteEnabled() {
-			err := utils.UpdateClusterMeta(coreenv.GetClusterID(), c.ClusterName)
-			if err != nil {
-				return fmt.Errorf("error updating cluster metadata: %s", err)
-			}
-		}
-
 		return nil
 	})
 }

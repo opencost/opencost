@@ -334,13 +334,6 @@ func (s *STACKIT) UpdateConfig(r io.Reader, updateType string) (*models.CustomPr
 			}
 		}
 
-		if env.IsRemoteEnabled() {
-			err := utils.UpdateClusterMeta(coreenv.GetClusterID(), c.ClusterName)
-			if err != nil {
-				return err
-			}
-		}
-
 		return nil
 	})
 	if err != nil {
