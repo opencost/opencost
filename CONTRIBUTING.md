@@ -22,6 +22,10 @@ This repository's contribution workflow follows a typical open-source model:
 - Work on the forked repository
 - Open a pull request to [merge the fork back into this repository](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/creating-a-pull-request-from-a-fork)
 
+## Design Proposals
+
+To propose a substantial change, such as a new data source, API or cost model behaviour, copy [docs/design-proposal-template.md](docs/design-proposal-template.md) to `docs/<short-name>.md`, fill it in, and open a pull request. The template's "Security considerations" section is required.
+
 ## Building OpenCost
 
 Follow these steps to build the OpenCost cost-model and UI from source and
