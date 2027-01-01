@@ -86,8 +86,11 @@ build-binary VERSION=version:
            -X github.com/opencost/opencost/core/pkg/version.GitCommit={{commit}}" \
         -o ./costmodel-arm64
 
-# Build and push a multi-arch image using Docker
+# Build and push a multi-arch image using Docker. If THIRD_PARTY_LICENSES_FILE is
+# set, that file replaces THIRD_PARTY_LICENSES.txt in the image. It is copied in
+# only after the binaries are built, so that they are built from a clean checkout.
 build IMAGE_TAG RELEASE_VERSION: (build-binary RELEASE_VERSION)
+    if [ -n "${THIRD_PARTY_LICENSES_FILE:-}" ]; then cp "$THIRD_PARTY_LICENSES_FILE" ./THIRD_PARTY_LICENSES.txt; fi
     docker buildx build \
         --rm \
         --platform "linux/amd64" \

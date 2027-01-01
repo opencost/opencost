@@ -1,6 +1,7 @@
 package storage
 
 // Partially forked from Thanos prefixed bucket for prefix handling
+// Copyright (c) The Thanos Authors.
 // Licensed under the Apache License 2.0
 // https://github.com/thanos-io/objstore/blob/main/prefixed_bucket.go
 

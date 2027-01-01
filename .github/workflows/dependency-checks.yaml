@@ -1,0 +1,149 @@
+name: Dependency checks
+
+on:
+  pull_request:
+    branches:
+      - develop
+  push:
+    branches:
+      - develop
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+env:
+  # Licences allowed for dependencies: Apache-2.0 plus the SPDX licences on the
+  # CNCF allowlist
+  # (https://github.com/cncf/foundation/blob/main/policies-guidance/allowed-third-party-license-policy.md).
+  # Keep in sync with that list.
+  # TODO(maintainer): confirm this list, and the exceptions below, against the
+  # CNCF licence policy and any exceptions granted to OpenCost.
+  ALLOWED_LICENSES: Apache-2.0,0BSD,BSD-2-Clause,BSD-2-Clause-FreeBSD,BSD-3-Clause,CDLA-Permissive-2.0,ISC,MIT,MIT-0,OpenSSL,OpenSSL-standalone,PostgreSQL,PSF-2.0,Python-2.0,Python-2.0.1,SSLeay-standalone,Unicode-3.0,UPL-1.0,X11,Zlib
+  GO_LICENSES_VERSION: v2.0.1
+
+jobs:
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          # Fail on new or updated dependencies with known vulnerabilities of any
+          # severity, or with a licence outside ALLOWED_LICENSES.
+          fail-on-severity: low
+          # The default is runtime only, which drops development and unknown
+          # dependencies before both checks.
+          fail-on-scopes: runtime, development, unknown
+          allow-licenses: ${{ env.ALLOWED_LICENSES }}
+          # Existing dependencies whose licence is outside the allowlist, or is not
+          # recognised. Keep in sync with GO_LICENSE_EXCEPTIONS below.
+          # TODO(maintainer): confirm each exception.
+          allow-dependencies-licenses: >-
+            pkg:golang/github.com/apache/arrow/go/v15,
+            pkg:golang/github.com/hashicorp/errwrap,
+            pkg:golang/github.com/hashicorp/go-cleanhttp,
+            pkg:golang/github.com/hashicorp/go-multierror,
+            pkg:golang/github.com/hashicorp/go-plugin,
+            pkg:golang/github.com/hashicorp/go-retryablehttp,
+            pkg:golang/github.com/hashicorp/yamux,
+            pkg:golang/github.com/jmespath/go-jmespath,
+            pkg:golang/github.com/oracle/oci-go-sdk/v65,
+            pkg:golang/github.com/segmentio/asm
+
+  go-mod-tidy:
+    name: go mod tidy (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - .
+          - core
+          - modules/collector-source
+          - modules/prometheus-source
+          - modules/pricing/basic
+          - modules/pricing/public
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+
+      - name: Check that go.mod and go.sum are tidy
+        working-directory: ${{ matrix.module }}
+        run: go mod tidy -diff
+
+  licenses:
+    name: Licences (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - .
+          - core
+          - modules/collector-source
+          - modules/prometheus-source
+          - modules/pricing/basic
+          - modules/pricing/public
+    env:
+      # Packages go-licenses skips (their own dependencies are still checked).
+      # Keep in sync with allow-dependencies-licenses above.
+      # TODO(maintainer): confirm each exception.
+      # - github.com/opencost/opencost: this repository's own modules (Apache-2.0).
+      # - github.com/apache/arrow/go/v15: Apache-2.0; its LICENSE.txt also carries
+      #   the licences of code bundled with Arrow's other language implementations.
+      # - github.com/hashicorp/*: MPL-2.0.
+      # - github.com/jmespath/go-jmespath: Apache-2.0, not recognised by go-licenses.
+      # - github.com/oracle/oci-go-sdk/v65: dual-licensed UPL-1.0 or Apache-2.0.
+      # - github.com/segmentio/asm: MIT-0, not recognised by go-licenses.
+      GO_LICENSE_EXCEPTIONS: >-
+        github.com/opencost/opencost
+        github.com/apache/arrow/go/v15
+        github.com/hashicorp/errwrap
+        github.com/hashicorp/go-cleanhttp
+        github.com/hashicorp/go-multierror
+        github.com/hashicorp/go-plugin
+        github.com/hashicorp/go-retryablehttp
+        github.com/hashicorp/yamux
+        github.com/jmespath/go-jmespath
+        github.com/oracle/oci-go-sdk/v65
+        github.com/segmentio/asm
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+
+      # go-licenses has to be built with the same Go toolchain as the module.
+      - name: Install go-licenses
+        run: go install "github.com/google/go-licenses/v2@${GO_LICENSES_VERSION}"
+
+      - name: Check licences
+        working-directory: ${{ matrix.module }}
+        run: |
+          set -euo pipefail
+          args=(--allowed_licenses="$ALLOWED_LICENSES")
+          for pkg in $GO_LICENSE_EXCEPTIONS; do
+            args+=(--ignore "$pkg")
+          done
+          # --include_tests also checks packages imported only by tests.
+          go-licenses check ./... --include_tests "${args[@]}"

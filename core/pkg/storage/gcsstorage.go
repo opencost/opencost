@@ -1,6 +1,7 @@
 package storage
 
 // Fork from Thanos GCS Bucket support to reuse configuration options
+// Copyright (c) The Thanos Authors.
 // Licensed under the Apache License 2.0.
 // https://github.com/thanos-io/thanos/blob/main/pkg/objstore/gcs/gcs.go
 
