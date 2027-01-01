@@ -1,8 +1,15 @@
 commonenv := "CGO_ENABLED=0"
 
 version := `./tools/image-tag`
-commit := `git rev-parse --short HEAD`
+# Always seven characters, whatever the clone's depth or object count.
+commit := `git rev-parse HEAD | cut -c1-7`
 revision := `git rev-parse HEAD`
+
+# Build timestamps come from the commit time, not the clock, so that builds of
+# the same commit agree: Docker Buildx passes SOURCE_DATE_EPOCH to BuildKit,
+# which uses it for the image's creation time. Any timestamp added to the Go
+# ldflags must use it too. Set SOURCE_DATE_EPOCH to override it.
+export SOURCE_DATE_EPOCH := env_var_or_default("SOURCE_DATE_EPOCH", `git log -1 --format=%ct HEAD`)
 
 default:
     just --list
@@ -64,7 +71,7 @@ test-integration:
 # Compile a local binary
 build-local:
     cd ./cmd/costmodel && \
-        {{commonenv}} go build \
+        {{commonenv}} go build -trimpath \
         -ldflags \
           "-X github.com/opencost/opencost/core/pkg/version.Version={{version}} \
            -X github.com/opencost/opencost/core/pkg/version.GitCommit={{commit}}" \
@@ -73,14 +80,14 @@ build-local:
 # Build multiarch binaries
 build-binary VERSION=version:
     cd ./cmd/costmodel && \
-        {{commonenv}} GOOS=linux GOARCH=amd64 go build \
+        {{commonenv}} GOOS=linux GOARCH=amd64 go build -trimpath \
         -ldflags \
           "-X github.com/opencost/opencost/core/pkg/version.Version={{VERSION}} \
            -X github.com/opencost/opencost/core/pkg/version.GitCommit={{commit}}" \
         -o ./costmodel-amd64
 
     cd ./cmd/costmodel && \
-        {{commonenv}} GOOS=linux GOARCH=arm64 go build \
+        {{commonenv}} GOOS=linux GOARCH=arm64 go build -trimpath \
         -ldflags \
           "-X github.com/opencost/opencost/core/pkg/version.Version={{VERSION}} \
            -X github.com/opencost/opencost/core/pkg/version.GitCommit={{commit}}" \

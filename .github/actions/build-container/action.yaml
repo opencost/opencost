@@ -43,8 +43,8 @@ runs:
       - name: Install manifest-tool
         shell: bash
         run: |
-          mkdir -p manifest-tool
-          pushd manifest-tool
+          mkdir -p "${RUNNER_TEMP}/manifest-tool"
+          pushd "${RUNNER_TEMP}/manifest-tool"
           wget -q https://github.com/estesp/manifest-tool/releases/download/v2.0.8/binaries-manifest-tool-2.0.8.tar.gz
           # Verify against the sha256 of the v2.0.8 release asset before extracting.
           echo "2db11295462538ba2245eae34d054a19fd4587c71c6f6ed27b36b3212042b4b2  binaries-manifest-tool-2.0.8.tar.gz" | sha256sum --check --strict
