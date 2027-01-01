@@ -235,6 +235,53 @@ func allocationRequestContext(r *http.Request) (context.Context, context.CancelF
 	return context.WithTimeout(r.Context(), httpserver.WriteTimeout)
 }
 
+// filterAggregateAccumulateAllocations drops filtered-empty sets only after Accumulate, so period boundaries are kept.
+func filterAggregateAccumulateAllocations(asr *opencost.AllocationSetRange, matcher opencost.AllocationMatcher, aggregateBy []string, accumulateBy opencost.AccumulateOption, window opencost.Window) (*opencost.AllocationSetRange, error) {
+	if matcher != nil {
+		filteredASR := opencost.NewAllocationSetRange()
+		for _, as := range asr.Allocations {
+			filteredAS := opencost.NewAllocationSet(as.Start(), as.End())
+			for _, alloc := range as.Allocations {
+				if matcher.Matches(alloc) {
+					filteredAS.Set(alloc)
+				}
+			}
+			filteredASR.Append(filteredAS)
+		}
+		asr = filteredASR
+	}
+
+	// Aggregate, if requested
+	if len(aggregateBy) > 0 {
+		if err := asr.AggregateBy(aggregateBy, nil); err != nil {
+			return nil, err
+		}
+	}
+
+	// Accumulate, if requested. A range with no sets has nothing to accumulate.
+	if accumulateBy != opencost.AccumulateOptionNone && len(asr.Allocations) > 0 {
+		var err error
+		asr, err = asr.Accumulate(accumulateBy)
+		if err != nil {
+			return nil, err
+		}
+
+		asr = trimAllocationSetRangeToRequestWindow(asr, window)
+	}
+
+	if matcher != nil {
+		nonEmpty := opencost.NewAllocationSetRange()
+		for _, as := range asr.Allocations {
+			if as.Length() > 0 {
+				nonEmpty.Append(as)
+			}
+		}
+		asr = nonEmpty
+	}
+
+	return asr, nil
+}
+
 func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {
 	w.Header().Set("Content-Type", "application/json")
 	ctx, cancel := allocationRequestContext(r)
@@ -308,7 +355,8 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 		stepStart = stepEnd
 	}
 
-	// Apply allocation filter if provided
+	// Parse the allocation filter if provided
+	var matcher opencost.AllocationMatcher
 	if allocationFilter != "" {
 		parser := allocation.NewAllocationFilterParser()
 		filterNode, err := parser.Parse(allocationFilter)
@@ -317,45 +365,17 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 			return
 		}
 		compiler := opencost.NewAllocationMatchCompiler(nil)
-		matcher, err := compiler.Compile(filterNode)
+		matcher, err = compiler.Compile(filterNode)
 		if err != nil {
 			proto.WriteError(w, proto.BadRequest(fmt.Sprintf("Failed to compile filter: %s", err)))
 			return
 		}
-		filteredASR := opencost.NewAllocationSetRange()
-		for _, as := range asr.Allocations {
-			filteredAS := opencost.NewAllocationSet(as.Start(), as.End())
-			for _, alloc := range as.Allocations {
-				if matcher.Matches(alloc) {
-					filteredAS.Set(alloc)
-				}
-			}
-			if filteredAS.Length() > 0 {
-				filteredASR.Append(filteredAS)
-			}
-		}
-		asr = filteredASR
 	}
 
-	// Aggregate, if requested
-	if len(aggregateBy) > 0 {
-		err = asr.AggregateBy(aggregateBy, nil)
-		if err != nil {
-			proto.WriteError(w, proto.InternalServerError(err.Error()))
-			return
-		}
-	}
-
-	// Accumulate, if requested. A filter that matches nothing leaves no sets, and
-	// there is nothing to accumulate then.
-	if accumulateBy != opencost.AccumulateOptionNone && len(asr.Allocations) > 0 {
-		asr, err = asr.Accumulate(accumulateBy)
-		if err != nil {
-			proto.WriteError(w, proto.InternalServerError(err.Error()))
-			return
-		}
-
-		asr = trimAllocationSetRangeToRequestWindow(asr, window)
+	asr, err = filterAggregateAccumulateAllocations(asr, matcher, aggregateBy, accumulateBy, window)
+	if err != nil {
+		proto.WriteError(w, proto.InternalServerError(err.Error()))
+		return
 	}
 
 	sasl := []*opencost.SummaryAllocationSet{}
