@@ -5,11 +5,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/services/compute/mgmt/2021-11-01/compute"
 	"github.com/Azure/azure-sdk-for-go/services/preview/commerce/mgmt/2015-06-01-preview/commerce"
+	"github.com/Azure/azure-sdk-for-go/services/resources/mgmt/2016-06-01/subscriptions"
+	"github.com/Azure/azure-sdk-for-go/services/resources/mgmt/2018-05-01/resources"
+	"github.com/Azure/go-autorest/autorest"
 	"github.com/stretchr/testify/require"
 
 	"github.com/opencost/opencost/core/pkg/util/mathutil"
@@ -1260,4 +1265,451 @@ func TestBuildAzureRetailPricesURLEscapesInjection(t *testing.T) {
 func TestODataQuote(t *testing.T) {
 	require.Equal(t, "plain", odataQuote("plain"))
 	require.Equal(t, "it''s", odataQuote("it's"))
+}
+
+func TestGetRegions(t *testing.T) {
+	const subID = "test-sub-id"
+
+	cases := []struct {
+		name                   string
+		service                string
+		expectedNamespace      string
+		locationsStatus        int
+		locationsBody          string
+		providersStatus        int
+		providersBody          string
+		expected               map[string]string
+		expectErr              bool
+		expectedProvidersCalls int32
+	}{
+		{
+			name:              "compute happy path",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [
+					{"name": "eastus", "displayName": "East US"},
+					{"name": "westus2", "displayName": "West US 2"},
+					{"name": "unused", "displayName": "Unused Region"}
+				]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "virtualMachines", "locations": ["Unused Region"]},
+					{"resourceType": "locations/vmSizes", "locations": ["East US", "West US 2", "Unknown Region"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus":  "East US",
+				"westus2": "West US 2",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "default non-aks service uses compute namespace",
+			service:           "",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [
+					{"name": "eastus", "displayName": "East US"}
+				]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "locations/vmSizes", "locations": ["East US"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus": "East US",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "aks happy path",
+			service:           "aks",
+			expectedNamespace: "Microsoft.ContainerService",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [
+					{"name": "eastus", "displayName": "East US"},
+					{"name": "northeurope", "displayName": "North Europe"}
+				]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "managedClusters", "locations": ["East US", "North Europe"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus":      "East US",
+				"northeurope": "North Europe",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "nil locations value (omitted)",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody:     `{}`,
+			providersStatus:   http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "locations/vmSizes", "locations": ["East US"]}
+				]
+			}`,
+			expected:               map[string]string{},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "nil locations value (explicit null)",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody:     `{"value": null}`,
+			providersStatus:   http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "locations/vmSizes", "locations": ["East US"]}
+				]
+			}`,
+			expected:               map[string]string{},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "null element in locations value skips entry and keeps valid siblings",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [
+					null,
+					{"name": "eastus", "displayName": "East US"}
+				]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "locations/vmSizes", "locations": ["East US"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus": "East US",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "nil location displayName skips entry and keeps valid siblings",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [
+					{"name": "westus"},
+					{"name": "eastus", "displayName": "East US"}
+				]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "locations/vmSizes", "locations": ["East US"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus": "East US",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "nil location name skips entry and keeps valid siblings",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [
+					{"displayName": "West US"},
+					{"name": "eastus", "displayName": "East US"}
+				]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "locations/vmSizes", "locations": ["East US", "West US"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus": "East US",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "compute nil providers resourceTypes (omitted)",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [{"name": "eastus", "displayName": "East US"}]
+			}`,
+			providersStatus:        http.StatusOK,
+			providersBody:          `{}`,
+			expected:               map[string]string{},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "compute nil providers resourceTypes (explicit null)",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [{"name": "eastus", "displayName": "East US"}]
+			}`,
+			providersStatus:        http.StatusOK,
+			providersBody:          `{"resourceTypes": null}`,
+			expected:               map[string]string{},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "aks nil providers resourceTypes",
+			service:           "aks",
+			expectedNamespace: "Microsoft.ContainerService",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [{"name": "eastus", "displayName": "East US"}]
+			}`,
+			providersStatus:        http.StatusOK,
+			providersBody:          `{}`,
+			expected:               map[string]string{},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "compute null element in providers resourceTypes skips entry and keeps valid siblings",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [{"name": "eastus", "displayName": "East US"}]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					null,
+					{"resourceType": "locations/vmSizes", "locations": ["East US"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus": "East US",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "compute nil provider resourceType skips entry and keeps valid siblings",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [{"name": "eastus", "displayName": "East US"}]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"locations": ["East US"]},
+					{"resourceType": "locations/vmSizes", "locations": ["East US"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus": "East US",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "aks nil provider resourceType skips entry and keeps valid siblings",
+			service:           "aks",
+			expectedNamespace: "Microsoft.ContainerService",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [{"name": "eastus", "displayName": "East US"}]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"locations": ["East US"]},
+					{"resourceType": "managedClusters", "locations": ["East US"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus": "East US",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "compute nil provider locations",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [{"name": "eastus", "displayName": "East US"}]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "locations/vmSizes"}
+				]
+			}`,
+			expected:               map[string]string{},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "compute nil provider locations skips incomplete match and keeps later valid entry",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [{"name": "eastus", "displayName": "East US"}]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "locations/vmSizes", "locations": null},
+					{"resourceType": "locations/vmSizes", "locations": ["East US"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus": "East US",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "aks nil provider locations",
+			service:           "aks",
+			expectedNamespace: "Microsoft.ContainerService",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [{"name": "eastus", "displayName": "East US"}]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					{"resourceType": "managedClusters"}
+				]
+			}`,
+			expected:               map[string]string{},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:              "mixed valid and nil entries across locations and providers",
+			service:           "compute",
+			expectedNamespace: "Microsoft.Compute",
+			locationsStatus:   http.StatusOK,
+			locationsBody: `{
+				"value": [
+					null,
+					{"name": "onlyname"},
+					{"displayName": "Only Display"},
+					{"name": "eastus", "displayName": "East US"},
+					{"name": "westeurope", "displayName": "West Europe"}
+				]
+			}`,
+			providersStatus: http.StatusOK,
+			providersBody: `{
+				"resourceTypes": [
+					null,
+					{"locations": ["East US"]},
+					{"resourceType": "virtualMachines", "locations": null},
+					{"resourceType": "locations/vmSizes", "locations": null},
+					{"resourceType": "locations/vmSizes", "locations": [null, "East US", "Only Display", "West Europe"]}
+				]
+			}`,
+			expected: map[string]string{
+				"eastus":     "East US",
+				"westeurope": "West Europe",
+			},
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:                   "locations API error",
+			service:                "compute",
+			expectedNamespace:      "Microsoft.Compute",
+			locationsStatus:        http.StatusBadRequest,
+			locationsBody:          `{"error":{"code":"BadRequest","message":"locations error"}}`,
+			expectErr:              true,
+			expectedProvidersCalls: 0,
+		},
+		{
+			name:                   "compute providers API error",
+			service:                "compute",
+			expectedNamespace:      "Microsoft.Compute",
+			locationsStatus:        http.StatusOK,
+			locationsBody:          `{"value": [{"name": "eastus", "displayName": "East US"}]}`,
+			providersStatus:        http.StatusBadRequest,
+			providersBody:          `{"error":{"code":"BadRequest","message":"providers error"}}`,
+			expectErr:              true,
+			expectedProvidersCalls: 1,
+		},
+		{
+			name:                   "aks providers API error",
+			service:                "aks",
+			expectedNamespace:      "Microsoft.ContainerService",
+			locationsStatus:        http.StatusOK,
+			locationsBody:          `{"value": [{"name": "eastus", "displayName": "East US"}]}`,
+			providersStatus:        http.StatusBadRequest,
+			providersBody:          `{"error":{"code":"BadRequest","message":"providers error"}}`,
+			expectErr:              true,
+			expectedProvidersCalls: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			locationsPath := "/subscriptions/" + subID + "/locations"
+			providersPath := "/subscriptions/" + subID + "/providers/" + tc.expectedNamespace
+
+			var locationsCalls, providersCalls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case locationsPath:
+					locationsCalls.Add(1)
+					w.WriteHeader(tc.locationsStatus)
+					_, _ = io.WriteString(w, tc.locationsBody)
+				case providersPath:
+					providersCalls.Add(1)
+					w.WriteHeader(tc.providersStatus)
+					_, _ = io.WriteString(w, tc.providersBody)
+				default:
+					http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			sClient := subscriptions.NewClientWithBaseURI(srv.URL)
+			sClient.Authorizer = autorest.NullAuthorizer{}
+			sClient.Sender = srv.Client()
+			sClient.RetryAttempts = 1
+			sClient.RetryDuration = 0
+			sClient.SkipResourceProviderRegistration = true
+
+			pClient := resources.NewProvidersClientWithBaseURI(srv.URL, subID)
+			pClient.Authorizer = autorest.NullAuthorizer{}
+			pClient.Sender = srv.Client()
+			pClient.RetryAttempts = 1
+			pClient.RetryDuration = 0
+			pClient.SkipResourceProviderRegistration = true
+
+			got, err := getRegions(tc.service, sClient, pClient, subID)
+			require.Equal(t, int32(1), locationsCalls.Load(), "expected ListLocations HTTP request")
+			require.Equal(t, tc.expectedProvidersCalls, providersCalls.Load(), "unexpected Providers.Get HTTP request count")
+			if tc.expectErr {
+				require.Error(t, err)
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, got)
+		})
+	}
 }

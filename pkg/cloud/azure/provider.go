@@ -182,13 +182,18 @@ func getRegions(service string, subscriptionsClient subscriptions.Client, provid
 	supLocations := make(map[string]string)
 
 	// retrieve all locations for the subscription id (some of them may not be supported by the required provider)
-	if locations, err := subscriptionsClient.ListLocations(context.TODO(), subscriptionID); err == nil {
-		// fill up the map: DisplayName - > Name
+	locations, err := subscriptionsClient.ListLocations(context.TODO(), subscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	if locations.Value != nil {
+		// fill up the map: DisplayName -> Name
 		for _, loc := range *locations.Value {
+			if loc.DisplayName == nil || loc.Name == nil {
+				continue
+			}
 			allLocations[*loc.DisplayName] = *loc.Name
 		}
-	} else {
-		return nil, err
 	}
 
 	// identify supported locations for the namespace and resource type
@@ -199,45 +204,39 @@ func getRegions(service string, subscriptionsClient subscriptions.Client, provid
 		resourceTypeForAks          = "managedClusters"
 	)
 
+	var providerNamespace, resourceType string
 	switch service {
 	case "aks":
-		if providers, err := providersClient.Get(context.TODO(), providerNamespaceForAks, ""); err == nil {
-			for _, pr := range *providers.ResourceTypes {
-				if *pr.ResourceType == resourceTypeForAks {
-					for _, displName := range *pr.Locations {
-						if loc, ok := allLocations[displName]; ok {
-							supLocations[loc] = displName
-						} else {
-							log.Warnf("unsupported cloud region %q", displName)
-						}
-					}
-					break
-				}
-			}
-		} else {
-			return nil, err
-		}
-		return supLocations, nil
+		providerNamespace = providerNamespaceForAks
+		resourceType = resourceTypeForAks
 	default:
-		if providers, err := providersClient.Get(context.TODO(), providerNamespaceForCompute, ""); err == nil {
-			for _, pr := range *providers.ResourceTypes {
-				if *pr.ResourceType == resourceTypeForCompute {
-					for _, displName := range *pr.Locations {
-						if loc, ok := allLocations[displName]; ok {
-							supLocations[loc] = displName
-						} else {
-							log.Warnf("unsupported cloud region %q", displName)
-						}
-					}
-					break
-				}
-			}
-		} else {
-			return nil, err
-		}
-
-		return supLocations, nil
+		providerNamespace = providerNamespaceForCompute
+		resourceType = resourceTypeForCompute
 	}
+
+	providers, err := providersClient.Get(context.TODO(), providerNamespace, "")
+	if err != nil {
+		return nil, err
+	}
+	if providers.ResourceTypes != nil {
+		for _, pr := range *providers.ResourceTypes {
+			if pr.ResourceType == nil || pr.Locations == nil {
+				continue
+			}
+			if *pr.ResourceType == resourceType {
+				for _, displName := range *pr.Locations {
+					if loc, ok := allLocations[displName]; ok {
+						supLocations[loc] = displName
+					} else {
+						log.Warnf("unsupported cloud region %q", displName)
+					}
+				}
+				break
+			}
+		}
+	}
+
+	return supLocations, nil
 }
 
 // odataQuote escapes a value for use inside a single quoted OData string literal
