@@ -44,6 +44,16 @@ updates:
         update-types: ["minor"]
         exclude-patterns: ["k8s.io/*"]
 
+  # Base images in Dockerfile.cross and Dockerfile.debug (pinned by tag and digest;
+  # Dependabot updates both)
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+
   # Dependencies listed in .github/workflows/*.yml and the composite actions in .github/actions/*/action.yaml
   # (every action is pinned to a commit SHA, so Dependabot is what keeps them current)
   - package-ecosystem: "github-actions"
