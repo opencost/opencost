@@ -93,6 +93,20 @@ func TestTargetProviders_ScrapePodIP(t *testing.T) {
 		})
 	}
 
+	// A pod with no IP yet must not become a target: "http://:port/metrics"
+	// dials the collector's own host.
+	for _, prov := range providers {
+		t.Run(prov.name+"/no-pod-ip", func(t *testing.T) {
+			cc := &clustercache.MockClusterCache{
+				Pods: []*clustercache.Pod{runningPod("", prov.labels)},
+			}
+
+			if targets := prov.new(cc, 1).GetTargets(); len(targets) != 0 {
+				t.Fatalf("expected no targets for a pod without an IP, got %d", len(targets))
+			}
+		})
+	}
+
 	for _, fam := range families {
 		for _, prov := range providers {
 			t.Run(prov.name+"/"+fam.name, func(t *testing.T) {

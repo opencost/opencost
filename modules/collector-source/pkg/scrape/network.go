@@ -60,6 +60,11 @@ func (n *NetworkTargetProvider) GetTargets() []target.ScrapeTarget {
 	var targets []target.ScrapeTarget
 	for _, pod := range pods {
 		if pod.Status.Phase == v1.PodRunning && isNetworkCosts(pod.Labels) {
+			if pod.Status.PodIP == "" {
+				log.Debugf("Network: skipping pod %s/%s: no pod IP", pod.Namespace, pod.Name)
+				continue
+			}
+
 			// JoinHostPort brackets IPv6 pod IPs, keeping the URL valid on IPv6 clusters.
 			endpoint := "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(n.port)) + "/metrics"
 			log.Debugf("Network: found target for %s", endpoint)
