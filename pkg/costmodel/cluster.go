@@ -418,28 +418,34 @@ type ClusterManagementCost struct {
 }
 
 func costTimesMinuteAndCount(activeDataMap map[NodeIdentifier]activeData, costMap map[NodeIdentifier]float64, resourceCountMap map[nodeIdentifierNoProviderID]float64) {
-	for k, v := range activeDataMap {
+	for k, cost := range costMap {
+		v, ok := activeDataMap[k]
+		if !ok {
+			costMap[k] = 0
+			continue
+		}
 		keyNon := nodeIdentifierNoProviderID{
 			Cluster: k.Cluster,
 			Name:    k.Name,
 		}
-		if cost, ok := costMap[k]; ok {
-			minutes := v.minutes
-			count := 1.0
-			if c, ok := resourceCountMap[keyNon]; ok {
-				count = c
-			}
-			costMap[k] = cost * (minutes / 60.0) * count
+		minutes := v.minutes
+		count := 1.0
+		if c, ok := resourceCountMap[keyNon]; ok {
+			count = c
 		}
+		costMap[k] = cost * (minutes / 60.0) * count
 	}
 }
 
 func costTimesMinute[T comparable](activeDataMap map[T]activeData, costMap map[T]float64) {
-	for k, v := range activeDataMap {
-		if cost, ok := costMap[k]; ok {
-			minutes := v.minutes
-			costMap[k] = cost * (minutes / 60)
+	for k, cost := range costMap {
+		v, ok := activeDataMap[k]
+		if !ok {
+			costMap[k] = 0
+			continue
 		}
+		minutes := v.minutes
+		costMap[k] = cost * (minutes / 60)
 	}
 }
 
