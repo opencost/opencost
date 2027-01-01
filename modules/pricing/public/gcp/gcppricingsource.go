@@ -179,6 +179,12 @@ func (g *GCPPricingSource) parseVolumeSKU(sku *GCPPricing, volumeCosts map[volum
 		return
 	}
 
+	// The division by 730 below assumes a per-GiB-month price, so a capacity
+	// SKU in any other unit is skipped rather than mispriced.
+	if !isCapacitySKU(sku) {
+		return
+	}
+
 	// Get the hourly price
 	hourlyPrice, err := g.extractHourlyPrice(sku)
 	if err != nil || hourlyPrice == 0 {
@@ -417,6 +423,7 @@ func (g *GCPPricingSource) buildVolumePricing(
 				Provider:   cloud.ProviderGCP,
 				Region:     key.Region,
 				VolumeType: key.VolumeType,
+				Regional:   key.Regional,
 			},
 			Prices: pricing.Prices{
 				pricing.ResourceStorage: pricing.Price{

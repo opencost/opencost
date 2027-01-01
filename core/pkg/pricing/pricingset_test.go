@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -252,5 +253,22 @@ func TestMockGetPricingSetAllKinds(t *testing.T) {
 	}
 	if len(ps.ServicePricing) != len(mpm.ServicePricing) {
 		t.Errorf("expected %d service pricing, got %d", len(mpm.ServicePricing), len(ps.ServicePricing))
+	}
+}
+
+func TestPersistentVolumeKeyMarksOnlyRegional(t *testing.T) {
+	zonal := PersistentVolumePricingProperties{Provider: cloud.ProviderGCP, Region: "us-west1", VolumeType: "pd-ssd"}
+	regional := zonal
+	regional.Regional = true
+
+	// The format before Regional existed, which zonal keys must still produce.
+	before := fmt.Sprintf("%s:%s:%s:%s:%s:%s:%s",
+		zonal.Provider, zonal.Region, zonal.VolumeType, zonal.Cluster, zonal.ProviderID, zonal.labelsKey(), zonal.timeKey())
+
+	if got := zonal.String(); got != before {
+		t.Errorf("zonal key changed: got %q, want %q", got, before)
+	}
+	if regional.String() == zonal.String() {
+		t.Errorf("regional and zonal keys collide: %q", zonal.String())
 	}
 }
