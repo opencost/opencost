@@ -181,6 +181,7 @@ Please write a commit message with Fixes Issue # if there is an outstanding issu
 **Code Formatting:** All code must be formatted with `go fmt ./...` (or `just fmt`) before submitting. The CI pipeline will reject PRs with unformatted code. You can run `just fmt-check` to verify formatting locally.
 
 **Code Quality:** While lint warnings are acceptable in some cases (e.g., comments on exported functions are nice but not strictly required), please address any critical issues reported by `go vet`.
+Pull requests also run [golangci-lint](https://golangci-lint.run/) with the configuration in [`.golangci.yml`](.golangci.yml) on each Go module. The check fails only on issues in the lines a pull request changes. To run it locally, use golangci-lint v2.16 or newer and run `golangci-lint run --new-from-rev=origin/develop ./...` in the module's directory (without `--new-from-rev` it also lists existing issues).
 
 Please reach us on [CNCF Slack](https://slack.cncf.io/) in the [#opencost](https://cloud-native.slack.com/archives/C03D56FPD4G) channel or attend the biweekly [OpenCost Working Group community meeting](https://docs.google.com/document/d/1hDl-t7hCNN4MlDoloojTsVH0Mso-9H2p1TYPlmMeSUM/edit) from the [Community Calendar](https://bit.ly/opencost-calendar) to discuss OpenCost development.
 
