@@ -41,16 +41,32 @@ func GetCloudCostConfigPath() string {
 	return env.GetPathFromConfig(CloudIntegrationConfigFile)
 }
 
+// getPositiveInt returns the value of the given variable. A value that is unset, unparsable or
+// not positive falls back to defaultValue.
+func getPositiveInt(key string, defaultValue int) int {
+	n := env.GetInt(key, defaultValue)
+	if n <= 0 {
+		return defaultValue
+	}
+	return n
+}
+
+// GetCloudCostMonthToDateInterval returns N, where every Nth ingestor run is a month-to-date run.
+// It is always positive, because the ingestor uses it as a divisor.
 func GetCloudCostMonthToDateInterval() int {
-	return env.GetInt(CloudCostMonthToDateIntervalVar, 6)
+	return getPositiveInt(CloudCostMonthToDateIntervalVar, 6)
 }
 
+// GetCloudCostRefreshRateHours returns the number of hours between ingestor runs. It is always
+// positive, so that runs do not follow each other without a pause.
 func GetCloudCostRefreshRateHours() int {
-	return env.GetInt(CloudCostRefreshRateHoursEnvVar, 6)
+	return getPositiveInt(CloudCostRefreshRateHoursEnvVar, 6)
 }
 
+// GetCloudCostQueryWindowDays returns the number of days each cloud cost query spans. It is always
+// positive, so that the ingestion loops advance.
 func GetCloudCostQueryWindowDays() int {
-	return env.GetInt(CloudCostQueryWindowDaysEnvVar, 7)
+	return getPositiveInt(CloudCostQueryWindowDaysEnvVar, 7)
 }
 
 func GetCloudCostRunWindowDays() int {
