@@ -314,7 +314,8 @@ type Alibaba struct {
 	// Data to store Alibaba cloud's pricing struct, key in the map represents exact match to
 	// node.features() or pv.features for easy lookup
 	Pricing map[string]*AlibabaPricing
-	// Lock Needed to provide thread safe
+	// Serialize refreshes, but only lock the published snapshot during the swap.
+	refreshMu               sync.Mutex
 	DownloadPricingDataLock sync.RWMutex
 	Clientset               clustercache.ClusterCache
 	Config                  models.ProviderConfig
@@ -391,8 +392,8 @@ func (alibaba *Alibaba) GetAlibabaCloudInfo() (*AlibabaInfo, error) {
 
 // DownloadPricingData satisfies the provider interface and downloads the prices for Node instances and PVs.
 func (alibaba *Alibaba) DownloadPricingData() error {
-	alibaba.DownloadPricingDataLock.Lock()
-	defer alibaba.DownloadPricingDataLock.Unlock()
+	alibaba.refreshMu.Lock()
+	defer alibaba.refreshMu.Unlock()
 
 	var aak *credentials.AccessKeyCredential
 	var err error
@@ -419,7 +420,7 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 	var ok bool
 	var lookupKey string
 	alibaba.clients = make(map[string]*sdk.Client)
-	alibaba.Pricing = make(map[string]*AlibabaPricing)
+	next := make(map[string]*AlibabaPricing)
 	for _, node := range nodeList {
 		pricingObj := &AlibabaPricing{}
 		slimK8sNode := generateSlimK8sNodeFromV1Node(node)
@@ -443,7 +444,7 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 			return fmt.Errorf("unable to determine key for pricing: %w", err)
 		}
 
-		if _, ok := alibaba.Pricing[lookupKey]; ok {
+		if _, ok := next[lookupKey]; ok {
 			log.Debugf("Pricing information for node with same features %s already exists hence skipping", lookupKey)
 			continue
 		}
@@ -453,7 +454,7 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 		if err != nil {
 			return fmt.Errorf("failed to create pricing information for node with type %s with error: %w", slimK8sNode.InstanceType, err)
 		}
-		alibaba.Pricing[lookupKey] = pricingObj
+		next[lookupKey] = pricingObj
 	}
 
 	// set the first occurrence of region from the node
@@ -482,7 +483,7 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 		if err != nil {
 			return fmt.Errorf("unable to determine key for pricing: %w", err)
 		}
-		if _, ok := alibaba.Pricing[lookupKey]; ok {
+		if _, ok := next[lookupKey]; ok {
 			log.Debugf("Pricing information for pv with same features %s already exists hence skipping", lookupKey)
 			continue
 		}
@@ -498,17 +499,18 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 		if err != nil {
 			return fmt.Errorf("failed to create pricing information for pv with category %s with error: %w", slimK8sDisk.DiskCategory, err)
 		}
-		alibaba.Pricing[lookupKey] = pricingObj
+		next[lookupKey] = pricingObj
 	}
 
+	alibaba.publishPricing(next)
 	return nil
 }
 
 // RefreshCustomPricing reloads base price fields on all cached node entries from config.
 // Avoids the full node/PV discovery and external Alibaba API calls in DownloadPricingData.
 func (alibaba *Alibaba) RefreshCustomPricing() error {
-	alibaba.DownloadPricingDataLock.Lock()
-	defer alibaba.DownloadPricingDataLock.Unlock()
+	alibaba.refreshMu.Lock()
+	defer alibaba.refreshMu.Unlock()
 	c, err := alibaba.Config.GetCustomPricingData()
 	if err != nil {
 		return fmt.Errorf("error loading custom pricing config: %w", err)
@@ -527,8 +529,14 @@ func (alibaba *Alibaba) RefreshCustomPricing() error {
 		entry.Node = &node
 		updated[key] = &entry
 	}
-	alibaba.Pricing = updated
+	alibaba.publishPricing(updated)
 	return nil
+}
+
+func (alibaba *Alibaba) publishPricing(next map[string]*AlibabaPricing) {
+	alibaba.DownloadPricingDataLock.Lock()
+	defer alibaba.DownloadPricingDataLock.Unlock()
+	alibaba.Pricing = next
 }
 
 // AllNodePricing returns all the pricing data for all nodes and pvs

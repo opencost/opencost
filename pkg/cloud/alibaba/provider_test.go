@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/auth/credentials"
@@ -2297,6 +2298,59 @@ func TestProcessDescribePriceAndCreateAlibabaPricing_ErrorHandling(t *testing.T)
 			t.Errorf("Expected error when client is nil, but got nil")
 		}
 	})
+}
+
+type blockingPricingConfig struct {
+	*fakeProviderConfig
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (c *blockingPricingConfig) GetCustomPricingData() (*models.CustomPricing, error) {
+	close(c.started)
+	<-c.resume
+	return c.fakeProviderConfig.GetCustomPricingData()
+}
+
+func TestPricingSourceSummaryDuringDownload(t *testing.T) {
+	cfg := &blockingPricingConfig{
+		fakeProviderConfig: &fakeProviderConfig{},
+		started:            make(chan struct{}),
+		resume:             make(chan struct{}),
+	}
+	a := &Alibaba{
+		accessKey: credentials.NewAccessKeyCredential("test", "test"),
+		Config:    cfg,
+		Pricing:   map[string]*AlibabaPricing{"node": {Node: &models.Node{BaseCPUPrice: "0.04"}}},
+	}
+	done := make(chan error, 1)
+	go func() { done <- a.DownloadPricingData() }()
+	select {
+	case <-cfg.started:
+	case err := <-done:
+		t.Fatalf("download ended before reading config: %v", err)
+	}
+	defer func() {
+		close(cfg.resume)
+		// The fake returns an error before any cloud request.
+		if err := <-done; err == nil {
+			t.Error("expected missing config error")
+		}
+	}()
+
+	price := make(chan string, 1)
+	go func() {
+		summary := a.PricingSourceSummary().(map[string]*AlibabaPricing)
+		price <- summary["node"].Node.BaseCPUPrice
+	}()
+	select {
+	case got := <-price:
+		if got != "0.04" {
+			t.Errorf("got %q during download, want previous price 0.04", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("summary blocked on pricing download")
+	}
 }
 
 func TestAlibabaRefreshCustomPricing(t *testing.T) {
