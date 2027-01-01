@@ -1,0 +1,47 @@
+name: 'Install crane'
+description: >-
+  Install a fixed release of crane (google/go-containerregistry), verified
+  against a pinned sha256 before it is extracted, and log it in to ghcr.io
+  with the job's GITHUB_TOKEN. Replaces imjasonh/setup-crane, which installs
+  whatever the latest release is, unverified, and then hands it the token.
+  To upgrade, change the version and both checksums together, taking them
+  from the release's checksums.txt.
+
+inputs:
+    token:
+        description: 'Token crane uses to log in to ghcr.io.'
+        required: true
+
+runs:
+    using: "composite"
+    steps:
+      - name: Install crane
+        shell: bash
+        env:
+          CRANE_VERSION: v0.22.1
+          SHA256_LINUX_X86_64: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+          SHA256_LINUX_ARM64: 898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
+          GHCR_TOKEN: ${{ inputs.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" != "Linux" ]]; then
+            echo "::error::install-crane supports Linux runners only"
+            exit 1
+          fi
+          case "$(uname -m)" in
+            x86_64) arch=x86_64; sha256="$SHA256_LINUX_X86_64" ;;
+            aarch64|arm64) arch=arm64; sha256="$SHA256_LINUX_ARM64" ;;
+            *) echo "::error::unsupported architecture $(uname -m)"; exit 1 ;;
+          esac
+
+          dir="$RUNNER_TEMP/crane"
+          mkdir -p "$dir"
+          tarball="$dir/go-containerregistry_Linux_${arch}.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 1 --retry-all-errors -o "$tarball" \
+            "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_${arch}.tar.gz"
+          echo "${sha256}  ${tarball}" | sha256sum --check --strict
+          tar -xzf "$tarball" -C "$dir" crane
+          chmod 0755 "$dir/crane"
+          echo "$dir" >> "$GITHUB_PATH"
+
+          printf '%s' "$GHCR_TOKEN" | "$dir/crane" auth login ghcr.io --username "dummy" --password-stdin

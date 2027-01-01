@@ -19,7 +19,7 @@ jobs:
       image_tag: ${{ steps.tags.outputs.IMAGE_TAG }}
     steps:
       - name: Checkout Repo
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - name: Set SHA
         id: sha
         run: |
@@ -35,7 +35,7 @@ jobs:
  
   install-on-demo:
     needs: [prep-image-name]
-    uses: opencost/opencost-infra/.github/workflows/promote-to-oc-demo.yaml@main
+    uses: opencost/opencost-infra/.github/workflows/promote-to-oc-demo.yaml@90dd9a7029060ebc94ed639fc48ae0f982695d87 # main
     secrets: inherit
     with:
       img-fqdn: ${{ needs.prep-image-name.outputs.image_tag }}

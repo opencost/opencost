@@ -40,7 +40,7 @@ const (
 	CloudCostCodecVersion uint8 = 3
 
 	// NetworkInsightCodecVersion is used for any resources listed in the NetworkInsight version set
-	NetworkInsightCodecVersion uint8 = 1
+	NetworkInsightCodecVersion uint8 = 2
 
 	// DefaultCodecVersion is used for any resources listed in the Default version set
 	DefaultCodecVersion uint8 = 18
@@ -7387,6 +7387,11 @@ func (target *NetworkDetail) UnmarshalBinaryWithContext(ctx *DecodingContext) (e
 
 	target.TrafficType = NetworkTrafficType(m)
 	// --- [end][read][alias](NetworkTrafficType) ---
+
+	// execute migration func if version delta detected
+	if version != NetworkInsightCodecVersion {
+		migrateNetworkDetail(target, version, NetworkInsightCodecVersion)
+	}
 
 	return nil
 }

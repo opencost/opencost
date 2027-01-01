@@ -98,7 +98,11 @@ func (bqi *BigQueryIntegration) getCloudCost(start time.Time, end time.Time, lim
 	whereConjuncts := GetWhereConjuncts(start, end, !bqi.ExcludePartitionTime)
 
 	columnStr := strings.Join(selectColumns, ", ")
-	table := fmt.Sprintf(" `%s` bd ", bqi.GetBillingDataDataset())
+	quotedTable, err := bqi.QuotedBillingTable()
+	if err != nil {
+		return nil, fmt.Errorf("getCloudCost: %w", err)
+	}
+	table := fmt.Sprintf(" %s bd ", quotedTable)
 	whereClause := strings.Join(whereConjuncts, " AND ")
 	groupByStr := strings.Join(groupByColumns, ", ")
 	queryStr := `
@@ -224,7 +228,11 @@ func (bqi *BigQueryIntegration) queryFlexibleCUDTotalCosts(start time.Time, end 
 		GROUP BY usage_date
 	`
 
-	table := fmt.Sprintf(" `%s` bd ", bqi.GetBillingDataDataset())
+	quotedTable, err := bqi.QuotedBillingTable()
+	if err != nil {
+		return nil, fmt.Errorf("queryFlexibleCUDTotalCosts: %w", err)
+	}
+	table := fmt.Sprintf(" %s bd ", quotedTable)
 	whereConjuncts := GetWhereConjuncts(start, end, !bqi.ExcludePartitionTime)
 	whereConjuncts = append(whereConjuncts, "sku.description like 'Commitment - dollar based v1:%'")
 	whereClause := strings.Join(whereConjuncts, " AND ")
@@ -257,7 +265,11 @@ func (bqi *BigQueryIntegration) queryFlexibleCUDTotalCredits(start time.Time, en
 	GROUP BY usage_date
 	`
 
-	table := fmt.Sprintf(" `%s` bd ", bqi.GetBillingDataDataset())
+	quotedTable, err := bqi.QuotedBillingTable()
+	if err != nil {
+		return nil, fmt.Errorf("queryFlexibleCUDTotalCredits: %w", err)
+	}
+	table := fmt.Sprintf(" %s bd ", quotedTable)
 	whereConjuncts := GetWhereConjuncts(start, end, !bqi.ExcludePartitionTime)
 	whereConjuncts = append(whereConjuncts, "credits.type = 'COMMITTED_USAGE_DISCOUNT_DOLLAR_BASE'")
 	whereClause := strings.Join(whereConjuncts, " AND ")

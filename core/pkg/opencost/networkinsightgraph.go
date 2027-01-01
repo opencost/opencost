@@ -19,7 +19,8 @@ type NetworkInsightsEdge struct {
 	Source string  `json:"source"`
 	Target string  `json:"target"`
 	Cost   float64 `json:"cost"`
-	Bytes  float64 `json:"BytesInGiB"`
+	// Bytes is in GiB, unlike NetworkDetail.Bytes.
+	Bytes float64 `json:"BytesInGiB"`
 }
 
 func NewNetworkInsightsEdge(source string,
@@ -190,19 +191,20 @@ func (nisr *NetworkInsightSetRange) ToNetworkInsightsGraphData(aggregateBy []Net
 				log.Warnf("ToNetworkInsightsGraphData: unknown traffic type: %s", nd.TrafficDirection)
 				continue
 			}
+			gib := nd.Bytes / bytesPerGiB
 			if nd.TrafficDirection == NetworkTrafficDirectionEgress {
-				communicatingNode = NewNetworkInsightsNode(destination, networkType, 0, nd.Bytes, 0, internet, sameZone, sameRegion)
-				edge = NewNetworkInsightsEdge(key, destination, nd.Cost, nd.Bytes)
+				communicatingNode = NewNetworkInsightsNode(destination, networkType, 0, gib, 0, internet, sameZone, sameRegion)
+				edge = NewNetworkInsightsEdge(key, destination, nd.Cost, gib)
 			}
 			if nd.TrafficDirection == NetworkTrafficDirectionIngress {
-				communicatingNode = NewNetworkInsightsNode(destination, networkType, nd.Bytes, 0, 0, internet, sameZone, sameRegion)
-				edge = NewNetworkInsightsEdge(destination, key, nd.Cost, nd.Bytes)
+				communicatingNode = NewNetworkInsightsNode(destination, networkType, gib, 0, 0, internet, sameZone, sameRegion)
+				edge = NewNetworkInsightsEdge(destination, key, nd.Cost, gib)
 			}
 			baseNodeCost += nd.Cost
 			data.AddNode(communicatingNode)
 			data.AddEdge(edge)
 		}
-		baseNode := NewNetworkInsightsNode(key, graphNodeType, ni.GetTotalEgressByte(), ni.GetTotalIngressByte(), baseNodeCost, false, false, false)
+		baseNode := NewNetworkInsightsNode(key, graphNodeType, ni.GetTotalEgressByte()/bytesPerGiB, ni.GetTotalIngressByte()/bytesPerGiB, baseNodeCost, false, false, false)
 		data.AddNode(baseNode)
 	}
 

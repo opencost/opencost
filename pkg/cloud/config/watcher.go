@@ -50,7 +50,7 @@ func (hw *HelmWatcher) GetConfigs() []cloud.KeyedConfig {
 		asc := &azure.AzureStorageConfig{}
 		err2 = json.Unmarshal(result, asc)
 		if err2 != nil {
-			log.Errorf("HelmWatcher: AzureStorage: Error reading json: %s", err2.Error())
+			log.Errorf("HelmWatcher: AzureStorage: Error reading json: %s", cloud.RedactJSONError(err2).Error())
 			return nil
 		}
 		if !asc.IsEmpty() {
@@ -305,7 +305,7 @@ func loadFile[T any](path string, content T) error {
 
 	err = json.Unmarshal(result, content)
 	if err != nil {
-		return fmt.Errorf("loadFile: Error reading json: %s", err.Error())
+		return fmt.Errorf("loadFile: Error reading json: %s", cloud.RedactJSONError(err).Error())
 	}
 
 	return nil

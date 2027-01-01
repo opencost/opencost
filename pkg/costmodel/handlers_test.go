@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/julienschmidt/httprouter"
+	sysenv "github.com/opencost/opencost/core/pkg/env"
 	coremodel "github.com/opencost/opencost/core/pkg/model/kubemodel"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/stretchr/testify/require"
@@ -101,6 +102,40 @@ func TestKubeModelHandler_EmptyResults_Returns200(t *testing.T) {
 	a.KubeModelHandler(w, newKubeModelRequest("1d"), httprouter.Params{})
 
 	require.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestWindowHandlers_QueryLimits_Return400(t *testing.T) {
+	t.Setenv(sysenv.MaxQueryWindowEnvVar, "30d")
+
+	// the nil Model / KubeModelQuerier guard must never be reached for an oversized window
+	a := &Accesses{KubeModelQuerier: &mockKubeModelQuerier{}}
+	handlers := map[string]func(http.ResponseWriter, *http.Request, httprouter.Params){
+		"/assets":        a.ComputeAssetsHandler,
+		"/assets/carbon": a.ComputeAssetsCarbonHandler,
+		"/kubemodel":     a.KubeModelHandler,
+	}
+	for path, handler := range handlers {
+		for _, window := range []string{"31d", "2020-01-01T00:00:00Z,2024-01-01T00:00:00Z"} {
+			t.Run(path+"?window="+window, func(t *testing.T) {
+				r, _ := http.NewRequest(http.MethodGet, path+"?window="+window, nil)
+				w := httptest.NewRecorder()
+				handler(w, r, httprouter.Params{})
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			})
+		}
+	}
+}
+
+func TestCostDataModel_TimeWindowLimit_Returns400(t *testing.T) {
+	t.Setenv(sysenv.MaxQueryWindowEnvVar, "30d")
+	a := &Accesses{}
+
+	for _, tw := range []string{"31d", "0s", "-1h"} {
+		r, _ := http.NewRequest(http.MethodGet, "/costDataModel?timeWindow="+tw, nil)
+		w := httptest.NewRecorder()
+		a.CostDataModel(w, r, httprouter.Params{})
+		require.Equal(t, http.StatusBadRequest, w.Code, "timeWindow=%s: %s", tw, w.Body.String())
+	}
 }
 
 func TestAssetsHandlers_InvalidFilter_Returns400(t *testing.T) {
