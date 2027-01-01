@@ -2,9 +2,12 @@ package currency
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -61,11 +64,13 @@ func (c *exchangeRateClient) fetchRates(baseCurrency string) (*exchangeRateRespo
 		baseCurrency = "USD"
 	}
 
-	url := fmt.Sprintf("%s/%s/latest/%s", apiBaseURL, c.apiKey, baseCurrency)
+	// The key and the currency are each one path segment, so a character such
+	// as '/' or '%' in either cannot change the path or break the URL.
+	requestURL := fmt.Sprintf("%s/%s/latest/%s", apiBaseURL, url.PathEscape(c.apiKey), url.PathEscape(baseCurrency))
 
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", requestURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", redactKey(err, c.apiKey))
 	}
 
 	req.Header.Set("User-Agent", userAgent)
@@ -73,7 +78,7 @@ func (c *exchangeRateClient) fetchRates(baseCurrency string) (*exchangeRateRespo
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch exchange rates: %w", err)
+		return nil, fmt.Errorf("failed to fetch exchange rates: %w", redactKey(err, c.apiKey))
 	}
 	defer resp.Body.Close()
 
@@ -102,3 +107,46 @@ func (c *exchangeRateClient) fetchRates(baseCurrency string) (*exchangeRateRespo
 
 	return &response, nil
 }
+
+// redactKey removes the API key from a request error. The key is part of the
+// request path, and the error from http.Client names the whole URL, and a
+// redirect that cannot be followed repeats it in the text of the nested error.
+// Without this the key would reach the logs of anything that logs the error.
+//
+// The message of the returned error is redacted as a whole, and its cause is
+// kept, so errors.Is and errors.As still work.
+func redactKey(err error, key string) error {
+	if err == nil || key == "" {
+		return err
+	}
+	forms := []string{url.PathEscape(key), url.QueryEscape(key), key}
+
+	// A *url.Error also carries the URL as a field.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		for _, form := range forms {
+			urlErr.URL = strings.ReplaceAll(urlErr.URL, form, "REDACTED")
+		}
+	}
+
+	message := err.Error()
+	redacted := message
+	for _, form := range forms {
+		redacted = strings.ReplaceAll(redacted, form, "REDACTED")
+	}
+	if redacted == message {
+		return err
+	}
+	return &redactedError{message: redacted, cause: err}
+}
+
+// redactedError shows a message with the API key removed and unwraps to the
+// error it was made from.
+type redactedError struct {
+	message string
+	cause   error
+}
+
+func (e *redactedError) Error() string { return e.message }
+
+func (e *redactedError) Unwrap() error { return e.cause }
