@@ -574,12 +574,12 @@ func (w Window) IsOpen() bool {
 func (w Window) MarshalJSON() ([]byte, error) {
 	buffer := bytes.NewBufferString("{")
 	if w.start != nil {
-		buffer.WriteString(fmt.Sprintf("\"start\":\"%s\",", w.start.Format(time.RFC3339)))
+		buffer.WriteString(fmt.Sprintf("\"start\":\"%s\",", w.start.Format(time.RFC3339Nano)))
 	} else {
 		buffer.WriteString(fmt.Sprintf("\"start\":\"%s\",", "null"))
 	}
 	if w.end != nil {
-		buffer.WriteString(fmt.Sprintf("\"end\":\"%s\"", w.end.Format(time.RFC3339)))
+		buffer.WriteString(fmt.Sprintf("\"end\":\"%s\"", w.end.Format(time.RFC3339Nano)))
 	} else {
 		buffer.WriteString(fmt.Sprintf("\"end\":\"%s\"", "null"))
 	}
