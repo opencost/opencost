@@ -209,7 +209,6 @@ func NewPVUsedAverageMetricCollector() *metric.MetricCollector {
 		[]string{
 			source.NamespaceLabel,
 			source.PVCLabel,
-			source.UIDLabel,
 		},
 		aggregator.AverageOverTime,
 		nil,
@@ -231,7 +230,6 @@ func NewPVUsedMaxMetricCollector() *metric.MetricCollector {
 		[]string{
 			source.NamespaceLabel,
 			source.PVCLabel,
-			source.UIDLabel,
 		},
 		aggregator.MaxOverTime,
 		nil,
