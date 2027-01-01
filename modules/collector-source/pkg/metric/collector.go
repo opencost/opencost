@@ -84,6 +84,7 @@ const (
 	DCGMUptimeID                               MetricCollectorID = "DCGMUptime"
 	DCGMContainerUsageAvgID                    MetricCollectorID = "DCGMContainerUsageAvg"
 	DCGMContainerUsageMaxID                    MetricCollectorID = "DCGMContainerUsageMax"
+	DCGMContainerGPUActivityID                 MetricCollectorID = "DCGMContainerGPUActivity"
 	PodPVCAllocationID                         MetricCollectorID = "PodPVCAllocation"
 	PVCBytesRequestedID                        MetricCollectorID = "PVCBytesRequested"
 	PVCBytesUsedAverageID                      MetricCollectorID = "PVCBytesUsedAverage"

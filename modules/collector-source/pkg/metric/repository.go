@@ -147,6 +147,10 @@ func (r *resolutionStores) update(
 		prevKey := r.resolution.Get(updateSet.Timestamp.Add(-1)).UnixMilli()
 		if prevCollector, ok := r.collectors[prevKey]; ok {
 			for _, update := range updateSet.Updates {
+				// A complete GPU scrape belongs to exactly one [start, end) window.
+				if update.Name == DCGMContainerGPUActivity {
+					continue
+				}
 				prevCollector.Update(update.Name, update.Labels, update.Value, updateSet.Timestamp, update.AdditionalInfo)
 			}
 		}

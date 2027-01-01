@@ -75,6 +75,11 @@ func NewOpenCostMetricStore() metric.MetricStore {
 	memStore.Register(NewDCGMUptimeMetricCollector())
 	memStore.Register(NewDCGMContainerUsageAvgMetricCollector())
 	memStore.Register(NewDCGMContainerUsageMaxMetricCollector())
+	memStore.Register(metric.NewMetricCollector(
+		metric.DCGMContainerGPUActivityID, metric.DCGMContainerGPUActivity,
+		[]string{source.PodUIDLabel, source.ContainerLabel},
+		aggregator.ZeroCount, nil,
+	))
 	memStore.Register(NewNodeCPUPricePerHourMetricCollector())
 	memStore.Register(NewNodeRAMPricePerGiBHourMetricCollector())
 	memStore.Register(NewNodeGPUPricePerHourMetricCollector())
