@@ -1,0 +1,98 @@
+name: Pricing / Cost Discrepancy
+description: Report inaccurate costs, missing cloud pricing, or mismatches between OpenCost and your cloud bill.
+title: "[Pricing]: "
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Cost discrepancies often depend on pricing sources (on-demand vs. billing export vs. CSV), discounts/savings plans, or allocation settings (idle, requests vs. usage). Providing the details below helps us diagnose this quickly.
+
+  - type: input
+    id: opencost-version
+    attributes:
+      label: OpenCost version
+      placeholder: e.g. 1.119.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cloud-provider
+    attributes:
+      label: Cloud provider
+      options:
+        - AWS
+        - Azure
+        - GCP
+        - Alibaba
+        - Oracle
+        - DigitalOcean
+        - Scaleway
+        - OTC (Open Telekom Cloud)
+        - On-prem / Custom CSV pricing
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: pricing-source
+    attributes:
+      label: Pricing source
+      description: Where is OpenCost getting pricing data in your deployment?
+      options:
+        - Public / on-demand cloud provider API (default)
+        - Cloud billing integration (AWS CUR / BigQuery / Azure Export)
+        - Custom CSV pricing
+        - Fallback / default pricing config
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: endpoint
+    attributes:
+      label: Where are you seeing the discrepancy?
+      options:
+        - /allocation API
+        - /assets API
+        - /cloudCost API
+        - Prometheus /metrics
+        - OpenCost UI
+        - MCP Server
+    validations:
+      required: true
+
+  - type: input
+    id: resource-details
+    attributes:
+      label: Instance type / SKU / region (and Spot/Preemptible status)
+      description: Include the specific node instance type, disk type, GPU, or cloud service SKU and region affected.
+      placeholder: e.g. m6i.xlarge (Spot) in us-east-1, gp3 persistent volume
+    validations:
+      required: true
+
+  - type: textarea
+    id: comparison
+    attributes:
+      label: OpenCost value vs. expected cost
+      description: Compare what OpenCost reports against your cloud provider bill or pricing sheet, including the exact query window and parameters.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs-and-config
+    attributes:
+      label: Relevant API response, node labels, or logs
+      description: Include sample `/assets` or `/allocation` JSON, `kubectl get node --show-labels` (relevant provider/instance labels), or startup pricing logs. **Please redact any credentials or account IDs.**
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission checklist
+      options:
+        - label: I checked the [OpenCost pricing documentation](https://www.opencost.io/docs/configuration/) and searched existing issues.
+          required: true
+        - label: I redacted any credentials, tokens, or sensitive account details.
+          required: true
