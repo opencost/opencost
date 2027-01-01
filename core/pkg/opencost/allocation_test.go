@@ -1531,10 +1531,10 @@ func TestAllocationSet_AggregateBy(t *testing.T) {
 				ShareSplit: ShareWeighted,
 			},
 			numResults: 1 + numIdle,
-			totalCost:  79.6667, // should be 74.7708, but I'm punting -- too difficult (NK)
+			totalCost:  74.7708, // same total as 6f, where the idle cost is shared
 			results: map[string]float64{
 				"namespace2": 54.6667,
-				IdleSuffix:   25.000, // should be 20.1042, but I'm punting -- too difficult (NK)
+				IdleSuffix:   20.1042, // namespace1's idle is filtered by the part of its cost shared with namespace2
 			},
 			windowStart: startYesterday,
 			windowEnd:   endYesterday,

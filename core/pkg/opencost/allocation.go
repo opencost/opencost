@@ -1785,10 +1785,9 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 	// receive 16.67% of cluster1's idle CPU and GPU costs and 68.75% of its
 	// RAM costs.
 	//
-	// For a shareCoefficient example, the entries:
+	// For a shareCoefficient example, the entry:
 	//   [namespace2] = 0.666667
-	//   [__filtered__] = 0.333333
-	// mean that the post-aggregation allocation "namespace2" will receive
+	// means that the post-aggregation allocation "namespace2" will receive
 	// 66.67% of the shared resource costs, while the remaining 33.33% will
 	// be filtered out, as they were shared with allocations that did not pass
 	// one of the given filters.
@@ -2008,6 +2007,34 @@ func (as *AllocationSet) AggregateBy(aggregateBy []string, options *AllocationAg
 				alloc.CPUCost += idleCPUCost
 				alloc.GPUCost += idleGPUCost
 				alloc.RAMCost += idleRAMCost
+			}
+		}
+	}
+
+	// (6b) Shared allocations never pass through the filter in step 3, so
+	// their idle filtration coefficients are still complete. Their cost is
+	// distributed over the results in step 8, though, and only the part that
+	// goes to the retained results stays in a filtered response. Scale their
+	// idle filtration coefficients by that same part, so that disjoint filters
+	// do not each keep the full idle cost of the shared workloads.
+	if idleFiltrationCoefficients != nil && shareSet.Length() > 0 {
+		retained := 0.0
+		for name := range aggSet.Allocations {
+			if coeff, ok := shareCoefficients[name]; ok {
+				retained += coeff
+			}
+		}
+		retained = math.Max(0, math.Min(1, retained))
+
+		for _, sharedAlloc := range shareSet.Allocations {
+			idleId, err := sharedAlloc.getIdleId(options)
+			if err != nil {
+				continue
+			}
+			if resourceCoeffs, ok := idleFiltrationCoefficients[idleId][sharedAlloc.Name]; ok {
+				for resource := range resourceCoeffs {
+					resourceCoeffs[resource] *= retained
+				}
 			}
 		}
 	}
@@ -2267,6 +2294,23 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		return nil, fmt.Errorf("unexpected nil filter")
 	}
 
+	// Every aggregation group is tracked with its cost and allocation count,
+	// and how much of it passes the filter. Even distribution counts groups,
+	// not costs, so a partially filtered group only receives the part of its
+	// share that belongs to its matching members. Weighted distribution falls
+	// back to the same even split when no allocation has a positive cost, so
+	// that shared costs are not silently dropped.
+	//
+	// Filtered weight is only added to the total, never to the coefficients:
+	// keeping it under a reserved key could collide with a real aggregation
+	// key (e.g. a label value), and the shared cost that the filtered
+	// allocations would have received is dropped either way.
+	type shareGroup struct {
+		cost, matchedCost   float64
+		count, matchedCount int
+	}
+	groups := map[string]*shareGroup{}
+
 	// Record allocation values first, then normalize by totals to get percentages
 	for _, alloc := range as.Allocations {
 		if alloc.IsIdle() {
@@ -2281,33 +2325,69 @@ func computeShareCoeffs(aggregateBy []string, options *AllocationAggregationOpti
 		// Determine the post-aggregation key under which the allocation will
 		// be shared.
 		name := alloc.generateKey(aggregateBy, options.LabelConfig)
+		cost := alloc.TotalCost() - alloc.SharedCost - alloc.UnmountedPVCost
+		matches := filter.Matches(alloc)
 
-		// If the current allocation will be filtered out in step 3, contribute
-		// its share of the shared coefficient to a "__filtered__" bin, which
-		// will ultimately be dropped. This step ensures that the shared cost
-		// of a non-filtered allocation will be conserved even when the filter
-		// is removed. (Otherwise, all the shared cost will get redistributed
-		// over the unfiltered results, inflating their shared costs.)
-		if !filter.Matches(alloc) {
-			name = "__filtered__"
+		group, ok := groups[name]
+		if !ok {
+			group = &shareGroup{}
+			groups[name] = group
+		}
+		// Only positive costs weigh in even splits: a negative cost (e.g. a
+		// credit) would make the matched fractions of disjoint filters add up
+		// to more than the group's share.
+		weight := math.Max(0, cost)
+		group.cost += weight
+		group.count++
+		if matches {
+			group.matchedCost += weight
+			group.matchedCount++
 		}
 
-		if shareType == ShareEven {
-			// Even distribution is not additive - set to 1.0 for everything
-			coeffs[name] = 1.0
-			// Total for even distribution is always the number of coefficients
-			total = float64(len(coeffs))
-		} else {
-			// Both are additive for weighted distribution, where each
-			// cumulative coefficient will be divided by the total.
-			coeffs[name] += alloc.TotalCost() - alloc.SharedCost - alloc.UnmountedPVCost
-			total += alloc.TotalCost() - alloc.SharedCost - alloc.UnmountedPVCost
+		// Weighted distribution: each matching allocation contributes its
+		// cost to its group, and every allocation, filtered or not, to the
+		// total. This ensures that the shared cost of a non-filtered
+		// allocation is conserved even when the filter is removed.
+		// (Otherwise, all the shared cost would get redistributed over the
+		// unfiltered results, inflating their shared costs.)
+		if matches {
+			coeffs[name] += cost
+		}
+		total += cost
+	}
+
+	if shareType == ShareWeighted && total <= 0 && len(groups) > 0 {
+		log.DedupedWarningf(3, "Allocation: no positive cost to weigh shared costs by, sharing them evenly")
+		shareType = ShareEven
+	}
+
+	if shareType == ShareEven && len(groups) > 0 {
+		// Each group's even share is prorated to the fraction of the group
+		// that passes the filter (by positive cost, or by allocation count
+		// for a group without positive cost). The rest is dropped with the
+		// filtered allocations, so disjoint filters never count the same
+		// share twice.
+		coeffs = map[string]float64{}
+		total = float64(len(groups))
+		for name, group := range groups {
+			fraction := 1.0
+			if group.matchedCount < group.count {
+				if group.cost > 0 {
+					fraction = group.matchedCost / group.cost
+				} else {
+					fraction = float64(group.matchedCount) / float64(group.count)
+				}
+			}
+			if fraction > 0 {
+				coeffs[name] = fraction
+			}
 		}
 	}
 
-	// Normalize coefficients by totals
+	// Normalize coefficients by totals. A zero coefficient is valid (e.g. a
+	// recipient without cost in a weighted split).
 	for a := range coeffs {
-		if coeffs[a] > 0 && total > 0 {
+		if coeffs[a] >= 0 && total > 0 {
 			coeffs[a] /= total
 		} else {
 			log.Warnf("Allocation: invalid values for shared coefficients: %v, %v", coeffs[a], total)
