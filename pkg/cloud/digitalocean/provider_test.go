@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/digitalocean/godo"
 	"github.com/opencost/opencost/core/pkg/clustercache"
@@ -964,4 +966,56 @@ func TestDOKS_GetKey_DoesNotMutateInputLabels(t *testing.T) {
 	if got := nilKey.Features(); got != "node.opencost.io/cpu=2,node.opencost.io/ram=4" {
 		t.Errorf("unexpected features for nil labels: %q", got)
 	}
+}
+
+func TestDOKS_NodePricingConcurrentRefresh(t *testing.T) {
+	provider := &DOKS{
+		PricingURL: "https://api.digitalocean.com/v2/sizes",
+		Cache:      &PricingCache{},
+		Sizes:      make(map[string]*DOSize),
+		client:     createMockGodoClient(t),
+	}
+
+	keys := []models.Key{
+		&doksKey{InstanceType: "s-2vcpu-4gb", Arch: "amd64", CPU: "2", RAM: "4"},
+		&doksKey{InstanceType: "unknown-slug", Arch: "amd64", CPU: "4", RAM: "32"},
+	}
+
+	var wg sync.WaitGroup
+	// Concurrent readers calling NodePricing (exercises both direct lookup and iteration over Sizes)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			key := keys[id%len(keys)]
+			for j := 0; j < 20; j++ {
+				node, _, err := provider.NodePricing(key)
+				if err != nil {
+					t.Errorf("NodePricing failed: %v", err)
+					return
+				}
+				if node == nil {
+					t.Errorf("NodePricing returned nil node")
+					return
+				}
+			}
+		}(i)
+	}
+
+	// Concurrent cache expiry + refresh
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 20; j++ {
+			provider.Cache.mu.Lock()
+			provider.Cache.lastUpdate = time.Now().Add(-2 * time.Hour)
+			provider.Cache.mu.Unlock()
+			if _, err := provider.fetchPricingData(); err != nil {
+				t.Errorf("fetchPricingData failed: %v", err)
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
 }
