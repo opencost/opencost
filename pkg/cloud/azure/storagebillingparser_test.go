@@ -57,6 +57,29 @@ func TestAzureStorageBillingParser_getMonthStrings(t *testing.T) {
 	}
 }
 
+func TestAzureStorageBillingParser_getMonthStrings_FutureStart(t *testing.T) {
+	asbp := AzureStorageBillingParser{}
+	now := time.Now().UTC()
+	futureStart := time.Date(now.Year()+5, 2, 1, 0, 0, 0, 0, time.UTC)
+	futureEnd := futureStart.AddDate(0, 0, 1)
+
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		_, err = asbp.getMonthStrings(futureStart, futureEnd)
+	}()
+
+	select {
+	case <-done:
+		if err == nil {
+			t.Fatalf("expected error for future start date after clamping end to now, got nil")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("getMonthStrings looped indefinitely for future start date %s", futureStart)
+	}
+}
+
 func TestAzureStorageBillingParser_parseCSV(t *testing.T) {
 	loc := time.UTC // Use time.UTC constant instead of LoadLocation
 	start := time.Date(2021, 2, 1, 00, 00, 00, 00, loc)

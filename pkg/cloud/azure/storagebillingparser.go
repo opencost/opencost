@@ -364,11 +364,11 @@ type manifestBlob struct {
 // end parameters.
 // For example: ["20240201-20240229", "20240101-20240131", "20231201-20231231"]
 func (asbp *AzureStorageBillingParser) getMonthStrings(start, end time.Time) ([]string, error) {
+	if now := time.Now(); end.After(now) {
+		end = now
+	}
 	if start.After(end) {
 		return []string{}, fmt.Errorf("start date must be before end date")
-	}
-	if end.After(time.Now()) {
-		end = time.Now()
 	}
 	var monthStrs []string
 	monthStr := asbp.timeToMonthString(start)
