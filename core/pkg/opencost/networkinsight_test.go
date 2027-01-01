@@ -283,3 +283,72 @@ func Test_NetworkInsight_SetWithNetworkInsightProperty_WrongTypeDoesNotPanic(t *
 		t.Errorf("expected an unsupported property error, got %v", err)
 	}
 }
+
+func Test_NetworkInsightSet_Add_PreservesNonEmptyReceiver(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	details := make(NetworkDetailsSet)
+	d, _ := createMockNetworkDetail(1.5, 1024, mockCloudService1, NetworkTrafficDirectionEgress, NetworkTrafficTypeInternet)
+	details[d.Key()] = d
+	ni := createMockNetworkInsight(MockNetworkInsightImportantKeys{
+		Cluster:   mockCluster1,
+		Namespace: mockNamespace1,
+		Pod:       mockPod1,
+	}, details)
+
+	nis := NewNetworkInsightSet(start, end, ni)
+	empty := NewNetworkInsightSet(end, end.Add(time.Hour))
+
+	for _, tc := range []struct {
+		name string
+		that *NetworkInsightSet
+	}{
+		{"nil that", nil},
+		{"empty that", empty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := nis.Add(tc.that, []NetworkInsightProperty{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got == nil || len(got.NetworkInsights) != 1 {
+				t.Fatalf("expected 1 insight preserved, got %+v", got)
+			}
+		})
+	}
+}
+
+func Test_NetworkInsightSetRange_AccumulateByDay_OneDayRangeOfHourlySets(t *testing.T) {
+	dayStart := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	dayEnd := dayStart.Add(24 * time.Hour)
+	nisr := NewNetworkInsightSetRange(NewClosedWindow(dayStart, dayEnd))
+
+	for h := 0; h < 24; h++ {
+		ws := dayStart.Add(time.Duration(h) * time.Hour)
+		we := ws.Add(time.Hour)
+		if h == 0 {
+			details := make(NetworkDetailsSet)
+			d, _ := createMockNetworkDetail(1.0, 100, mockCloudService1, NetworkTrafficDirectionEgress, NetworkTrafficTypeInternet)
+			details[d.Key()] = d
+			ni := createMockNetworkInsight(MockNetworkInsightImportantKeys{
+				Cluster:   mockCluster1,
+				Namespace: mockNamespace1,
+				Pod:       mockPod1,
+			}, details)
+			nisr.Append(NewNetworkInsightSet(ws, we, ni))
+		} else {
+			nisr.Append(NewNetworkInsightSet(ws, we))
+		}
+	}
+
+	got, err := nisr.Accumulate(AccumulateOptionDay, []NetworkInsightProperty{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.NetworkInsightsSet) != 1 {
+		t.Fatalf("expected 1 daily set, got %d", len(got.NetworkInsightsSet))
+	}
+	if len(got.NetworkInsightsSet[0].NetworkInsights) != 1 {
+		t.Fatalf("expected 1 insight preserved across empty hours, got %d", len(got.NetworkInsightsSet[0].NetworkInsights))
+	}
+}

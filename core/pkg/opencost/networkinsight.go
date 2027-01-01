@@ -479,7 +479,7 @@ func (nis *NetworkInsightSet) Add(that *NetworkInsightSet, keyProperties []Netwo
 	}
 
 	if that == nil || len(that.NetworkInsights) == 0 {
-		return that, nil
+		return nis, nil
 	}
 
 	start := *nis.Window.Start()
@@ -838,8 +838,7 @@ func (nisr *NetworkInsightSetRange) accumulateByDay(keyProperties []NetworkInsig
 		return nil, fmt.Errorf("NetworkInsightSetRange:accumulateByDay called on nil set range")
 	}
 	// if the network insight set window is 1-day, just return the existing allocation set range
-	duration := nisr.Window.Duration()
-	if len(nisr.NetworkInsightsSet) > 0 && duration == timeutil.Day {
+	if len(nisr.NetworkInsightsSet) > 0 && nisr.NetworkInsightsSet[0].Window.Duration() == timeutil.Day {
 		return nisr, nil
 	}
 
