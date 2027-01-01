@@ -1116,6 +1116,10 @@ func GetWindows(start time.Time, end time.Time, windowSize time.Duration) ([]Win
 
 // GetWindowsForQueryWindow breaks up a window into an array of windows with a max size of queryWindow
 func GetWindowsForQueryWindow(start time.Time, end time.Time, queryWindow time.Duration) ([]Window, error) {
+	if queryWindow <= 0 {
+		return nil, fmt.Errorf("query window must be positive: %s", queryWindow)
+	}
+
 	// Ensure timezones match
 	_, sz := start.Zone()
 	_, ez := end.Zone()

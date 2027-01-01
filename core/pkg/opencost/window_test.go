@@ -1383,6 +1383,13 @@ func TestWindow_GetWindowsForQueryWindow(t *testing.T) {
 		expected    []Window
 		expectedErr bool
 	}{
+		// An empty range exercises validation without hanging if the guard regresses.
+		"zero query window": {
+			start: dayStart, end: dayStart, windowSize: 0, expectedErr: true,
+		},
+		"negative query window": {
+			start: dayStart, end: dayStart, windowSize: -time.Second, expectedErr: true,
+		},
 		"mismatching tz": {
 			start:       dayStart,
 			end:         dayEnd.In(loc),
