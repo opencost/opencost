@@ -27,6 +27,7 @@ type PrometheusClusterMap struct {
 	clusters       map[string]*clusters.ClusterInfo
 	clusterInfo    clusters.ClusterInfoProvider
 	stop           chan struct{}
+	stopOnce       sync.Once
 }
 
 // newPrometheusClusterMap creates a new ClusterMap implementation using prometheus
@@ -51,8 +52,17 @@ func newPrometheusClusterMap(contextFactory *ContextFactory, cip clusters.Cluste
 		for {
 			select {
 			case <-ticker.C:
+				// A refresh that outlasts the interval leaves both a tick and
+				// stop ready, and select picks between them at random, so
+				// check stop before starting another refresh.
+				select {
+				case <-stop:
+					log.Infof("ClusterMap refresh stopped.")
+					return
+				default:
+				}
 				cm.refreshClusters()
-			case <-cm.stop:
+			case <-stop:
 				log.Infof("ClusterMap refresh stopped.")
 				return
 			}
@@ -266,10 +276,12 @@ func SplitNameID(nameID string) (id string, name string) {
 	return
 }
 
-// StopRefresh stops the automatic internal map refresh
+// StopRefresh stops the automatic internal map refresh. If a refresh is in
+// progress, the loop stops when it finishes. Calling it more than once is safe.
 func (pcm *PrometheusClusterMap) StopRefresh() {
-	if pcm.stop != nil {
-		close(pcm.stop)
-		pcm.stop = nil
-	}
+	pcm.stopOnce.Do(func() {
+		if pcm.stop != nil {
+			close(pcm.stop)
+		}
+	})
 }
