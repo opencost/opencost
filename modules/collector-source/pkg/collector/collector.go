@@ -412,7 +412,7 @@ func NewLocalStorageUsedMaxMetricCollector() *metric.MetricCollector {
 			source.InstanceLabel,
 			source.DeviceLabel,
 		},
-		aggregator.MaxOverTime,
+		aggregator.MaxOfSumOverTime,
 		nil, // filter not required here because only container root file system is being scraped
 	)
 }
@@ -461,7 +461,7 @@ func NewKMLocalStorageUsedMaxMetricCollector() *metric.MetricCollector {
 		[]string{
 			source.NodeUIDLabel,
 		},
-		aggregator.MaxOverTime,
+		aggregator.MaxOfSumOverTime,
 		nil,
 	)
 }
