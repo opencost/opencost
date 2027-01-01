@@ -327,7 +327,8 @@ type Alibaba struct {
 	// Alibaba Access key used specifically in signer interface used to sign API calls
 	accessKey *credentials.AccessKeyCredential
 	// Map of regionID to sdk.client to call API for that region
-	clients map[string]*sdk.Client
+	clientsMu sync.Mutex
+	clients   map[string]*sdk.Client
 }
 
 // GetAlibabaAccessKey return the Access Key used to interact with the Alibaba cloud, if not set it
@@ -390,6 +391,30 @@ func (alibaba *Alibaba) GetAlibabaCloudInfo() (*AlibabaInfo, error) {
 	}, nil
 }
 
+func (alibaba *Alibaba) resetClients() {
+	alibaba.clientsMu.Lock()
+	defer alibaba.clientsMu.Unlock()
+	alibaba.clients = nil
+}
+
+// Only guard cache access and local client construction, never cloud requests.
+func (alibaba *Alibaba) regionClient(region string, key *credentials.AccessKeyCredential) (*sdk.Client, error) {
+	alibaba.clientsMu.Lock()
+	defer alibaba.clientsMu.Unlock()
+	if client := alibaba.clients[region]; client != nil {
+		return client, nil
+	}
+	client, err := sdk.NewClientWithAccessKey(region, key.AccessKeyId, key.AccessKeySecret)
+	if err != nil {
+		return nil, err
+	}
+	if alibaba.clients == nil {
+		alibaba.clients = make(map[string]*sdk.Client)
+	}
+	alibaba.clients[region] = client
+	return client, nil
+}
+
 // DownloadPricingData satisfies the provider interface and downloads the prices for Node instances and PVs.
 func (alibaba *Alibaba) DownloadPricingData() error {
 	alibaba.refreshMu.Lock()
@@ -412,26 +437,28 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 		return fmt.Errorf("error downloading default pricing data: %w", err)
 	}
 
-	// Get all the nodes from Alibaba cluster.
-	nodeList := alibaba.Clientset.GetAllNodes()
+	alibaba.resetClients()
+	next := make(map[string]*AlibabaPricing)
+	err = alibaba.downloadPrices(next, aak, c)
+	alibaba.finishDownload(next, err)
+	return err
+}
 
+func (alibaba *Alibaba) downloadPrices(next map[string]*AlibabaPricing, aak *credentials.AccessKeyCredential, c *models.CustomPricing) error {
+	nodeList := alibaba.Clientset.GetAllNodes()
 	var client *sdk.Client
 	var signer *signers.AccessKeySigner
-	var ok bool
 	var lookupKey string
-	alibaba.clients = make(map[string]*sdk.Client)
-	next := make(map[string]*AlibabaPricing)
+	var err error
 	for _, node := range nodeList {
 		pricingObj := &AlibabaPricing{}
 		slimK8sNode := generateSlimK8sNodeFromV1Node(node)
 
-		if client, ok = alibaba.clients[slimK8sNode.RegionID]; !ok {
-			client, err = sdk.NewClientWithAccessKey(slimK8sNode.RegionID, aak.AccessKeyId, aak.AccessKeySecret)
-			if err != nil {
-				return fmt.Errorf("unable to initiate alibaba cloud sdk client for region %s : %w", slimK8sNode.RegionID, err)
-			}
-			alibaba.clients[slimK8sNode.RegionID] = client
+		client, err = alibaba.regionClient(slimK8sNode.RegionID, aak)
+		if err != nil {
+			return fmt.Errorf("unable to initiate alibaba cloud sdk client for region %s : %w", slimK8sNode.RegionID, err)
 		}
+
 		signer = signers.NewAccessKeySigner(aak)
 
 		// Adjust the system Disk information of a Node by retrieving the details of associated disk. If unable to retrieve set it to empty
@@ -487,13 +514,11 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 			log.Debugf("Pricing information for pv with same features %s already exists hence skipping", lookupKey)
 			continue
 		}
-		if client, ok = alibaba.clients[slimK8sDisk.RegionID]; !ok {
-			client, err = sdk.NewClientWithAccessKey(slimK8sDisk.RegionID, aak.AccessKeyId, aak.AccessKeySecret)
-			if err != nil {
-				return fmt.Errorf("unable to initiate alibaba cloud sdk client for region %s : %w", slimK8sDisk.RegionID, err)
-			}
-			alibaba.clients[slimK8sDisk.RegionID] = client
+		client, err = alibaba.regionClient(slimK8sDisk.RegionID, aak)
+		if err != nil {
+			return fmt.Errorf("unable to initiate alibaba cloud sdk client for region %s : %w", slimK8sDisk.RegionID, err)
 		}
+
 		signer = signers.NewAccessKeySigner(aak)
 		pricingObj, err = processDescribePriceAndCreateAlibabaPricing(client, slimK8sDisk, signer, c)
 		if err != nil {
@@ -502,8 +527,14 @@ func (alibaba *Alibaba) DownloadPricingData() error {
 		next[lookupKey] = pricingObj
 	}
 
-	alibaba.publishPricing(next)
 	return nil
+}
+
+// Keep partial prices on startup, but preserve an existing snapshot on failure.
+func (alibaba *Alibaba) finishDownload(next map[string]*AlibabaPricing, err error) {
+	if err == nil || (len(alibaba.Pricing) == 0 && len(next) > 0) {
+		alibaba.publishPricing(next)
+	}
 }
 
 // RefreshCustomPricing reloads base price fields on all cached node entries from config.
@@ -916,7 +947,6 @@ func (alibaba *Alibaba) GetKey(mapValue map[string]string, node *clustercache.No
 
 	var aak *credentials.AccessKeyCredential
 	var err error
-	var ok bool
 	var client *sdk.Client
 	var signer *signers.AccessKeySigner
 
@@ -946,13 +976,10 @@ func (alibaba *Alibaba) GetKey(mapValue map[string]string, node *clustercache.No
 		return NewAlibabaNodeKey(slimK8sNode, optimizedKeyword, diskCategory, diskSizeInGiB, diskPerformanceLevel)
 	}
 
-	if client, ok = alibaba.clients[slimK8sNode.RegionID]; !ok {
-		client, err = sdk.NewClientWithAccessKey(slimK8sNode.RegionID, aak.AccessKeyId, aak.AccessKeySecret)
-		if err != nil {
-			log.Warnf("unable to set the client  for node with providerID %s to retrieve the key skipping SystemDisk Retrieval with err: %v", slimK8sNode.ProviderID, err)
-			return NewAlibabaNodeKey(slimK8sNode, optimizedKeyword, diskCategory, diskSizeInGiB, diskPerformanceLevel)
-		}
-		alibaba.clients[slimK8sNode.RegionID] = client
+	client, err = alibaba.regionClient(slimK8sNode.RegionID, aak)
+	if err != nil {
+		log.Warnf("unable to set the client  for node with providerID %s to retrieve the key skipping SystemDisk Retrieval with err: %v", slimK8sNode.ProviderID, err)
+		return NewAlibabaNodeKey(slimK8sNode, optimizedKeyword, diskCategory, diskSizeInGiB, diskPerformanceLevel)
 	}
 
 	instanceID := getInstanceIDFromProviderID(slimK8sNode.ProviderID)

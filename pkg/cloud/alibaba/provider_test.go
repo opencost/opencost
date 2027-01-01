@@ -2442,3 +2442,77 @@ func TestAlibabaAccessKey_FormattingRedactsSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestAlibabaFailedDownload(t *testing.T) {
+	a := &Alibaba{}
+	failed := fmt.Errorf("PV price unavailable")
+	first := &AlibabaPricing{Node: &models.Node{BaseCPUPrice: "0.04"}}
+	a.finishDownload(map[string]*AlibabaPricing{"node": first}, failed)
+	if a.Pricing["node"] != first {
+		t.Fatal("lost startup node price")
+	}
+	a.finishDownload(map[string]*AlibabaPricing{"other": {}}, failed)
+	if len(a.Pricing) != 1 || a.Pricing["node"] != first {
+		t.Fatal("failed refresh replaced existing prices")
+	}
+	a.finishDownload(map[string]*AlibabaPricing{"other": {}}, nil)
+	if len(a.Pricing) != 1 || a.Pricing["other"] == nil {
+		t.Fatal("successful refresh did not replace snapshot")
+	}
+}
+
+func TestAlibabaRegionClientDuringReset(t *testing.T) {
+	a := &Alibaba{}
+	key := credentials.NewAccessKeyCredential("test", "test")
+	first, err := a.regionClient("cn-hangzhou", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cached, err := a.regionClient("cn-hangzhou", key); err != nil || cached != first {
+		t.Fatalf("expected cached client, got error %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 50; i++ {
+			a.resetClients()
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		if client, err := a.regionClient("cn-hangzhou", key); err != nil || client == nil {
+			t.Errorf("client lookup during reset failed: %v", err)
+			break
+		}
+	}
+	<-done
+	if current, err := a.regionClient("cn-hangzhou", key); err != nil || current == first {
+		t.Fatalf("expected fresh client after reset, got error %v", err)
+	}
+}
+
+func TestAlibabaSummaryDuringRefresh(t *testing.T) {
+	a := &Alibaba{
+		Config:  &fakeProviderConfig{customPricing: &models.CustomPricing{CPU: "0.05"}},
+		Pricing: map[string]*AlibabaPricing{"node": {Node: &models.Node{BaseCPUPrice: "0.04"}}},
+	}
+	done := make(chan error, 1)
+	go func() {
+		for i := 0; i < 100; i++ {
+			if err := a.RefreshCustomPricing(); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for i := 0; i < 100; i++ {
+		snapshot := a.PricingSourceSummary().(map[string]*AlibabaPricing)
+		if price := snapshot["node"].Node.BaseCPUPrice; price != "0.04" && price != "0.05" {
+			t.Errorf("unexpected CPU price %q", price)
+			break
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
