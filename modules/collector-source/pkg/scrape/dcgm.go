@@ -3,7 +3,9 @@ package scrape
 import (
 	"net"
 	"regexp"
+	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/opencost/opencost/core/pkg/clustercache"
 	"github.com/opencost/opencost/core/pkg/log"
@@ -28,9 +30,72 @@ func newDCGMTargetScraper(provider target.TargetProvider, enrich UpdateEnricher)
 		[]string{
 			metric.DCGMFIPROFGRENGINEACTIVE,
 			metric.DCGMFIDEVDECUTIL,
+			metric.DCGMFIPROFGRENGINEUTILRATIO,
+			metric.DCGMFIDEVDECUTILRATIO,
 		},
 		true,
-		enrich)
+		func(updates []metric.Update) {
+			// Enrich first, so the rename compares complete label sets.
+			if enrich != nil {
+				enrich(updates)
+			}
+			renameDCGMMetrics(updates)
+		})
+}
+
+// dcgmMetricNames maps the names dcgm-exporter 4.9.0 and later export by default
+// to the older names that the collector stores and queries. Both GR engine names
+// are a ratio between 0 and 1. The decoder value changes from a percentage to a
+// ratio, but only its labels and timestamps are used.
+var dcgmMetricNames = map[string]string{
+	metric.DCGMFIPROFGRENGINEUTILRATIO: metric.DCGMFIPROFGRENGINEACTIVE,
+	metric.DCGMFIDEVDECUTILRATIO:       metric.DCGMFIDEVDECUTIL,
+}
+
+// renameDCGMMetrics stores updates read under a new dcgm-exporter metric name
+// under the older name. One exporter exports each field under one name only. If a
+// scrape still has the same series under both names, the old one is kept and the
+// new one keeps its name, which no collector reads, so the series is not counted
+// twice.
+func renameDCGMMetrics(updates []metric.Update) {
+	seen := make(map[string]struct{})
+	for _, update := range updates {
+		if _, isNewName := dcgmMetricNames[update.Name]; !isNewName {
+			seen[seriesKey(update.Name, update.Labels)] = struct{}{}
+		}
+	}
+
+	for i := range updates {
+		name, ok := dcgmMetricNames[updates[i].Name]
+		if !ok {
+			continue
+		}
+		if _, duplicate := seen[seriesKey(name, updates[i].Labels)]; duplicate {
+			continue
+		}
+		updates[i].Name = name
+	}
+}
+
+// seriesKey identifies a series by its metric name and labels. Label names and
+// values are quoted, so a value that contains a separator cannot make two
+// different label sets produce the same key.
+func seriesKey(name string, labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for key := range labels {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	var b strings.Builder
+	b.WriteString(name)
+	for _, key := range keys {
+		b.WriteString(",")
+		b.WriteString(strconv.Quote(key))
+		b.WriteString("=")
+		b.WriteString(strconv.Quote(labels[key]))
+	}
+	return b.String()
 }
 
 // podUIDEnricher backfills pod_uid on a DCGM update using its own namespace/pod name labels,
