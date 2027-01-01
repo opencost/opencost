@@ -14,6 +14,9 @@ type Config struct {
 	CustomCostEnabled      bool
 	MCPServerEnabled       bool
 	InferenceCostEnabled   bool
+	// TLSCertFile and TLSKeyFile, when both set, make the API and MCP listeners serve HTTPS only.
+	TLSCertFile string
+	TLSKeyFile  string
 }
 
 func DefaultConfig() *Config {
@@ -25,6 +28,8 @@ func DefaultConfig() *Config {
 		MCPServerEnabled:       env.IsMCPServerEnabled(),
 		CustomCostEnabled:      env.IsCustomCostEnabled(),
 		InferenceCostEnabled:   env.IsInferenceCostEnabled(),
+		TLSCertFile:            env.GetTLSCertFile(),
+		TLSKeyFile:             env.GetTLSKeyFile(),
 	}
 }
 
@@ -35,4 +40,5 @@ func (c *Config) log() {
 	log.Infof("MCP Server enabled: %t", c.MCPServerEnabled)
 	log.Infof("Custom Costs enabled: %t", c.CustomCostEnabled)
 	log.Infof("Inference Cost enabled: %t", c.InferenceCostEnabled)
+	log.Infof("TLS enabled: %t", c.TLSCertFile != "" && c.TLSKeyFile != "")
 }

@@ -1,5 +1,6 @@
 // Package httpserver holds the HTTP server plumbing shared by the cost-model and agent
-// commands: the CORS allowlist middleware and an http.Server with sane timeouts.
+// commands: the CORS allowlist middleware, an http.Server with sane timeouts, and optional TLS
+// serving with certificate reload.
 package httpserver
 
 import (
