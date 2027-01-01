@@ -23,7 +23,7 @@ func (otc *OTC) fetchPaginatedProducts(serviceNames []string) ([]Product, error)
 	query := buildServiceNameQueryParam(serviceNames)
 
 	for {
-		url := fmt.Sprintf("%s?%s&columns%%5B0%%5D=productIdParameter&columns%%5B1%%5D=opiFlavour&columns%%5B2%%5D=osUnit&columns%%5B3%%5D=vCpu&columns%%5B4%%5D=ram&columns%%5B5%%5D=priceAmount&limitFrom=%d", baseURL, query, limitFrom)
+		url := fmt.Sprintf("%s?%s&columns%%5B0%%5D=productIdParameter&columns%%5B1%%5D=opiFlavour&columns%%5B2%%5D=osUnit&columns%%5B3%%5D=vCpu&columns%%5B4%%5D=ram&columns%%5B5%%5D=priceAmount&columns%%5B6%%5D=region&limitFrom=%d", baseURL, query, limitFrom)
 
 		resp, err := otcHTTPClient.Get(url)
 		if err != nil {

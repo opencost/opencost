@@ -182,8 +182,42 @@ func (otc *OTC) DownloadPricingData() error {
 	}
 
 	// convert the otc-reponse product-structs to opencost-compatible node structs
-	const ClusterRegion = "eu-de"
+	otc.Pricing = pricingFromProducts(products)
+	for key := range otc.Pricing {
+		otc.ValidPricingKeys[key] = true
+	}
+
+	// debug the whole pricing
+	log.Debugf("OTC Pricing Data: %v", otc.Pricing)
+
+	// exit
+
+	return nil
+}
+
+// defaultProductRegion is used for products that do not report a region.
+const defaultProductRegion = "eu-de"
+
+// openLinuxOS is the OTC operating system whose price is used for Linux nodes.
+const openLinuxOS = "Open Linux"
+
+// pricingFromProducts converts the products returned by the OTC price API into
+// pricing entries, keyed like otcKey.Features() ("region,flavour,os") for nodes
+// and like otcPVKey.Features() ("region,type") for persistent volumes.
+//
+// The API lists each product once per region, so the key uses the product's own
+// region. It also lists each Linux flavour once per distribution, and all of
+// them map to the same "linux" key. Linux nodes are priced as Open Linux: a row
+// for another distribution (for example SUSE for SAP or RedHat, which include a
+// license) only sets the price of a key that has no price yet.
+func pricingFromProducts(products []Product) map[string]*OTCPricing {
+	pricing := make(map[string]*OTCPricing)
 	for _, product := range products {
+		region := product.Region
+		if region == "" {
+			region = defaultProductRegion
+		}
+
 		var productPricing *OTCPricing
 		var key string
 		// if the product is a persistent volume, it has no osUnit and no vCpu
@@ -194,7 +228,7 @@ func (otc *OTC) DownloadPricingData() error {
 					Price: strings.Split(strings.ReplaceAll(product.PriceAmount, ",", "."), " ")[0],
 				},
 			}
-			key = ClusterRegion + "," + productPricing.PVAttributes.Type
+			key = region + "," + productPricing.PVAttributes.Type
 		} else {
 			// else it must be a node
 			adjustedOS := kubernetesOSTypes[product.OsUnit]
@@ -207,23 +241,21 @@ func (otc *OTC) DownloadPricingData() error {
 					VCPU:  product.VCpu,
 				},
 			}
-			key = ClusterRegion + "," + productPricing.NodeAttributes.Type + "," + productPricing.NodeAttributes.OS
+			key = region + "," + productPricing.NodeAttributes.Type + "," + productPricing.NodeAttributes.OS
+			if adjustedOS == "linux" && product.OsUnit != openLinuxOS {
+				if _, ok := pricing[key]; ok {
+					continue
+				}
+			}
 		}
 
 		// create a key similiar to the ones created with otcKey.Features()
 		// so that the pricing data can be fetched using an otcKey
 		log.Info("product \"" + key + "\" found")
 
-		otc.Pricing[key] = productPricing
-		otc.ValidPricingKeys[key] = true
+		pricing[key] = productPricing
 	}
-
-	// debug the whole pricing
-	log.Debugf("OTC Pricing Data: %v", otc.Pricing)
-
-	// exit
-
-	return nil
+	return pricing
 }
 
 func (otc *OTC) NetworkPricing() (*models.Network, error) {
@@ -388,9 +420,16 @@ func (otc *OTC) PVPricing(pvk models.PVKey) (*models.PV, error) {
 	pricing, ok := otc.Pricing[pvk.Features()]
 	log.Info("looking for persistent volume pricing for features \"" + pvk.Features() + "\"")
 	if !ok {
+		// Storage classes are usually not named after an OTC volume type, so
+		// fall back to the SSD price of the volume's own region, then of eu-de.
+		region, _, _ := strings.Cut(pvk.Features(), ",")
+		fallback := region + ",vss.ssd"
+		if _, found := otc.Pricing[fallback]; !found {
+			fallback = defaultProductRegion + ",vss.ssd"
+		}
 		log.Info("Persistent Volume pricing not found for features \"" + pvk.Features() + "\"")
-		log.Info("continuing with pricing for \"eu-de,vss.ssd\"")
-		pricing, ok = otc.Pricing["eu-de,vss.ssd"]
+		log.Info("continuing with pricing for \"" + fallback + "\"")
+		pricing, ok = otc.Pricing[fallback]
 		if !ok {
 			log.Errorf("something went wrong, the DownloadPricing method probably didn't execute correctly")
 			return &models.PV{}, nil
