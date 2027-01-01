@@ -833,6 +833,65 @@ func TestCollector_CombineMetrics_DerivesCachedTokens(t *testing.T) {
 	if !floatEq(m.EffectiveInputTokens, 12) {
 		t.Errorf("EffectiveInputTokens want 12 got %f", m.EffectiveInputTokens)
 	}
+	if !m.AllocationJoined {
+		t.Error("AllocationJoined want true when allocation costs match the model key")
+	}
+}
+
+// TestCollector_CombineMetrics_AllocationJoinFailed verifies that token metrics
+// with no matching allocation leave AllocationJoined false, including when the
+// model label is missing or does not match vLLM model_name.
+func TestCollector_CombineMetrics_AllocationJoinFailed(t *testing.T) {
+	cfg := baseConfig()
+	c := &Collector{config: cfg}
+	now := time.Now()
+
+	results := c.combineMetrics(
+		map[string]*allocationResult{},
+		map[string]float64{"llama-3:llm-prod": 20},
+		map[string]float64{"llama-3:llm-prod": 10},
+		map[string]float64{}, map[string]float64{}, map[string]float64{},
+		map[string]*cacheConfig{},
+		now.Add(-1*time.Hour), now,
+	)
+	if len(results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(results))
+	}
+	m := results[0]
+	if m.AllocationJoined {
+		t.Error("AllocationJoined want false when no allocation matched the model key")
+	}
+	if m.AllocationTotalCost != 0 || m.UsageTotalCost != 0 {
+		t.Errorf("unjoined costs want 0, got alloc=%f usage=%f", m.AllocationTotalCost, m.UsageTotalCost)
+	}
+	if !floatEq(m.TotalTokens, 30) {
+		t.Errorf("TotalTokens want 30 got %f", m.TotalTokens)
+	}
+}
+
+// TestCollector_CombineMetrics_JoinedZeroCost verifies that a matching
+// allocation with measured $0 cost is still marked as joined.
+func TestCollector_CombineMetrics_JoinedZeroCost(t *testing.T) {
+	cfg := baseConfig()
+	c := &Collector{config: cfg}
+	now := time.Now()
+
+	results := c.combineMetrics(
+		map[string]*allocationResult{
+			"llama-3:llm-prod": {allocationTotalCost: 0, usageTotalCost: 0, namespace: "llm-prod"},
+		},
+		map[string]float64{"llama-3:llm-prod": 20},
+		map[string]float64{"llama-3:llm-prod": 10},
+		map[string]float64{}, map[string]float64{}, map[string]float64{},
+		map[string]*cacheConfig{},
+		now.Add(-1*time.Hour), now,
+	)
+	if len(results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(results))
+	}
+	if !results[0].AllocationJoined {
+		t.Error("AllocationJoined want true when allocation matched, even if cost is $0")
+	}
 }
 
 // TestCollector_CombineMetrics_NoCacheHits_FallsBackToPromptTokens verifies that

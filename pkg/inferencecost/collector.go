@@ -590,6 +590,7 @@ func (c *Collector) combineMetrics(
 		ic.Window.End = end
 
 		if ar, ok := allocCosts[key]; ok {
+			ic.AllocationJoined = true
 			ic.AllocationTotalCost = ar.allocationTotalCost
 			ic.UsageTotalCost = ar.usageTotalCost
 			ic.Properties.Cluster = ar.cluster

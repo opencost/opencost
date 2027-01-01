@@ -5,11 +5,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+const costStatusJoinFailed = "join_failed"
+
 // Exporter registers and emits the llm_* Prometheus metrics.
 type Exporter struct {
 	totalCost            *prometheus.GaugeVec
 	costPerMillionTokens *prometheus.GaugeVec
 	cacheSavingsFraction *prometheus.GaugeVec
+	costStatus           *prometheus.GaugeVec
 }
 
 // NewExporter creates an Exporter with all gauge vectors initialised.
@@ -48,6 +51,14 @@ func NewExporter() *Exporter {
 			},
 			[]string{"model_name", "model_version", "namespace", "workload_type"},
 		),
+		costStatus: prometheus.NewGaugeVec(
+			prometheus.GaugeOpts{
+				Name: "llm_inference_cost_status",
+				Help: "Set to 1 when inference cost could not be resolved for the given reason. " +
+					"reason=join_failed means the allocation join failed (model label missing or different from vLLM model_name), so cost is unknown rather than $0.",
+			},
+			[]string{"model_name", "model_version", "namespace", "workload_type", "reason"},
+		),
 	}
 }
 
@@ -58,6 +69,7 @@ func (e *Exporter) Register() error {
 		e.totalCost,
 		e.costPerMillionTokens,
 		e.cacheSavingsFraction,
+		e.costStatus,
 	} {
 		if err := prometheus.Register(c); err != nil {
 			return err
@@ -72,6 +84,7 @@ func (e *Exporter) Export(metrics []*InferenceCost) {
 	e.totalCost.Reset()
 	e.costPerMillionTokens.Reset()
 	e.cacheSavingsFraction.Reset()
+	e.costStatus.Reset()
 
 	for _, m := range metrics {
 		version := m.Properties.ModelVersion
@@ -94,38 +107,50 @@ func (e *Exporter) Export(metrics []*InferenceCost) {
 			continue
 		}
 
-		for _, basis := range []CostBasis{CostBasisUsage, CostBasisAllocation} {
-			basisStr := string(basis)
+		if !m.AllocationJoined {
+			// Cost is unknown when the allocation join failed. Exporting $0 would
+			// make the model look free and prevent cost alerts from firing.
+			log.Warnf("InferenceCost: allocation join failed for model=%s ns=%s; omitting cost metrics (cost is unknown, not $0)",
+				m.Properties.ModelName, m.Properties.Namespace)
+			e.costStatus.WithLabelValues(
+				m.Properties.ModelName, version, m.Properties.Namespace, workloadType, costStatusJoinFailed,
+			).Set(1)
+		} else {
+			for _, basis := range []CostBasis{CostBasisUsage, CostBasisAllocation} {
+				basisStr := string(basis)
 
-			// Normalize total cost to hourly rate: totalCost / windowHours
-			hourlyCost := totalCostForBasis(m, basis) / windowHours
-			e.totalCost.WithLabelValues(
-				m.Properties.ModelName, version, m.Properties.Namespace, basisStr, workloadType,
-			).Set(hourlyCost)
+				// Normalize total cost to hourly rate: totalCost / windowHours
+				hourlyCost := totalCostForBasis(m, basis) / windowHours
+				e.totalCost.WithLabelValues(
+					m.Properties.ModelName, version, m.Properties.Namespace, basisStr, workloadType,
+				).Set(hourlyCost)
 
-			// Blended cost (no phase label)
-			e.costPerMillionTokens.WithLabelValues(
-				m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "", "", workloadType,
-			).Set(m.CostPerMillionTokens[basis])
+				// Blended cost (no phase label)
+				e.costPerMillionTokens.WithLabelValues(
+					m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "", "", workloadType,
+				).Set(m.CostPerMillionTokens[basis])
 
-			// Input cost (phase=prompt)
-			e.costPerMillionTokens.WithLabelValues(
-				m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "prompt", method, workloadType,
-			).Set(m.InputCostPerMillionTokens[basis])
+				// Input cost (phase=prompt)
+				e.costPerMillionTokens.WithLabelValues(
+					m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "prompt", method, workloadType,
+				).Set(m.InputCostPerMillionTokens[basis])
 
-			// Output cost (phase=generation)
-			e.costPerMillionTokens.WithLabelValues(
-				m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "generation", method, workloadType,
-			).Set(m.OutputCostPerMillionTokens[basis])
+				// Output cost (phase=generation)
+				e.costPerMillionTokens.WithLabelValues(
+					m.Properties.ModelName, version, m.Properties.Namespace, basisStr, "generation", method, workloadType,
+				).Set(m.OutputCostPerMillionTokens[basis])
+			}
 		}
 
 		e.cacheSavingsFraction.WithLabelValues(
 			m.Properties.ModelName, version, m.Properties.Namespace, workloadType,
 		).Set(m.CacheSavingsFraction)
 
-		log.Debugf("InferenceCost: exported model=%s ns=%s alloc_total=$%.4f usage_total=$%.4f method=%s workload_type=%s",
-			m.Properties.ModelName, m.Properties.Namespace,
-			m.AllocationTotalCost, m.UsageTotalCost, method, workloadType)
+		if m.AllocationJoined {
+			log.Debugf("InferenceCost: exported model=%s ns=%s alloc_total=$%.4f usage_total=$%.4f method=%s workload_type=%s",
+				m.Properties.ModelName, m.Properties.Namespace,
+				m.AllocationTotalCost, m.UsageTotalCost, method, workloadType)
+		}
 	}
 }
 
