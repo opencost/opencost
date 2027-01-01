@@ -620,3 +620,46 @@ func TestGetNetworkCost_NATGatewayMisalignedVectors(t *testing.T) {
 		t.Errorf("expected third vector cost %f, got %f", expectedThird, result[2].Value)
 	}
 }
+
+func TestGetNetworkCost_MergesByTimestamp(t *testing.T) {
+	usage := &NetworkUsageData{
+		ClusterID: "cluster1",
+		PodName:   "pod1",
+		Namespace: "ns1",
+		NetworkZoneEgress: []*util.Vector{
+			{Value: 10.0, Timestamp: 2000},
+		},
+		NetworkNatGatewayEgress: []*util.Vector{
+			{Value: 5.0, Timestamp: 1000},
+			{Value: 20.0, Timestamp: 2000},
+		},
+	}
+
+	provider := &mockProvider{
+		network: &models.Network{
+			ZoneNetworkEgressCost: 0.01,
+			NatGatewayEgressCost:  0.05,
+		},
+	}
+
+	result, err := GetNetworkCost(usage, provider)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result) != 2 {
+		t.Fatalf("expected 2 vectors, got %d", len(result))
+	}
+
+	expected := []util.Vector{
+		{Timestamp: 1000, Value: 5.0 * 0.05},
+		{Timestamp: 2000, Value: 10.0*0.01 + 20.0*0.05},
+	}
+	for i, exp := range expected {
+		if result[i].Timestamp != exp.Timestamp {
+			t.Errorf("index %d: expected timestamp %v, got %v", i, exp.Timestamp, result[i].Timestamp)
+		}
+		if diff := result[i].Value - exp.Value; diff > 1e-9 || diff < -1e-9 {
+			t.Errorf("index %d (ts=%v): expected cost %v, got %v", i, exp.Timestamp, exp.Value, result[i].Value)
+		}
+	}
+}
