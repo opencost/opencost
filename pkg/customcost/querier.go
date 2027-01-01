@@ -23,7 +23,13 @@ func GetCustomCostWindowAccumulation(window opencost.Window, accumulate opencost
 			return opencost.Window{}, opencost.AccumulateOptionNone, fmt.Errorf("failed to determine custom cost accumulation option: %v", err)
 		}
 	}
-	window, err = window.GetAccumulateWindow(accumulate)
+	// "all" leaves the window unrounded, but the repositories are keyed by the
+	// start of each day, so query whole days.
+	rounding := accumulate
+	if rounding == opencost.AccumulateOptionAll {
+		rounding = opencost.AccumulateOptionDay
+	}
+	window, err = window.GetAccumulateWindow(rounding)
 	if err != nil {
 		return opencost.Window{}, opencost.AccumulateOptionNone, fmt.Errorf("failed to determine custom cost accumulation option: %v", err)
 	}

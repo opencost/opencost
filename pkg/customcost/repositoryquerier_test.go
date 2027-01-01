@@ -1,9 +1,13 @@
 package customcost
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/opencost/opencost/core/pkg/model/pb"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 )
@@ -76,5 +80,50 @@ func TestGetCustomCostAccumulateOption(t *testing.T) {
 				t.Errorf("GetAccumulateOption() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRepositoryQuerierAccumulateAllUnalignedWindow(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	daily := NewMemoryRepository()
+	for i := range 3 {
+		start := day.AddDate(0, 0, i)
+		err := daily.Put(&pb.CustomCostResponse{
+			Domain: "datadog",
+			Start:  timestamppb.New(start),
+			End:    timestamppb.New(start.AddDate(0, 0, 1)),
+			Costs:  []*pb.CustomCost{{Id: "a", BilledCost: 10}},
+		})
+		if err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+	}
+	querier := NewRepositoryQuerier(NewMemoryRepository(), daily, time.Hour, timeutil.Day)
+	start, end := day.Add(12*time.Hour), day.AddDate(0, 0, 3)
+
+	total, err := querier.QueryTotal(context.Background(), CostTotalRequest{
+		Start:      start,
+		End:        end,
+		Accumulate: opencost.AccumulateOptionAll,
+		CostType:   CostTypeBlended,
+	})
+	if err != nil {
+		t.Fatalf("QueryTotal() error = %v", err)
+	}
+	if total.TotalCost != 30 {
+		t.Errorf("QueryTotal() total cost = %v, want 30", total.TotalCost)
+	}
+
+	series, err := querier.QueryTimeseries(context.Background(), CostTimeseriesRequest{
+		Start:      start,
+		End:        end,
+		Accumulate: opencost.AccumulateOptionAll,
+		CostType:   CostTypeBlended,
+	})
+	if err != nil {
+		t.Fatalf("QueryTimeseries() error = %v", err)
+	}
+	if len(series.Timeseries) != 1 || series.Timeseries[0].TotalCost != 30 {
+		t.Errorf("QueryTimeseries() = %v, want one entry with total cost 30", series.Timeseries)
 	}
 }
