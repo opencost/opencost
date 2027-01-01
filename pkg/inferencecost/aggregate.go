@@ -26,9 +26,10 @@ var supportedAggregateProperties = map[string]bool{
 // not in supportedAggregateProperties.
 func aggKey(props InferenceCostAPIProperties, aggregateBy []string) (string, error) {
 	if len(aggregateBy) == 0 {
-		// Use "model:namespace" as the natural key. ":" cannot appear in
-		// Kubernetes label values or namespace names, so this is unambiguous
-		// even when the model name contains "/" (e.g. "org/model").
+		// Use "model:namespace" as the natural key. ":" cannot appear in a
+		// namespace name, so the last ":" always separates the two and the
+		// key is unambiguous even when the model name contains "/" or ":"
+		// (e.g. "org/model", "org/model:fp8").
 		ns := props.Namespace
 		if ns == "" {
 			ns = opencost.UnallocatedSuffix

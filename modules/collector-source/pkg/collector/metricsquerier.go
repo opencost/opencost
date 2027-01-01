@@ -825,3 +825,12 @@ func (c *collectorMetricsQuerier) QueryInferenceCacheConfig(t time.Time) *source
 	}
 	return source.NewFuture(decoder, ch)
 }
+
+func (c *collectorMetricsQuerier) QueryInferencePodModels(start, end time.Time) *source.Future[source.InferencePodModelResult] {
+	ch := make(source.QueryResultsChan, 1)
+	ch <- &source.QueryResults{
+		Query: "QueryInferencePodModels",
+		Error: fmt.Errorf("inference metrics not supported by collector source"),
+	}
+	return source.NewFuture(source.DecodeInferencePodModelResult, ch)
+}

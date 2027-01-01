@@ -138,6 +138,13 @@ type Config struct {
 	// model_name metric label. Used to aggregate allocation costs by model.
 	ModelLabel string
 
+	// ModelSource selects where a pod's model identity comes from:
+	// ModelSourceLabel (default, also used for an empty value) reads ModelLabel
+	// only; ModelSourceK8sAIBOM reads the aibom_pod_info series and falls back
+	// to ModelLabel for pods that have no such series.
+	// Configurable via INFERENCE_MODEL_SOURCE environment variable.
+	ModelSource string
+
 	// SharedInfraLabel and SharedInfraLabelValue identify shared inference
 	// infrastructure pods (EPP, gateway) that lack ModelLabel.
 	SharedInfraLabel      string
@@ -171,6 +178,7 @@ func DefaultConfig() *Config {
 		CollectionInterval:        getCollectionInterval(),
 		Enabled:                   isInferenceCostEnabled(),
 		ModelLabel:                getModelLabel(),
+		ModelSource:               parseModelSource(getModelSource()),
 		SharedInfraLabel:          getSharedInfraLabel(),
 		SharedInfraLabelValue:     getSharedInfraLabelValue(),
 		AllocationMode:            AllocationModeComputeTime,

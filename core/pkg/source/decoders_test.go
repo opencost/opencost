@@ -176,3 +176,46 @@ func TestDecodeInferenceCacheConfigResult(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeInferencePodModelResult(t *testing.T) {
+	cases := []struct {
+		name     string
+		metric   map[string]any
+		expected InferencePodModelResult
+	}{
+		{
+			name: "served model set",
+			metric: map[string]any{
+				"namespace": "llm", "pod": "vllm-0", "workload_kind": "Deployment", "workload_name": "vllm",
+				"runtime": "vllm", "model": "meta-llama/Llama-3.1-8B-Instruct", "served_model": "llama-3",
+			},
+			expected: InferencePodModelResult{Namespace: "llm", Pod: "vllm-0", Model: "meta-llama/Llama-3.1-8B-Instruct", ServedModel: "llama-3"},
+		},
+		{
+			name:     "served model label absent",
+			metric:   map[string]any{"namespace": "llm", "pod": "vllm-0", "model": "google/gemma-3-4b-it"},
+			expected: InferencePodModelResult{Namespace: "llm", Pod: "vllm-0", Model: "google/gemma-3-4b-it"},
+		},
+		{
+			name:     "cluster label present",
+			metric:   map[string]any{"cluster_id": "cluster-two", "namespace": "llm", "pod": "vllm-0", "model": "google/gemma-3-4b-it"},
+			expected: InferencePodModelResult{Cluster: "cluster-two", Namespace: "llm", Pod: "vllm-0", Model: "google/gemma-3-4b-it"},
+		},
+		{
+			name:     "no model identity",
+			metric:   map[string]any{"namespace": "llm", "pod": "vllm-0"},
+			expected: InferencePodModelResult{Namespace: "llm", Pod: "vllm-0"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := NewQueryResult(tc.metric, vecs(1), nil)
+
+			decoded := DecodeInferencePodModelResult(result)
+
+			require.NotNil(t, decoded)
+			require.Equal(t, tc.expected, *decoded)
+		})
+	}
+}
