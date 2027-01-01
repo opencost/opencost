@@ -1406,6 +1406,42 @@ func TestComputeEfficiencyMetric_OtherCostsPreserved(t *testing.T) {
 	assert.InDelta(t, expectedRecommendedTotal, result.RecommendedCost, 0.01)
 }
 
+func TestComputeEfficiencyMetric_KeepsEveryCostItDoesNotResize(t *testing.T) {
+	now := time.Now()
+	// Usage equals the request and the buffer is 1, so the recommendation is the
+	// current request: CPU and RAM cost stay the same, and nothing is saved.
+	alloc := &opencost.Allocation{
+		Name:                       "ingress-nginx",
+		Start:                      now.Add(-24 * time.Hour),
+		End:                        now,
+		CPUCoreUsageAverage:        1.0,
+		RAMBytesUsageAverage:       1.0e9,
+		CPUCoreRequestAverage:      1.0,
+		RAMBytesRequestAverage:     1.0e9,
+		CPUCoreHours:               24.0,
+		RAMByteHours:               24.0e9,
+		CPUCost:                    10.0,
+		RAMCost:                    5.0,
+		GPUCost:                    1.0,
+		GPUCostAdjustment:          0.1,
+		NetworkCost:                2.0,
+		NetworkCostAdjustment:      0.2,
+		LoadBalancerCost:           3.0,
+		LoadBalancerCostAdjustment: 0.3,
+		PVCostAdjustment:           0.4,
+		SharedCost:                 1.0,
+		ExternalCost:               1.0,
+	}
+
+	result := computeEfficiencyMetric(alloc, 1.0)
+
+	require.NotNil(t, result)
+	assert.InDelta(t, alloc.TotalCost(), result.CurrentTotalCost, 1e-9)
+	assert.InDelta(t, alloc.TotalCost(), result.RecommendedCost, 1e-9)
+	assert.InDelta(t, 0.0, result.CostSavings, 1e-9)
+	assert.InDelta(t, 0.0, result.CostSavingsPercent, 1e-9)
+}
+
 func TestComputeEfficiencyMetric_UsesUsageNotAllocation(t *testing.T) {
 	now := time.Now()
 	// CPUCoreHours/RAMByteHours are allocated amounts, max(request, usage),
