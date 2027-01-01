@@ -172,7 +172,7 @@ func getReadyNodes(cache clustercache.ClusterCache) []*clustercache.Node {
 	var readyNodes []*clustercache.Node
 	for _, n := range nodes {
 		nc := getNodeCondition(&n.Status, v1.NodeReady)
-		if nc != nil && nc.Type == v1.NodeReady {
+		if nc != nil && nc.Status == v1.ConditionTrue {
 			readyNodes = append(readyNodes, n)
 		}
 	}
