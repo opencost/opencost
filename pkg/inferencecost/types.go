@@ -70,6 +70,10 @@ type InferenceCost struct {
 	AllocationTotalCost float64
 	// UsageTotalCost = actual_usage×price only; does not reconcile to bill.
 	UsageTotalCost float64
+	// AllocationJoined is true when this model/namespace matched an allocation
+	// result. False means the join failed (missing or mismatched model label)
+	// and the cost fields are unknown, not a measured $0.
+	AllocationJoined bool
 
 	// Token counts from vLLM Prometheus metrics.
 	PromptTokens     float64

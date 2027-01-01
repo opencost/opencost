@@ -68,6 +68,8 @@ Note: `pod`, `controller`, `controller_kind`, `container`, `workload_type` aggre
 
 This is an instantaneous hourly rate ($/hour), not a cumulative counter.
 
+The series is omitted when the allocation join fails (see [Labeling Requirements](#labeling-requirements)). A missing series means the cost is unknown, not `$0`. Failed joins are reported by [`llm_inference_cost_status`](#llm_inference_cost_status).
+
 ```promql
 # Current hourly cost for a model
 llm_total_hourly_cost{model_name="Qwen/Qwen3-32B", cost_basis="allocation"}
@@ -101,7 +103,9 @@ The `allocation_method` label (present only when `phase` is set) indicates how t
 | `compute_time` | Cost split proportionally by vLLM prefill/decode time. KV cache utilization is reported separately in `llm_cache_savings_fraction`. |
 | `prefix_caching_off` | Same time-based split but prefix caching is explicitly disabled on the vLLM instance — `llm_cache_savings_fraction` will be zero by configuration. |
 | `multiplier` | Fixed output/input cost ratio (vLLM timing metrics unavailable; default ratio 2.5×). |
-| *(empty)* | No tokens processed or total cost is zero (allocation join failed — see [Labeling Requirements](#labeling-requirements)). |
+| *(empty)* | No tokens processed or total cost is zero. |
+
+When the allocation join fails, `llm_cost_per_million_tokens` is omitted rather than exported as `$0`. See [Labeling Requirements](#labeling-requirements) and [`llm_inference_cost_status`](#llm_inference_cost_status).
 
 ```promql
 # Current blended cost per 1M tokens
@@ -155,6 +159,21 @@ avg_over_time(llm_cache_savings_fraction{model_name="Qwen/Qwen3-32B"}[24h])
 
 # Compare cache utilization across all models
 sort_desc(llm_cache_savings_fraction)
+```
+
+### `llm_inference_cost_status`
+
+**Set to `1` when inference cost could not be resolved.** The series is present only for unresolved models.
+
+**Labels:** `model_name`, `model_version`, `namespace`, `workload_type`, `reason`
+
+| `reason` | Meaning |
+|----------|---------|
+| `join_failed` | Token metrics were found, but no matching allocation was joined. The pod model label is missing or does not match vLLM `model_name`. Cost is unknown, so `llm_total_hourly_cost` and `llm_cost_per_million_tokens` are omitted. |
+
+```promql
+# Models whose allocation join failed
+llm_inference_cost_status{reason="join_failed"} == 1
 ```
 
 ### Example Alerting Rule
@@ -278,7 +297,7 @@ metadata:
 
 `--served-model-name` controls the exact string vLLM uses as the `model_name` label in Prometheus metrics. Set the pod label to that same value. If `--served-model-name` is not set, vLLM uses the fully-qualified `--model` path (e.g. `Qwen/Qwen3-32B`) as `model_name`, so the pod label must match that instead.
 
-If this label is missing or the value differs from `model_name` in vLLM metrics, the allocation join fails: **token counts will appear in the API response but all cost fields will be zero** and `allocationMethod` will be empty.
+If this label is missing or the value differs from `model_name` in vLLM metrics, the allocation join fails: **token counts will appear in the API response but all cost fields will be zero** and `allocationMethod` will be empty. Prometheus omits `llm_total_hourly_cost` and `llm_cost_per_million_tokens` for that model so dashboards do not treat the unknown cost as `$0`, and sets `llm_inference_cost_status{reason="join_failed"}` to `1`.
 
 OpenCost attempts to reconcile fully-qualified model names (e.g. `org/model`) against short names (`model`) automatically, but the namespace must always match exactly.
 
@@ -402,6 +421,8 @@ kubectl exec -n <namespace> <vllm-pod> -- curl -s localhost:8000/metrics | grep 
 ### Metrics show zero cost / `allocationMethod` is empty
 
 This means the allocation join failed — token data was found in Prometheus but no matching pod cost was found in the allocation layer. See [Labeling Requirements](#labeling-requirements).
+
+On the Prometheus exporter, a failed join omits `llm_total_hourly_cost` and `llm_cost_per_million_tokens` instead of publishing `$0`. Check `llm_inference_cost_status{reason="join_failed"}` and the OpenCost warning `allocation join failed`. The REST API still returns token counts with cost fields set to zero.
 
 Quick diagnosis:
 ```bash
