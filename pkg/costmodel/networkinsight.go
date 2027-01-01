@@ -33,14 +33,17 @@ func (cm *CostModel) ComputeNetworkInsights(start, end time.Time) (*opencost.Net
 			duration = cm.BatchDuration
 		}
 		e = s.Add(duration)
-		nis, err := cm.GetNetworkInsightSet(start, end)
+		nis, err := cm.GetNetworkInsightSet(s, e)
 		if err != nil {
 			return &opencost.NetworkInsightSet{}, fmt.Errorf("error computing network insight for %s: %v", window.String(), err)
 		}
-		totalNis.Accumulate(nis, []opencost.NetworkInsightProperty{})
+		totalNis, err = totalNis.Accumulate(nis, []opencost.NetworkInsightProperty{})
+		if err != nil {
+			return &opencost.NetworkInsightSet{}, fmt.Errorf("error accumulating network insight for %s: %v", window.String(), err)
+		}
 		s = e
 	}
-	return totalNis, fmt.Errorf("unable to query data source for large duration")
+	return totalNis, nil
 }
 
 func (cm *CostModel) GetNetworkInsightSet(start, end time.Time) (*opencost.NetworkInsightSet, error) {
@@ -120,16 +123,26 @@ func applyNetworkCosts(
 	networkType opencost.NetworkTrafficType,
 	trafficType opencost.NetworkTrafficDirection,
 ) error {
-	var cost float64
+	var defaultCost float64
+	hasDefault := false
+	costByCluster := make(map[string]float64, len(resNetworkCostPerGiB))
 	// All ingress cost are comming out empty at the moment?
 	// do we charge at all here?
-	if len(resNetworkCostPerGiB) == 0 {
-		cost = 0
-	} else {
-		cost = resNetworkCostPerGiB[0].Data[0].Value
+	for _, p := range resNetworkCostPerGiB {
+		if len(p.Data) == 0 {
+			continue
+		}
+		if !hasDefault {
+			defaultCost = p.Data[0].Value
+			hasDefault = true
+		}
+		costByCluster[p.Cluster] = p.Data[0].Value
 	}
 
 	for _, res := range resNetworkGiB {
+		if len(res.Data) == 0 {
+			continue
+		}
 		gib := res.Data[0].Value
 		// dont really care about bytes <=0
 		if gib <= 0 {
@@ -139,6 +152,10 @@ func applyNetworkCosts(
 		cluster := res.Cluster
 		if cluster == "" {
 			cluster = coreenv.GetClusterID()
+		}
+		cost := defaultCost
+		if c, ok := costByCluster[cluster]; ok {
+			cost = c
 		}
 		namespace := res.Namespace
 		pod := res.Pod
