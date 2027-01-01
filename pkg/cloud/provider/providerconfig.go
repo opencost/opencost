@@ -67,6 +67,7 @@ func (pc *ProviderConfig) onConfigFileUpdated(changeType config.ChangeType, data
 			customPricing = DefaultPricing()
 		}
 
+		warnOnConfigFileCredentials(pc.configFile.Path(), customPricing)
 		pc.customPricing = updateDefaultsOnEmpty(customPricing)
 	}
 }
@@ -130,6 +131,7 @@ func (pc *ProviderConfig) loadConfig(writeIfNotExists bool) (*models.CustomPrici
 		return DefaultPricing(), err
 	}
 
+	warnOnConfigFileCredentials(pc.configFile.Path(), &customPricing)
 	pc.customPricing = updateDefaultsOnEmpty(&customPricing)
 
 	return pc.customPricing, nil
@@ -292,6 +294,7 @@ func ReturnPricingFromConfigs(filename string) (*models.CustomPricing, error) {
 	if err != nil {
 		return &models.CustomPricing{}, fmt.Errorf("ReturnPricingFromConfigs: unable to open file %s with err: %v", providerConfigFile, err)
 	}
+	warnOnConfigFileCredentials(providerConfigFile, defaultPricing)
 	return updateDefaultsOnEmpty(defaultPricing), nil
 }
 
