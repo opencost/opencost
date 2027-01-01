@@ -445,7 +445,7 @@ func reconcileTokenKeys(tokens map[string]float64, allocCosts map[string]*alloca
 			}
 		}
 
-		out[k] = v
+		out[k] += v
 	}
 	return out, remappedKeys
 }
@@ -458,9 +458,14 @@ func reconcileCacheConfigKeys(configs map[string]*cacheConfig, allocCosts map[st
 		modelName, namespace := parseKey(allocKey)
 		shortName := canonicalModelName(modelName)
 		shortKey := modelNamespaceKey(shortName, namespace)
-		if _, exists := shortIndex[shortKey]; !exists {
-			shortIndex[shortKey] = allocKey
+
+		if existing, found := shortIndex[shortKey]; found {
+			existingModelName, _ := parseKey(existing)
+			if existingModelName == shortName {
+				continue
+			}
 		}
+		shortIndex[shortKey] = allocKey
 	}
 
 	out := make(map[string]*cacheConfig, len(configs))
@@ -474,7 +479,9 @@ func reconcileCacheConfigKeys(configs map[string]*cacheConfig, allocCosts map[st
 		if allocKey, found := shortIndex[shortKey]; found {
 			if k != allocKey {
 				log.Warnf("InferenceCost: remapping cache config key %q → %q (model-name mismatch with allocation label)", k, allocKey)
-				out[allocKey] = v
+				if _, hasExact := configs[allocKey]; !hasExact {
+					out[allocKey] = v
+				}
 				remappedKeys[k] = struct{}{}
 				continue
 			}

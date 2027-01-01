@@ -990,6 +990,60 @@ func TestReconcileTokenKeys_NoMismatch(t *testing.T) {
 	}
 }
 
+// TestReconcileTokenKeys_MixedExactAndRemappedDeterministic guards against
+// map-iteration-order data loss when both an exact-match key and an
+// org-prefixed key targeting the same allocation key coexist in tokens.
+func TestReconcileTokenKeys_MixedExactAndRemappedDeterministic(t *testing.T) {
+	allocCosts := map[string]*allocationResult{
+		"MiniMax-M2.7:llm-d-pic": {allocationTotalCost: 100.0, namespace: "llm-d-pic"},
+	}
+	tokens := map[string]float64{
+		"MiniMaxAI/MiniMax-M2.7:llm-d-pic": 4000.0,
+		"MiniMax-M2.7:llm-d-pic":           1000.0,
+	}
+
+	for i := 0; i < 100; i++ {
+		out, remappedKeys := reconcileTokenKeys(tokens, allocCosts)
+		if v, ok := out["MiniMax-M2.7:llm-d-pic"]; !ok || !floatEq(v, 5000.0) {
+			t.Fatalf("iteration %d: MiniMax-M2.7:llm-d-pic want 5000.0, got %v (ok=%v)", i, v, ok)
+		}
+		if len(out) != 1 {
+			t.Fatalf("iteration %d: expected 1 reconciled entry, got %d", i, len(out))
+		}
+		if _, ok := remappedKeys["MiniMaxAI/MiniMax-M2.7:llm-d-pic"]; !ok {
+			t.Fatalf("iteration %d: expected org-prefixed key to be recorded in remappedKeys", i)
+		}
+	}
+}
+
+// TestReconcileCacheConfigKeys_ExactKeyWinsDeterministically verifies that
+// reconcileCacheConfigKeys prefers the short-name allocation key in shortIndex
+// and never lets a remapped org-prefixed entry overwrite an exact-match entry.
+func TestReconcileCacheConfigKeys_ExactKeyWinsDeterministically(t *testing.T) {
+	allocCosts := map[string]*allocationResult{
+		"MiniMax-M2.7:llm-d-pic":           {allocationTotalCost: 100.0, namespace: "llm-d-pic"},
+		"other-org/MiniMax-M2.7:llm-d-pic": {allocationTotalCost: 50.0, namespace: "llm-d-pic"},
+	}
+	configs := map[string]*cacheConfig{
+		"MiniMax-M2.7:llm-d-pic":           {prefixCachingEnabled: true},
+		"MiniMaxAI/MiniMax-M2.7:llm-d-pic": {prefixCachingEnabled: false},
+	}
+
+	for i := 0; i < 100; i++ {
+		out, remappedKeys := reconcileCacheConfigKeys(configs, allocCosts)
+		cfg, ok := out["MiniMax-M2.7:llm-d-pic"]
+		if !ok || cfg == nil || !cfg.prefixCachingEnabled {
+			t.Fatalf("iteration %d: expected exact-match cacheConfig (enabled=true) to win, got %+v (ok=%v)", i, cfg, ok)
+		}
+		if len(out) != 1 {
+			t.Fatalf("iteration %d: expected 1 reconciled entry, got %d", i, len(out))
+		}
+		if _, ok := remappedKeys["MiniMaxAI/MiniMax-M2.7:llm-d-pic"]; !ok {
+			t.Fatalf("iteration %d: expected org-prefixed key to be recorded in remappedKeys", i)
+		}
+	}
+}
+
 // TestCollector_CollectMetrics_EmptyMetrics ensures that CollectMetrics
 // handles empty metrics gracefully (returns empty results, not an error).
 func TestCollector_CollectMetrics_EmptyMetrics(t *testing.T) {
