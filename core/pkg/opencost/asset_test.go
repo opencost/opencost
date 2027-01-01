@@ -613,6 +613,34 @@ func TestNode_Clone(t *testing.T) {
 	}
 }
 
+func TestNodeResourceAverages(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		duration    time.Duration
+		hours, want float64
+	}{
+		{"no observations", 0, 0, 0},
+		{"no active minutes", 0, 1, 0},
+		{"partial hour", 30 * time.Minute, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := NewNode("node", "cluster", "id", start1, start1.Add(tc.duration), windows[0])
+			node.GPUHours = tc.hours
+			node.CPUCoreHours = 4 * tc.hours
+			node.RAMByteHours = 1024 * tc.hours
+			if got := node.GPUs(); got != tc.want {
+				t.Errorf("GPUs() = %v, want %v", got, tc.want)
+			}
+			if got := node.CPUCores(); got != 4*tc.want {
+				t.Errorf("CPUCores() = %v, want %v", got, 4*tc.want)
+			}
+			if got := node.RAMBytes(); got != 1024*tc.want {
+				t.Errorf("RAMBytes() = %v, want %v", got, 1024*tc.want)
+			}
+		})
+	}
+}
+
 func TestNode_MarshalJSON(t *testing.T) {
 	node := NewNode("node", "cluster", "providerID", *windows[0].start, *windows[0].end, windows[0])
 	node.SetLabels(AssetLabels{
