@@ -283,3 +283,154 @@ func Test_NetworkInsight_SetWithNetworkInsightProperty_WrongTypeDoesNotPanic(t *
 		t.Errorf("expected an unsupported property error, got %v", err)
 	}
 }
+
+func Test_NetworkInsightSet_Add_PreservesNonEmptyReceiver(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	details := make(NetworkDetailsSet)
+	d, _ := createMockNetworkDetail(1.5, 1024, mockCloudService1, NetworkTrafficDirectionEgress, NetworkTrafficTypeInternet)
+	details[d.Key()] = d
+	ni := createMockNetworkInsight(MockNetworkInsightImportantKeys{
+		Cluster:   mockCluster1,
+		Namespace: mockNamespace1,
+		Pod:       mockPod1,
+	}, details)
+
+	nis := NewNetworkInsightSet(start, end, ni)
+	empty := NewNetworkInsightSet(end, end.Add(time.Hour))
+	openEmpty := &NetworkInsightSet{NetworkInsights: map[string]*NetworkInsight{}, Window: NewWindow(nil, nil)}
+
+	for _, tc := range []struct {
+		name           string
+		recv           *NetworkInsightSet
+		that           *NetworkInsightSet
+		expectedWindow Window
+	}{
+		{"nil that", nis, nil, NewClosedWindow(start, end)},
+		{"empty that", nis, empty, NewClosedWindow(start, end.Add(time.Hour))},
+		{"empty receiver", empty, nis, NewClosedWindow(start, end.Add(time.Hour))},
+		{"empty open window that", nis, openEmpty, NewClosedWindow(start, end)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.recv.Add(tc.that, []NetworkInsightProperty{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got == nil || len(got.NetworkInsights) != 1 {
+				t.Fatalf("expected 1 insight preserved, got %+v", got)
+			}
+			if !got.Window.Equal(tc.expectedWindow) {
+				t.Fatalf("expected window %s, got %s", tc.expectedWindow, got.Window)
+			}
+		})
+	}
+}
+
+func Test_NetworkInsightSetRange_AccumulateByDay_OneDayRangeOfHourlySets(t *testing.T) {
+	dayStart := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	dayEnd := dayStart.Add(24 * time.Hour)
+	nisr := NewNetworkInsightSetRange(NewClosedWindow(dayStart, dayEnd))
+
+	for h := 0; h < 24; h++ {
+		ws := dayStart.Add(time.Duration(h) * time.Hour)
+		we := ws.Add(time.Hour)
+		if h == 0 {
+			details := make(NetworkDetailsSet)
+			d, _ := createMockNetworkDetail(1.0, 100, mockCloudService1, NetworkTrafficDirectionEgress, NetworkTrafficTypeInternet)
+			details[d.Key()] = d
+			ni := createMockNetworkInsight(MockNetworkInsightImportantKeys{
+				Cluster:   mockCluster1,
+				Namespace: mockNamespace1,
+				Pod:       mockPod1,
+			}, details)
+			nisr.Append(NewNetworkInsightSet(ws, we, ni))
+		} else {
+			nisr.Append(NewNetworkInsightSet(ws, we))
+		}
+	}
+
+	got, err := nisr.Accumulate(AccumulateOptionDay, []NetworkInsightProperty{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.NetworkInsightsSet) != 1 {
+		t.Fatalf("expected 1 daily set, got %d", len(got.NetworkInsightsSet))
+	}
+	if len(got.NetworkInsightsSet[0].NetworkInsights) != 1 {
+		t.Fatalf("expected 1 insight preserved across empty hours, got %d", len(got.NetworkInsightsSet[0].NetworkInsights))
+	}
+	expectedWindow := NewClosedWindow(dayStart, dayEnd)
+	if !got.NetworkInsightsSet[0].Window.Equal(expectedWindow) {
+		t.Fatalf("expected daily set window %s, got %s", expectedWindow, got.NetworkInsightsSet[0].Window)
+	}
+	if !got.Window.Equal(expectedWindow) {
+		t.Fatalf("expected range window %s, got %s", expectedWindow, got.Window)
+	}
+	weekly, err := got.Accumulate(AccumulateOptionWeek, []NetworkInsightProperty{})
+	if err != nil {
+		t.Fatalf("weekly accumulation failed on daily set: %v", err)
+	}
+	if len(weekly.NetworkInsightsSet) != 1 || !weekly.NetworkInsightsSet[0].Window.Equal(expectedWindow) {
+		t.Fatalf("unexpected weekly accumulation result: %+v", weekly)
+	}
+}
+
+func Test_NetworkInsightSet_Add_DoesNotMutateOperands(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mid := start.Add(time.Hour)
+	end := mid.Add(time.Hour)
+
+	makePodInsight := func(pod string, cost float64) *NetworkInsight {
+		details := make(NetworkDetailsSet)
+		d, _ := createMockNetworkDetail(cost, 100, mockCloudService1, NetworkTrafficDirectionEgress, NetworkTrafficTypeInternet)
+		details[d.Key()] = d
+		return createMockNetworkInsight(MockNetworkInsightImportantKeys{
+			Cluster:    mockCluster1,
+			Namespace:  mockNamespace1,
+			Controller: "deploy/app",
+			Pod:        pod,
+		}, details)
+	}
+
+	empty := NewNetworkInsightSet(start, mid)
+	twoPods := NewNetworkInsightSet(mid, end, makePodInsight("pod1", 1), makePodInsight("pod2", 1))
+
+	got, err := empty.Add(twoPods, []NetworkInsightProperty{NetworkInsightsCluster})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.NetworkInsights) != 1 {
+		t.Fatalf("expected 1 aggregated insight, got %d", len(got.NetworkInsights))
+	}
+	for _, agg := range got.NetworkInsights {
+		if agg.NetworkTotalCost != 2 {
+			t.Fatalf("expected aggregated cost 2, got %v", agg.NetworkTotalCost)
+		}
+		if agg.Pod != "" {
+			t.Fatalf("expected cleared pod name after cluster aggregation, got %q", agg.Pod)
+		}
+		if agg.Controller != "deploy/app" {
+			t.Fatalf("expected shared controller preserved, got %q", agg.Controller)
+		}
+	}
+	if !got.Window.Equal(NewClosedWindow(start, end)) {
+		t.Fatalf("expected merged window [%s, %s), got %s", start, end, got.Window)
+	}
+
+	if len(twoPods.NetworkInsights) != 2 {
+		t.Fatalf("expected original set to keep 2 insights, got %d", len(twoPods.NetworkInsights))
+	}
+	total := 0.0
+	for _, orig := range twoPods.NetworkInsights {
+		if orig.Pod != "pod1" && orig.Pod != "pod2" {
+			t.Fatalf("original insight pod name was mutated to %q", orig.Pod)
+		}
+		if orig.NetworkTotalCost != 1 {
+			t.Fatalf("original insight %s cost was mutated to %v", orig.Pod, orig.NetworkTotalCost)
+		}
+		total += orig.NetworkTotalCost
+	}
+	if total != 2 {
+		t.Fatalf("expected original set total 2, got %v", total)
+	}
+}

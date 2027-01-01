@@ -273,6 +273,7 @@ func (ni *NetworkInsight) Clone() *NetworkInsight {
 		Cluster:                ni.Cluster,
 		Namespace:              ni.Namespace,
 		Pod:                    ni.Pod,
+		Controller:             ni.Controller,
 		Node:                   ni.Node,
 		Labels:                 ni.Labels,
 		Region:                 ni.Region,
@@ -470,43 +471,45 @@ func NewNetworkInsightSet(start, end time.Time, networkInsight ...*NetworkInsigh
 }
 
 func (nis *NetworkInsightSet) Add(that *NetworkInsightSet, keyProperties []NetworkInsightProperty) (*NetworkInsightSet, error) {
-	if (nis == nil || len(nis.NetworkInsights) == 0) && (that == nil || len(that.NetworkInsights) == 0) {
+	if nis == nil {
+		return that, nil
+	}
+	if that == nil {
 		return nis, nil
 	}
 
-	if nis == nil || len(nis.NetworkInsights) == 0 {
-		return that, nil
+	start := nis.Window.Start()
+	if thatStart := that.Window.Start(); thatStart != nil && (start == nil || thatStart.Before(*start)) {
+		start = thatStart
+	}
+	if start != nil {
+		s := *start
+		start = &s
 	}
 
-	if that == nil || len(that.NetworkInsights) == 0 {
-		return that, nil
+	end := nis.Window.End()
+	if thatEnd := that.Window.End(); thatEnd != nil && (end == nil || thatEnd.After(*end)) {
+		end = thatEnd
 	}
-
-	start := *nis.Window.Start()
-	end := *nis.Window.End()
-
-	if that.Window.Start().Before(start) {
-		start = *that.Window.Start()
-	}
-
-	if that.Window.End().After(end) {
-		end = *that.Window.End()
+	if end != nil {
+		e := *end
+		end = &e
 	}
 
 	acc := &NetworkInsightSet{
-		NetworkInsights: make(map[string]*NetworkInsight, len(nis.NetworkInsights)),
-		Window:          NewClosedWindow(start, end),
+		NetworkInsights: make(map[string]*NetworkInsight, len(nis.NetworkInsights)+len(that.NetworkInsights)),
+		Window:          NewWindow(start, end),
 	}
 
 	for _, ni := range nis.NetworkInsights {
-		err := acc.Insert(ni, keyProperties)
+		err := acc.Insert(ni.Clone(), keyProperties)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	for _, ni := range that.NetworkInsights {
-		err := acc.Insert(ni, keyProperties)
+		err := acc.Insert(ni.Clone(), keyProperties)
 		if err != nil {
 			return nil, err
 		}
@@ -838,8 +841,7 @@ func (nisr *NetworkInsightSetRange) accumulateByDay(keyProperties []NetworkInsig
 		return nil, fmt.Errorf("NetworkInsightSetRange:accumulateByDay called on nil set range")
 	}
 	// if the network insight set window is 1-day, just return the existing allocation set range
-	duration := nisr.Window.Duration()
-	if len(nisr.NetworkInsightsSet) > 0 && duration == timeutil.Day {
+	if len(nisr.NetworkInsightsSet) > 0 && nisr.NetworkInsightsSet[0].Window.Duration() == timeutil.Day {
 		return nisr, nil
 	}
 
