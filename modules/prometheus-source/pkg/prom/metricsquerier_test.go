@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,7 +96,84 @@ func TestQueryLogs(t *testing.T) {
 	queryEnd := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
 	queryStart := queryEnd.Add(-24 * time.Hour)
 
-	tests := map[string]func(time.Time, time.Time){
+	tests := queryFuncs(querier)
+
+	for testName, queryFunc := range tests {
+		t.Run(fmt.Sprintf("TestQueryLog_%s", testName), func(t *testing.T) {
+			checkQueryLog(t, logWriter, queryFunc, testName, queryStart, queryEnd)
+		})
+	}
+}
+
+func checkQueryLog(t *testing.T, logWriter *SingleLogWriter, query func(time.Time, time.Time), queryName string, start time.Time, end time.Time) {
+	t.Helper()
+
+	// remove the query formatting for the log
+	var headerFormat = PrometheusMetricsQueryLogFormat[:len(PrometheusMetricsQueryLogFormat)-3]
+
+	query(start, end)
+
+	// get log output from executing query
+	output := logWriter.Log
+
+	expectedHeader := fmt.Sprintf(headerFormat, queryName, end.Unix())
+	headerLen := len(expectedHeader)
+
+	if len(output) < headerLen {
+		t.Errorf("Expected log header length %d, but got %d", headerLen, len(output))
+		return
+	}
+
+	actual := output[:headerLen]
+	if actual != expectedHeader {
+		t.Errorf("Expected log header '%s', but got '%s'", expectedHeader, actual)
+		return
+	}
+}
+
+// TestQueryClusterFilter checks that every query applies the current cluster
+// filter when CURRENT_CLUSTER_ID_FILTER_ENABLED is set, so a Prometheus shared by
+// several clusters only returns this cluster's series.
+func TestQueryClusterFilter(t *testing.T) {
+	logWriter := new(SingleLogWriter)
+	zerologger.Logger = zerologger.Output(zerolog.ConsoleWriter{
+		Out:     logWriter,
+		NoColor: true,
+	})
+	zerolog.SetGlobalLevel(zerolog.DebugLevel)
+	defer initLogging(t, "debug", false)
+
+	t.Setenv("PROMETHEUS_SERVER_ENDPOINT", "nowhere")
+	t.Setenv("CLUSTER_ID", "cluster-one")
+	t.Setenv("PROM_CLUSTER_ID_LABEL", "cluster_id")
+	t.Setenv("CURRENT_CLUSTER_ID_FILTER_ENABLED", "true")
+
+	config, err := NewOpenCostPrometheusConfigFromEnv()
+	if err != nil {
+		t.Fatalf("Failed to create OpenCost Prometheus config: %v", err)
+	}
+
+	mock := new(NoOpPromClient)
+	querier := newPrometheusMetricsQuerier(config, mock, NewContextFactory(mock, config))
+
+	queryEnd := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+	queryStart := queryEnd.Add(-24 * time.Hour)
+	wantFilter := `cluster_id="cluster-one"`
+
+	for queryName, queryFunc := range queryFuncs(querier) {
+		t.Run(queryName, func(t *testing.T) {
+			logWriter.Log = ""
+			queryFunc(queryStart, queryEnd)
+			if !strings.Contains(logWriter.Log, wantFilter) {
+				t.Errorf("%s does not apply the cluster filter %s: %s", queryName, wantFilter, logWriter.Log)
+			}
+		})
+	}
+}
+
+// queryFuncs returns a call for each query whose log output the tests check.
+func queryFuncs(querier *PrometheusMetricsQuerier) map[string]func(time.Time, time.Time) {
+	return map[string]func(time.Time, time.Time){
 		"QueryPVActiveMinutes":                          func(s, e time.Time) { querier.QueryPVActiveMinutes(s, e) },
 		"QueryPVUsedAverage":                            func(s, e time.Time) { querier.QueryPVUsedAverage(s, e) },
 		"QueryPVUsedMax":                                func(s, e time.Time) { querier.QueryPVUsedMax(s, e) },
@@ -190,37 +268,5 @@ func TestQueryLogs(t *testing.T) {
 		"QueryResourceQuotaStatusUsedCPULimitMax":       func(s, e time.Time) { querier.QueryResourceQuotaStatusUsedCPULimitMax(s, e) },
 		"QueryResourceQuotaStatusUsedRAMLimitAverage":   func(s, e time.Time) { querier.QueryResourceQuotaStatusUsedRAMLimitAverage(s, e) },
 		"QueryResourceQuotaStatusUsedRAMLimitMax":       func(s, e time.Time) { querier.QueryResourceQuotaStatusUsedRAMLimitMax(s, e) },
-	}
-
-	for testName, queryFunc := range tests {
-		t.Run(fmt.Sprintf("TestQueryLog_%s", testName), func(t *testing.T) {
-			checkQueryLog(t, logWriter, queryFunc, testName, queryStart, queryEnd)
-		})
-	}
-}
-
-func checkQueryLog(t *testing.T, logWriter *SingleLogWriter, query func(time.Time, time.Time), queryName string, start time.Time, end time.Time) {
-	t.Helper()
-
-	// remove the query formatting for the log
-	var headerFormat = PrometheusMetricsQueryLogFormat[:len(PrometheusMetricsQueryLogFormat)-3]
-
-	query(start, end)
-
-	// get log output from executing query
-	output := logWriter.Log
-
-	expectedHeader := fmt.Sprintf(headerFormat, queryName, end.Unix())
-	headerLen := len(expectedHeader)
-
-	if len(output) < headerLen {
-		t.Errorf("Expected log header length %d, but got %d", headerLen, len(output))
-		return
-	}
-
-	actual := output[:headerLen]
-	if actual != expectedHeader {
-		t.Errorf("Expected log header '%s', but got '%s'", expectedHeader, actual)
-		return
 	}
 }
