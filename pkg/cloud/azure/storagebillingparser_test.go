@@ -3,12 +3,16 @@ package azure
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
+	"github.com/opencost/opencost/core/pkg/util/gziputil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -549,6 +553,48 @@ func TestDecompressIfGzipped_LargeFile(t *testing.T) {
 	}
 
 	t.Logf("Successfully processed large gzipped file with %d bytes", len(output))
+}
+
+func TestDecompressIfGzipped_SizeLimit(t *testing.T) {
+	content := "col1,col2\nvalue1,value2\n"
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write([]byte(content)); err != nil {
+		t.Fatalf("Failed to write gzip data: %v", err)
+	}
+	gw.Close()
+	compressed := buf.Bytes()
+
+	for _, limit := range []int{len(content), len(content) + 1} {
+		t.Setenv(coreenv.MaxDecompressedBytesEnvVar, strconv.Itoa(limit))
+		reader, err := decompressIfGzipped(bytes.NewReader(compressed), "export.csv.gz")
+		require.NoError(t, err)
+		output, err := io.ReadAll(reader)
+		reader.Close()
+		require.NoError(t, err, "limit %d", limit)
+		require.Equal(t, content, string(output))
+	}
+
+	t.Setenv(coreenv.MaxDecompressedBytesEnvVar, strconv.Itoa(len(content)-1))
+	reader, err := decompressIfGzipped(bytes.NewReader(compressed), "export.csv.gz")
+	require.NoError(t, err)
+	defer reader.Close()
+	_, err = io.ReadAll(reader)
+	var limitErr *gziputil.LimitError
+	require.True(t, errors.As(err, &limitErr), "expected *gziputil.LimitError, got %v", err)
+}
+
+func TestAzureStorageBillingParser_processStreamBillingData_SizeLimit(t *testing.T) {
+	data, err := os.ReadFile(valueCasesPath + "test_azure_billing.csv.gz")
+	require.NoError(t, err)
+
+	t.Setenv(coreenv.MaxDecompressedBytesEnvVar, "64")
+	asbp := &AzureStorageBillingParser{}
+	start := time.Date(2024, 10, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 11, 30, 0, 0, 0, 0, time.UTC)
+	err = asbp.processStreamBillingData(bytes.NewReader(data), "test_azure_billing.csv.gz", start, end, func(*BillingRowValues) error { return nil })
+	var limitErr *gziputil.LimitError
+	require.True(t, errors.As(err, &limitErr), "expected *gziputil.LimitError, got %v", err)
 }
 
 func TestAzureStorageBillingParser_getClientChecksHost(t *testing.T) {

@@ -2,11 +2,14 @@ package exporter
 
 import (
 	"compress/gzip"
+	"errors"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/diagnostics"
+	"github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/heartbeat"
 	"github.com/opencost/opencost/core/pkg/model"
 	"github.com/opencost/opencost/core/pkg/model/pb"
@@ -14,6 +17,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/storage"
 
 	"github.com/opencost/bingen/pkg/util"
+	"github.com/opencost/opencost/core/pkg/util/gziputil"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"google.golang.org/protobuf/proto"
 )
@@ -237,6 +241,37 @@ func TestGzipDecoder(t *testing.T) {
 	}
 
 	testDecoder(t, GetGzipDecoder[diagnostics.DiagnosticResult](JSONDecoder), diagnosticTests)
+}
+
+func TestGzipDecoderSizeLimit(t *testing.T) {
+	diag := diagnostics.DiagnosticResult{ID: "diagnosticID", Name: "diagnosticName"}
+	diagRaw, err := json.Marshal(diag)
+	if err != nil {
+		t.Fatalf("failed to marshal diagnostic: %s", err)
+	}
+	diagCompressed, err := gZipEncode(diagRaw, gzip.BestSpeed)
+	if err != nil {
+		t.Fatalf("failed to compress diagnostic: %s", err)
+	}
+	decoder := GetGzipDecoder[diagnostics.DiagnosticResult](JSONDecoder)
+
+	for _, limit := range []int{len(diagRaw), len(diagRaw) + 1} {
+		t.Setenv(env.MaxDecompressedBytesEnvVar, strconv.Itoa(limit))
+		got, err := decoder(diagCompressed)
+		if err != nil {
+			t.Fatalf("limit %d: unexpected error for %d decompressed bytes: %s", limit, len(diagRaw), err)
+		}
+		if got.ID != diag.ID {
+			t.Errorf("limit %d: got ID %q, want %q", limit, got.ID, diag.ID)
+		}
+	}
+
+	t.Setenv(env.MaxDecompressedBytesEnvVar, strconv.Itoa(len(diagRaw)-1))
+	_, err = decoder(diagCompressed)
+	var limitErr *gziputil.LimitError
+	if !errors.As(err, &limitErr) {
+		t.Fatalf("expected *gziputil.LimitError over the limit, got %v", err)
+	}
 }
 
 func TestProtobufDecoder(t *testing.T) {

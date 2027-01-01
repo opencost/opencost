@@ -1,6 +1,8 @@
 package aws
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
@@ -8,12 +10,16 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	ec2Types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/jszwec/csvutil"
 	"github.com/opencost/opencost/core/pkg/clustercache"
+	coreenv "github.com/opencost/opencost/core/pkg/env"
+	"github.com/opencost/opencost/core/pkg/util/gziputil"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/opencost/opencost/pkg/config"
 	"github.com/stretchr/testify/require"
@@ -1638,4 +1644,55 @@ func TestAWS_createNode_nilOnDemandTerm(t *testing.T) {
 			t.Fatalf("Expected an error for a product without OnDemand term, got node %+v", node)
 		}
 	})
+}
+
+func TestDecodeSpotDataFileSizeLimit(t *testing.T) {
+	header, err := csvutil.Header(spotInfo{}, "csv")
+	if err != nil {
+		t.Fatalf("csvutil.Header: %v", err)
+	}
+	const instanceID = "i-0123456789abcdef0"
+	feed := "#Version: 1.0\n" +
+		"#Fields: Timestamp UsageType Operation InstanceID MyBidID MyMaxPrice MarketPrice Charge Version\n" +
+		"2024-01-01 00:00:00 UTC\tUSE1-SpotUsage:m5.large\tRunInstances\t" + instanceID + "\tsir-abc123\t0.0960 USD\t0.0350 USD\t0.0350 USD\t1\n"
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write([]byte(feed)); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	compressed := buf.Bytes()
+
+	for _, limit := range []int{len(feed), len(feed) + 1} {
+		t.Setenv(coreenv.MaxDecompressedBytesEnvVar, strconv.Itoa(limit))
+		spots := map[string]*spotInfo{}
+		if err := decodeSpotDataFile(bytes.NewReader(compressed), "feed.gz", header, spots); err != nil {
+			t.Fatalf("limit %d: unexpected error for %d decompressed bytes: %v", limit, len(feed), err)
+		}
+		if got, ok := spots[instanceID]; !ok || got.MarketPrice != "0.0350 USD" {
+			t.Errorf("limit %d: got spots %v, want %s with market price 0.0350 USD", limit, spots, instanceID)
+		}
+	}
+
+	// Over the limit, the reader keeps returning the error, so the decode loop must stop on it
+	// rather than retry. Run it with a deadline so that a loop that never ends fails the test.
+	t.Setenv(coreenv.MaxDecompressedBytesEnvVar, strconv.Itoa(len(feed)-1))
+	done := make(chan error, 1)
+	go func() {
+		done <- decodeSpotDataFile(bytes.NewReader(compressed), "feed.gz", header, map[string]*spotInfo{})
+	}()
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("decodeSpotDataFile did not return for a file over the limit")
+	}
+	var limitErr *gziputil.LimitError
+	if !errors.As(err, &limitErr) {
+		t.Fatalf("expected *gziputil.LimitError over the limit, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "feed.gz") {
+		t.Errorf("error %q does not name the file", err)
+	}
 }

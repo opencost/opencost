@@ -1,15 +1,19 @@
 package metric
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/exporter"
 	"github.com/opencost/opencost/core/pkg/storage"
+	"github.com/opencost/opencost/core/pkg/util/gziputil"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 	"github.com/opencost/opencost/modules/collector-source/pkg/metric/aggregator"
 	"github.com/opencost/opencost/modules/collector-source/pkg/util"
@@ -497,5 +501,43 @@ func Test_deserializeUpdateSet(t *testing.T) {
 				t.Errorf("deserializeUpdateSet() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func Test_deserializeUpdateSetSizeLimit(t *testing.T) {
+	updateSet := &UpdateSet{
+		Updates: []Update{
+			{
+				Name:   TestMetric,
+				Labels: map[string]string{"test": "test"},
+				Value:  1,
+			},
+		},
+	}
+	jsonBytes, err := exporter.NewJSONEncoder[UpdateSet]().Encode(updateSet)
+	if err != nil {
+		t.Fatalf("failed to encode json: %s", err)
+	}
+	gzipBytes, err := exporter.NewGZipEncoder(exporter.NewJSONEncoder[UpdateSet]()).Encode(updateSet)
+	if err != nil {
+		t.Fatalf("failed to encode gzip json: %s", err)
+	}
+
+	for _, limit := range []int{len(jsonBytes), len(jsonBytes) + 1} {
+		t.Setenv(env.MaxDecompressedBytesEnvVar, strconv.Itoa(limit))
+		got, err := deserializeUpdateSet("json.gz", gzipBytes)
+		if err != nil {
+			t.Fatalf("limit %d: unexpected error for %d decompressed bytes: %s", limit, len(jsonBytes), err)
+		}
+		if !reflect.DeepEqual(got, updateSet) {
+			t.Errorf("limit %d: got %v, want %v", limit, got, updateSet)
+		}
+	}
+
+	t.Setenv(env.MaxDecompressedBytesEnvVar, strconv.Itoa(len(jsonBytes)-1))
+	_, err = deserializeUpdateSet("json.gz", gzipBytes)
+	var limitErr *gziputil.LimitError
+	if !errors.As(err, &limitErr) {
+		t.Fatalf("expected *gziputil.LimitError over the limit, got %v", err)
 	}
 }
