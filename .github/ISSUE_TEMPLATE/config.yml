@@ -1,0 +1,20 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & Support (GitHub Discussions)
+    url: https://github.com/opencost/opencost/discussions
+    about: Ask questions about installing, configuring, or using OpenCost.
+  - name: "Community Chat (CNCF Slack #opencost)"
+    url: https://cloud-native.slack.com/archives/C03D56FPD4G
+    about: Chat with maintainers and community members on CNCF Slack (sign up at https://slack.cncf.io/).
+  - name: OpenCost UI Issues
+    url: https://github.com/opencost/opencost-ui/issues/new/choose
+    about: Report bugs or request features for the OpenCost web UI.
+  - name: Helm Chart Issues
+    url: https://github.com/opencost/opencost-helm-chart/issues/new/choose
+    about: Report Helm chart installation, values, or packaging issues.
+  - name: Documentation & Website Issues
+    url: https://github.com/opencost/opencost-website/issues/new/choose
+    about: Report documentation gaps or website issues.
+  - name: Report a Security Vulnerability
+    url: https://github.com/opencost/opencost/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories (do not open a public issue).

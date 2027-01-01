@@ -1,0 +1,81 @@
+name: Feature Request
+description: Propose a new feature or enhancement for OpenCost.
+title: "[Feature]: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement!
+        - For usage or setup questions, please use [GitHub Discussions](https://github.com/opencost/opencost/discussions) or CNCF Slack `#opencost`.
+        - For non-trivial changes, please discuss and align on the approach in this issue before opening a pull request.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected area
+      options:
+        - Cost Allocation (/allocation)
+        - Assets (/assets)
+        - Cloud Costs (/cloudCost)
+        - Custom Costs / Plugins
+        - AI Inference Cost Tracking
+        - MCP Server
+        - Prometheus Metrics (/metrics)
+        - Collector Data Source
+        - Cloud Provider Integration
+        - OpenCost Spec
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cloud-provider
+    attributes:
+      label: Cloud provider (if applicable)
+      options:
+        - All / Provider-agnostic
+        - AWS
+        - Azure
+        - GCP
+        - Alibaba
+        - Oracle
+        - DigitalOcean
+        - Scaleway
+        - OTC (Open Telekom Cloud)
+        - On-prem / Custom CSV pricing
+        - New cloud provider
+    validations:
+      required: false
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement / use case
+      description: What problem are you trying to solve, and why can't you accomplish it today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, API, metric, or configuration change you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you considered.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I am interested in submitting a PR for this feature once the approach is agreed upon.
+          required: false
