@@ -188,17 +188,19 @@ func (ing *ingestor) Stop() {
 
 // Status returns an IngestorStatus that describes the current state of the ingestor
 func (ing *ingestor) Status() IngestorStatus {
-	// Read coverage under the lock; the build loop reassigns it under
-	// coverageLock, so an unlocked read here is a data race.
+	// Read coverage, lastRun, and runs under the lock; the build and run loops
+	// update them under coverageLock, so unlocked reads here are a data race.
 	ing.coverageLock.Lock()
 	coverage := ing.coverage
+	lastRun := ing.lastRun
+	runs := ing.runs
 	ing.coverageLock.Unlock()
 
 	return IngestorStatus{
 		Created:          ing.creationTime,
-		LastRun:          ing.lastRun,
-		NextRun:          ing.lastRun.Add(ing.config.RefreshRate).UTC(),
-		Runs:             ing.runs,
+		LastRun:          lastRun,
+		NextRun:          lastRun.Add(ing.config.RefreshRate).UTC(),
+		Runs:             runs,
 		Coverage:         coverage,
 		ConnectionStatus: ing.integration.GetStatus(),
 	}
@@ -280,14 +282,19 @@ func (ing *ingestor) run() {
 			// Wait for next tick
 		}
 
+		ing.coverageLock.Lock()
+		lastRun := ing.lastRun
+		runs := ing.runs
+		ing.coverageLock.Unlock()
+
 		// Start from the last covered time, minus the RunWindow
-		start := ing.lastRun
+		start := lastRun
 		start = start.Add(-ing.config.RunWindow)
 
 		// Every Nth (determined by the MonthToDateRunInterval) run should be a month to date run. Where the start is
 		// truncated to the beginning of its current month this can mean that early in a new month we will build all of
 		// last month and the first few days of the current month.
-		if ing.runs%ing.config.MonthToDateRunInterval == 0 {
+		if runs%ing.config.MonthToDateRunInterval == 0 {
 			start = time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
 			log.Infof("CloudCost[%s]: ingestor: Run[%s]: running month-to-date update starting at %s", ing.key, ing.runID, start.String())
 		}
@@ -316,19 +323,19 @@ func (ing *ingestor) run() {
 			}
 
 		}
-		ing.lastRun = time.Now().UTC()
+		now := time.Now().UTC()
 
-		limit := opencost.RoundBack(time.Now().UTC(), ing.config.Resolution).Add(-ing.config.Duration)
+		limit := opencost.RoundBack(now, ing.config.Resolution).Add(-ing.config.Duration)
 		err := ing.repo.Expire(limit)
 		if err != nil {
 			log.Errorf("CloudCost: Ingestor: failed to expire Data: %s", err)
 		}
 
 		ing.coverageLock.Lock()
+		ing.lastRun = now
 		ing.coverage = ing.coverage.ContractStart(limit)
-		ing.coverageLock.Unlock()
-
 		ing.runs++
+		ing.coverageLock.Unlock()
 
 		ticker.TickIn(ing.config.RefreshRate)
 	}
