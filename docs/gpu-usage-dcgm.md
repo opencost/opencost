@@ -119,6 +119,8 @@ dcgm-exporter 4.9.0 (2026-11-06) renamed default fields to the DCGM 4.7 names. O
 | `DCGM_FI_PROF_GR_ENGINE_ACTIVE` | `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO` |
 | `DCGM_FI_DEV_DEC_UTIL` | `DCGM_FI_DEV_DEC_UTIL_RATIO` |
 
+Those 4.9.0 names are the enabled rows in NVIDIA’s [default-counters.csv at tag 4.9.0](https://github.com/NVIDIA/dcgm-exporter/blob/4.9.0/etc/default-counters.csv).
+
 The graphics-engine field stays a 0–1 ratio under both names. With the 4.9.0 shipped collector list, Prometheus stores the new names, OpenCost usage queries return no series, and GPU device labels from `DCGM_FI_DEV_DEC_UTIL` disappear. Until OpenCost reads both names, keep the exporter on 4.8.x, or supply a custom counters file that still exports the names OpenCost queries.
 
 4.9.0 also comments `DCGM_FI_PROF_SM_UTIL_RATIO` and `DCGM_FI_PROF_SM_OCCUPANCY_RATIO`, the renamed SM activity and occupancy fields.

@@ -52,6 +52,8 @@ OpenCost computes costs under two distinct bases, surfaced on every metric and A
 
 Use `allocation` for chargeback/showback and bill reconciliation. Use `usage` for pure workload efficiency analysis.
 
+On the `usage` basis, GPU cost is scaled by `gpuUsageAverage`. How OpenCost reads that value from the NVIDIA DCGM exporter is described in [GPU Usage and DCGM Metrics](gpu-usage-dcgm.md).
+
 ## Prometheus Metrics
 
 When `INFERENCE_COST_ENABLED=true`, OpenCost registers and emits inference gauge metrics every collection interval. All metrics carry `model_name`, `model_version`, `namespace`, `cost_basis`, and `workload_type` labels.
