@@ -520,7 +520,7 @@ func (ccsr *CloudCostSetRange) accumulateByDay() (*CloudCostSetRange, error) {
 		return ccsr, nil
 	}
 
-	var toAccumulate *CloudCostSetRange
+	start := 0
 	result := &CloudCostSetRange{}
 	for i, ccs := range ccsr.CloudCostSets {
 
@@ -530,24 +530,14 @@ func (ccsr *CloudCostSetRange) accumulateByDay() (*CloudCostSetRange, error) {
 
 		hour := ccs.Window.Start().Hour()
 
-		if toAccumulate == nil {
-			toAccumulate = &CloudCostSetRange{}
-			ccs = ccs.Clone()
-		}
-
-		toAccumulate.Append(ccs)
-		accumulated, err := toAccumulate.accumulateByAll()
-		if err != nil {
-			return nil, fmt.Errorf("error accumulating result: %s", err)
-		}
-		toAccumulate = accumulated
-
 		if hour == 23 || i == len(ccsr.CloudCostSets)-1 {
-			if length := len(toAccumulate.CloudCostSets); length != 1 {
-				return nil, fmt.Errorf("failed accumulation, detected %d sets instead of 1", length)
+			bucket := CloudCostSetRange{CloudCostSets: ccsr.CloudCostSets[start : i+1]}
+			accumulated, err := bucket.accumulateByAll()
+			if err != nil {
+				return nil, fmt.Errorf("error accumulating result: %s", err)
 			}
-			result.Append(toAccumulate.CloudCostSets[0])
-			toAccumulate = nil
+			result.Append(accumulated.CloudCostSets[0])
+			start = i + 1
 		}
 	}
 	return result, nil
@@ -558,7 +548,7 @@ func (ccsr *CloudCostSetRange) accumulateByWeek() (*CloudCostSetRange, error) {
 		return ccsr, nil
 	}
 
-	var toAccumulate *CloudCostSetRange
+	start := 0
 	result := &CloudCostSetRange{}
 	for i, css := range ccsr.CloudCostSets {
 		if css.Window.Duration() != time.Hour*24 {
@@ -567,32 +557,21 @@ func (ccsr *CloudCostSetRange) accumulateByWeek() (*CloudCostSetRange, error) {
 
 		dayOfWeek := css.Window.Start().Weekday()
 
-		if toAccumulate == nil {
-			toAccumulate = &CloudCostSetRange{}
-			css = css.Clone()
-		}
-
-		toAccumulate.Append(css)
-		accumulated, err := toAccumulate.accumulateByAll()
-		if err != nil {
-			return nil, fmt.Errorf("error accumulating result: %s", err)
-		}
-		toAccumulate = accumulated
-
-		// current assumption is the week always ends on Saturday, or there are no more allocation sets
 		if dayOfWeek == time.Saturday || i == len(ccsr.CloudCostSets)-1 {
-			if length := len(toAccumulate.CloudCostSets); length != 1 {
-				return nil, fmt.Errorf("failed accumulation, detected %d sets instead of 1", length)
+			bucket := CloudCostSetRange{CloudCostSets: ccsr.CloudCostSets[start : i+1]}
+			accumulated, err := bucket.accumulateByAll()
+			if err != nil {
+				return nil, fmt.Errorf("error accumulating result: %s", err)
 			}
-			result.Append(toAccumulate.CloudCostSets[0])
-			toAccumulate = nil
+			result.Append(accumulated.CloudCostSets[0])
+			start = i + 1
 		}
 	}
 	return result, nil
 }
 
 func (ccsr *CloudCostSetRange) accumulateByMonth() (*CloudCostSetRange, error) {
-	var toAccumulate *CloudCostSetRange
+	start := 0
 	result := &CloudCostSetRange{}
 	for i, css := range ccsr.CloudCostSets {
 		if css.Window.Duration() != time.Hour*24 {
@@ -602,25 +581,14 @@ func (ccsr *CloudCostSetRange) accumulateByMonth() (*CloudCostSetRange, error) {
 		_, month, _ := css.Window.Start().Date()
 		_, nextDayMonth, _ := css.Window.Start().Add(time.Hour * 24).Date()
 
-		if toAccumulate == nil {
-			toAccumulate = &CloudCostSetRange{}
-			css = css.Clone()
-		}
-
-		toAccumulate.Append(css)
-		accumulated, err := toAccumulate.accumulateByAll()
-		if err != nil {
-			return nil, fmt.Errorf("error accumulating result: %s", err)
-		}
-		toAccumulate = accumulated
-
-		// either the month has ended, or there are no more allocation sets
 		if month != nextDayMonth || i == len(ccsr.CloudCostSets)-1 {
-			if length := len(toAccumulate.CloudCostSets); length != 1 {
-				return nil, fmt.Errorf("failed accumulation, detected %d sets instead of 1", length)
+			bucket := CloudCostSetRange{CloudCostSets: ccsr.CloudCostSets[start : i+1]}
+			accumulated, err := bucket.accumulateByAll()
+			if err != nil {
+				return nil, fmt.Errorf("error accumulating result: %s", err)
 			}
-			result.Append(toAccumulate.CloudCostSets[0])
-			toAccumulate = nil
+			result.Append(accumulated.CloudCostSets[0])
+			start = i + 1
 		}
 	}
 	return result, nil
