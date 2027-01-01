@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 )
 
@@ -113,6 +114,30 @@ func TestStreamReader_ExactBlockMultipleNoOutOfRangeRequest(t *testing.T) {
 	}
 }
 
+type closeTrackingBody struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (b *closeTrackingBody) Close() error {
+	b.onClose()
+	return b.ReadCloser.Close()
+}
+
+type closeTrackingTransport struct {
+	base    http.RoundTripper
+	onClose func()
+}
+
+func (t *closeTrackingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || req.Method != http.MethodGet {
+		return resp, err
+	}
+	resp.Body = &closeTrackingBody{ReadCloser: resp.Body, onClose: t.onClose}
+	return resp, nil
+}
+
 func TestStreamReader_ShortReadReturnsUnexpectedEOFAndClosesBody(t *testing.T) {
 	blobSize := int64(defaultBlockSize)
 	shortPayload := bytes.Repeat([]byte("a"), defaultBlockSize-16)
@@ -130,7 +155,24 @@ func TestStreamReader_ShortReadReturnsUnexpectedEOFAndClosesBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client, err := azblob.NewClientWithNoCredential(srv.URL, nil)
+	var (
+		mu         sync.Mutex
+		closeCount int
+	)
+	httpClient := &http.Client{
+		Transport: &closeTrackingTransport{
+			base: http.DefaultTransport,
+			onClose: func() {
+				mu.Lock()
+				closeCount++
+				mu.Unlock()
+			},
+		},
+	}
+
+	client, err := azblob.NewClientWithNoCredential(srv.URL, &azblob.ClientOptions{
+		ClientOptions: azcore.ClientOptions{Transport: httpClient},
+	})
 	if err != nil {
 		t.Fatalf("NewClientWithNoCredential: %v", err)
 	}
@@ -142,5 +184,11 @@ func TestStreamReader_ShortReadReturnsUnexpectedEOFAndClosesBody(t *testing.T) {
 	_, err = io.ReadAll(sr)
 	if err != io.ErrUnexpectedEOF {
 		t.Fatalf("expected io.ErrUnexpectedEOF for shrunk blob, got %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if closeCount == 0 {
+		t.Fatal("expected download response body to be closed on short read")
 	}
 }
