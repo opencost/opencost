@@ -12,16 +12,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Azure/azure-sdk-for-go/profiles/2020-09-01/commerce/mgmt/commerce"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	"github.com/opencost/opencost/pkg/cloud/models"
 	"github.com/stretchr/testify/require"
 )
 
 func TestDownloader(t *testing.T) {
 	d := PriceSheetDownloader{
-		TenantID:         "test-tenant-id",
-		ClientID:         "test-client-id",
-		ClientSecret:     "test-client-secret",
 		BillingAccount:   "test-billing-account",
 		OfferID:          "my-offer-id",
 		ConvertMeterInfo: convertMeter,
@@ -56,12 +55,9 @@ func TestDownloader(t *testing.T) {
 
 	t.Run("no matching prices", func(t *testing.T) {
 		d := PriceSheetDownloader{
-			TenantID:       "test-tenant-id",
-			ClientID:       "test-client-id",
-			ClientSecret:   "test-client-secret",
 			BillingAccount: "test-billing-account",
 			OfferID:        "my-offer-id",
-			ConvertMeterInfo: func(commerce.MeterInfo) (map[string]*AzurePricing, error) {
+			ConvertMeterInfo: func(MeterInfo) (map[string]*AzurePricing, error) {
 				return nil, nil
 			},
 		}
@@ -70,8 +66,8 @@ func TestDownloader(t *testing.T) {
 	})
 }
 
-func convertMeter(info commerce.MeterInfo) (map[string]*AzurePricing, error) {
-	switch *info.MeterName {
+func convertMeter(info MeterInfo) (map[string]*AzurePricing, error) {
+	switch info.MeterName {
 	case "skip-this":
 		return nil, nil
 	case "multiple-prices":
@@ -83,8 +79,8 @@ func convertMeter(info commerce.MeterInfo) (map[string]*AzurePricing, error) {
 		return nil, fmt.Errorf("there was an error handling this row!")
 	default:
 		return map[string]*AzurePricing{
-			*info.MeterName + " " + *info.Unit: {
-				Node: &models.Node{Cost: fmt.Sprintf("%0.3f", *info.MeterRates["0"])},
+			info.MeterName + " " + info.Unit: {
+				Node: &models.Node{Cost: fmt.Sprintf("%0.3f", info.MeterRates["0"])},
 			},
 		}, nil
 	}
@@ -249,7 +245,7 @@ func TestPriceSheetDownloaderGetPricingDoesNotLeakSecrets(t *testing.T) {
 		sig    = "FakeSasSignature%2Fabc%3D"
 	)
 	d := PriceSheetDownloader{
-		ClientSecret: secret,
+		clientSecret: secret,
 		getURL: func(context.Context) (string, error) {
 			return "https://acct.blob.core.windows.net/c/pricesheet.csv?se=2030-01-01&sig=" + sig, nil
 		},
@@ -267,7 +263,7 @@ func TestPriceSheetDownloaderGetPricingDoesNotLeakSecrets(t *testing.T) {
 
 	t.Run("download URL lookup failure", func(t *testing.T) {
 		d := PriceSheetDownloader{
-			ClientSecret: secret,
+			clientSecret: secret,
 			getURL: func(context.Context) (string, error) {
 				return "", fmt.Errorf("token request failed for secret %s", secret)
 			},
@@ -297,10 +293,31 @@ func TestMakeMeterInfo(t *testing.T) {
 	row[pricesheetUnitPrice] = "9.6"
 	info, err := makeMeterInfo(row)
 	require.NoError(t, err)
-	require.Equal(t, "1 Hour", *info.Unit)
-	require.InDelta(t, 0.096, *info.MeterRates["0"], 1e-12)
+	require.Equal(t, "1 Hour", info.Unit)
+	require.InDelta(t, 0.096, info.MeterRates["0"], 1e-12)
 
 	row[pricesheetUnitPrice] = "abc"
 	_, err = makeMeterInfo(row)
 	require.ErrorContains(t, err, "parsing unit price")
+}
+
+func TestDownloaderUsesCredentialAndCloud(t *testing.T) {
+	billing := &recordingTransport{handle: func(r *http.Request, _ string) (int, string) {
+		return http.StatusOK, `{"status":"Completed","properties":{"downloadUrl":"https://download.example/pricesheet.csv"}}`
+	}}
+	d := PriceSheetDownloader{
+		Credential: &mockCredential{},
+		ClientOptions: &arm.ClientOptions{ClientOptions: azcore.ClientOptions{
+			Cloud:     cloud.AzureChina,
+			Transport: billing,
+		}},
+		BillingAccount: "test-billing-account",
+	}
+
+	downloadURL, err := d.getDownloadURL(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "https://download.example/pricesheet.csv", downloadURL)
+	require.Len(t, billing.requests, 1)
+	require.Equal(t, "management.chinacloudapi.cn", billing.requests[0].url.Host)
+	require.Equal(t, "Bearer mock-token", billing.requests[0].header.Get("Authorization"))
 }
