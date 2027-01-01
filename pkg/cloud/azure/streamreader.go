@@ -93,8 +93,9 @@ func (r *StreamReader) nextBlock() error {
 		r.block = current.buffer
 
 		// if the block size capacity was reduced to a value different than the default block size,
-		// we can assume there is no more data beyond this block, so we don't need to start the next block
-		if current.capacity != int64(defaultBlockSize) {
+		// or the current block reaches the end of the blob, there is no more data to prefetch
+		nextStart := r.position + current.capacity
+		if current.capacity != int64(defaultBlockSize) || nextStart >= r.size {
 			return nil
 		}
 
@@ -104,7 +105,7 @@ func (r *StreamReader) nextBlock() error {
 			r.container,
 			r.blobName,
 			nil,
-			r.position+current.capacity,
+			nextStart,
 			int64(defaultBlockSize),
 			r.size,
 		)
@@ -123,7 +124,8 @@ func (r *StreamReader) nextBlock() error {
 	currentBuffer := r.block
 	r.block = r.next.buffer
 
-	if r.next.capacity != int64(defaultBlockSize) {
+	nextStart := r.position + int64(defaultBlockSize)
+	if r.next.capacity != int64(defaultBlockSize) || nextStart >= r.size {
 		return nil
 	}
 
@@ -133,7 +135,7 @@ func (r *StreamReader) nextBlock() error {
 		r.container,
 		r.blobName,
 		currentBuffer, // recycle the old current buffer as the next buffer
-		r.position+int64(defaultBlockSize),
+		nextStart,
 		int64(defaultBlockSize),
 		r.size,
 	)
@@ -221,6 +223,7 @@ func newStreamBlock(
 		var body io.ReadCloser = resp.NewRetryReader(ctx, retryOpts)
 		_, err = io.Copy(block.buffer, body)
 		if err != nil {
+			_ = body.Close()
 			block.err = err
 			close(block.done)
 			return
