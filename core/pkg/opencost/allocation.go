@@ -125,10 +125,10 @@ func (orig *GPUAllocation) SanitizeNaN() {
 	if orig == nil {
 		return
 	}
-	if orig.GPURequestAverage == nil || math.IsNaN(*orig.GPURequestAverage) {
+	if orig.GPURequestAverage == nil || math.IsNaN(*orig.GPURequestAverage) || math.IsInf(*orig.GPURequestAverage, 0) {
 		orig.GPURequestAverage = nil
 	}
-	if orig.GPUUsageAverage == nil || math.IsNaN(*orig.GPUUsageAverage) {
+	if orig.GPUUsageAverage == nil || math.IsNaN(*orig.GPUUsageAverage) || math.IsInf(*orig.GPUUsageAverage, 0) {
 		orig.GPUUsageAverage = nil
 	}
 }
