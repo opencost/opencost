@@ -3,6 +3,8 @@ package costmodel
 import (
 	"math"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -453,6 +455,126 @@ func TestStorageCostAnnotations(t *testing.T) {
 			assert.NoError(t, err)
 
 			assert.Equal(t, testCase.expectedCost, testCase.pv.Cost)
+		})
+	}
+}
+
+// A pv row that carries a Region is keyed by region and InstanceID, so pricing a
+// volume in that region must find it. The region-qualified row wins over a
+// region-less one, which is the precedence nodePricing already uses for nodes.
+func TestPVCostFromCSVWithRegion(t *testing.T) {
+	t.Parallel()
+
+	const header = "EndTimestamp,InstanceID,Region,AssetClass,InstanceIDField,InstanceType,MarketPriceHourly,Version\n"
+	csvData := header +
+		"2019-04-17 23:34:22 UTC,pv-regional,regionone,pv,metadata.name,,0.50,\n" +
+		"2019-04-17 23:34:22 UTC,pv-regional,regiontwo,pv,metadata.name,,0.75,\n" +
+		"2019-04-17 23:34:22 UTC,pv-regional,,pv,metadata.name,,0.10,\n" +
+		"2019-04-17 23:34:22 UTC,pv-global,,pv,metadata.name,,0.25,\n"
+
+	csvPath := filepath.Join(t.TempDir(), "pricing.csv")
+	if err := os.WriteFile(csvPath, []byte(csvData), 0o600); err != nil {
+		t.Fatalf("failed to write CSV: %s", err)
+	}
+
+	confMan := config.NewConfigFileManager(storage.NewFileStorage("../../"))
+	csvProvider := &provider.CSVProvider{
+		CSVLocation: csvPath,
+		CustomProvider: &provider.CustomProvider{
+			Config: provider.NewProviderConfig(confMan, "../../configs/default.json"),
+		},
+	}
+	if err := csvProvider.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData: %s", err)
+	}
+	costModel := &CostModel{Provider: csvProvider}
+
+	testCases := []struct {
+		name          string
+		pvName        string
+		region        string
+		defaultRegion string
+		wantCost      string
+	}{
+		{name: "region from the volume label wins over the region-less row", pvName: "pv-regional", region: "regionone", defaultRegion: "regiontwo", wantCost: "0.50"},
+		{name: "other region from the volume label", pvName: "pv-regional", region: "regiontwo", defaultRegion: "regionone", wantCost: "0.75"},
+		{name: "default region when the volume has no label", pvName: "pv-regional", defaultRegion: "regiontwo", wantCost: "0.75"},
+		{name: "region-less row when there is no region at all", pvName: "pv-regional", wantCost: "0.10"},
+		{name: "region-less row is the fallback for an ID with no regional row", pvName: "pv-global", region: "regionone", defaultRegion: "regionone", wantCost: "0.25"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			kpv := &clustercache.PersistentVolume{}
+			kpv.Name = testCase.pvName
+			if testCase.region != "" {
+				kpv.Labels = map[string]string{v1.LabelTopologyRegion: testCase.region}
+			}
+
+			pv := &models.PV{}
+			err := costModel.GetPVCost(pv, kpv, testCase.defaultRegion)
+			assert.NoError(t, err)
+			assert.Equal(t, testCase.wantCost, pv.Cost)
+		})
+	}
+}
+
+// An InstanceID read from an annotation can contain a comma, so it must not be
+// mistaken for a region prefix and matched against another row.
+func TestPVCostFromCSVWithCommaInAnnotationID(t *testing.T) {
+	t.Parallel()
+
+	const header = "EndTimestamp,InstanceID,Region,AssetClass,InstanceIDField,InstanceType,MarketPriceHourly,Version\n"
+	csvData := header +
+		"2019-04-17 23:34:22 UTC,node-a,regionone,node,metadata.name,,0.10,\n" +
+		"2019-04-17 23:34:22 UTC,fast,,pv,metadata.annotations.tier,,0.90,\n"
+
+	csvPath := filepath.Join(t.TempDir(), "pricing.csv")
+	if err := os.WriteFile(csvPath, []byte(csvData), 0o600); err != nil {
+		t.Fatalf("failed to write CSV: %s", err)
+	}
+
+	confMan := config.NewConfigFileManager(storage.NewFileStorage("../../"))
+	csvProvider := &provider.CSVProvider{
+		CSVLocation: csvPath,
+		CustomProvider: &provider.CustomProvider{
+			Config: provider.NewProviderConfig(confMan, "../../configs/default.json"),
+		},
+	}
+	if err := csvProvider.DownloadPricingData(); err != nil {
+		t.Fatalf("DownloadPricingData: %s", err)
+	}
+	costModel := &CostModel{Provider: csvProvider}
+
+	providerConfig, err := csvProvider.GetConfig()
+	assert.NoError(t, err)
+
+	testCases := []struct {
+		name     string
+		region   string
+		wantCost string
+	}{
+		{name: "no region on the volume", wantCost: providerConfig.Storage},
+		{name: "region on the volume", region: "regionone", wantCost: providerConfig.Storage},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			kpv := &clustercache.PersistentVolume{}
+			kpv.Name = "unlisted-pv"
+			kpv.Annotations = map[string]string{"tier": "tier,fast"}
+			if testCase.region != "" {
+				kpv.Labels = map[string]string{v1.LabelTopologyRegion: testCase.region}
+			}
+
+			pv := &models.PV{}
+			err := costModel.GetPVCost(pv, kpv, "")
+			assert.NoError(t, err)
+			assert.Equal(t, testCase.wantCost, pv.Cost)
 		})
 	}
 }

@@ -420,6 +420,7 @@ func (c *CSVProvider) GetKey(l map[string]string, n *clustercache.Node) models.K
 type csvPVKey struct {
 	Labels                 map[string]string
 	ProviderID             string
+	Region                 string
 	StorageClassName       string
 	StorageClassParameters map[string]string
 	Name                   string
@@ -435,14 +436,25 @@ func (key *csvPVKey) GetStorageClass() string {
 }
 
 func (key *csvPVKey) Features() string {
+	if key.Region != "" {
+		return key.Region + "," + key.ProviderID
+	}
 	return key.ProviderID
 }
 
 func (c *CSVProvider) GetPVKey(pv *clustercache.PersistentVolume, parameters map[string]string, defaultRegion string) models.PVKey {
 	id := PVValueFromMapField(c.PVMapField, pv)
+	region := ""
+	if c.UsesRegion { // DownloadPricingData keys a row that carries a Region, as it does for nodes.
+		var ok bool
+		if region, ok = util.GetRegion(pv.Labels); !ok {
+			region = defaultRegion
+		}
+	}
 	return &csvPVKey{
 		Labels:                 pv.Labels,
 		ProviderID:             strings.ToLower(id),
+		Region:                 strings.ToLower(region),
 		StorageClassName:       pv.Spec.StorageClassName,
 		StorageClassParameters: parameters,
 		Name:                   pv.Name,
@@ -450,10 +462,30 @@ func (c *CSVProvider) GetPVKey(pv *clustercache.PersistentVolume, parameters map
 	}
 }
 
+// pvPricing finds the price of a persistent volume. DownloadPricingData keys a
+// row that carries a Region as "<region>,<InstanceID>", so the region-qualified
+// row is tried first and a region-less row is the fallback, which is the
+// precedence nodePricing uses for node rows. The unqualified ID is taken from
+// the key rather than by splitting Features(), because an InstanceID read from
+// an annotation can itself contain a comma.
+func (c *CSVProvider) pvPricing(pvk models.PVKey) (*price, bool) {
+	if p, ok := c.PricingPV[pvk.Features()]; ok {
+		return p, true
+	}
+
+	if key, ok := pvk.(*csvPVKey); ok && key.Region != "" { // Try without a region to be sure
+		if p, ok := c.PricingPV[key.ProviderID]; ok {
+			return p, true
+		}
+	}
+
+	return nil, false
+}
+
 func (c *CSVProvider) PVPricing(pvk models.PVKey) (*models.PV, error) {
 	c.DownloadPricingDataLock.RLock()
 	defer c.DownloadPricingDataLock.RUnlock()
-	pricing, ok := c.PricingPV[pvk.Features()]
+	pricing, ok := c.pvPricing(pvk)
 	if !ok {
 		log.Debugf("Persistent Volume pricing not found for %s: %s", pvk.GetStorageClass(), pvk.Features())
 		return &models.PV{}, nil
