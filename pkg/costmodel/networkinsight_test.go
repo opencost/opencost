@@ -141,8 +141,13 @@ func TestComputeNetworkInsights_EmptyBoundaryBatchesPreserveWindow(t *testing.T)
 	start := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 	end := start.Add(3 * time.Hour)
 	q := &recordingNetZoneQuerier{price: 0.5}
+	querier := &emptyBoundaryNetZoneQuerier{
+		NoOpMetricsQuerier: q.NoOpMetricsQuerier,
+		parent:             q,
+		nonEmptyHour:       1,
+	}
 	cm := &CostModel{
-		DataSource:    &emptyBoundaryNetInsightDataSource{querier: q, nonEmptyHour: 1},
+		DataSource:    &emptyBoundaryNetInsightDataSource{querier: querier},
 		BatchDuration: time.Hour,
 	}
 
@@ -154,20 +159,25 @@ func TestComputeNetworkInsights_EmptyBoundaryBatchesPreserveWindow(t *testing.T)
 	if !got.Window.Equal(wantWindow) {
 		t.Fatalf("Window = %s, want %s", got.Window, wantWindow)
 	}
+	if querier.call != 3 {
+		t.Fatalf("expected 3 batch queries, got %d", querier.call)
+	}
+	ni, ok := got.NetworkInsights["cluster-one/default/web-0"]
+	if !ok {
+		t.Fatalf("missing middle-batch insight; got %+v", got.NetworkInsights)
+	}
+	if math.Abs(ni.NetworkTotalCost-0.5) > 1e-9 {
+		t.Errorf("NetworkTotalCost = %v, want 0.5", ni.NetworkTotalCost)
+	}
 }
 
 type emptyBoundaryNetInsightDataSource struct {
 	source.OpenCostDataSource
-	querier      *recordingNetZoneQuerier
-	nonEmptyHour int
+	querier source.MetricsQuerier
 }
 
 func (s *emptyBoundaryNetInsightDataSource) Metrics() source.MetricsQuerier {
-	return &emptyBoundaryNetZoneQuerier{
-		NoOpMetricsQuerier: s.querier.NoOpMetricsQuerier,
-		parent:             s.querier,
-		nonEmptyHour:       s.nonEmptyHour,
-	}
+	return s.querier
 }
 
 type emptyBoundaryNetZoneQuerier struct {
