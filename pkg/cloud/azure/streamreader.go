@@ -221,10 +221,16 @@ func newStreamBlock(
 		}
 
 		var body io.ReadCloser = resp.NewRetryReader(ctx, retryOpts)
-		_, err = io.Copy(block.buffer, body)
+		n, err := io.Copy(block.buffer, body)
 		if err != nil {
 			_ = body.Close()
 			block.err = err
+			close(block.done)
+			return
+		}
+		if n != block.capacity {
+			_ = body.Close()
+			block.err = io.ErrUnexpectedEOF
 			close(block.done)
 			return
 		}

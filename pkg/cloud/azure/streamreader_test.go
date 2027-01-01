@@ -95,8 +95,14 @@ func TestStreamReader_ExactBlockMultipleNoOutOfRangeRequest(t *testing.T) {
 				t.Fatalf("read %d bytes, want %d", len(got), blobSize)
 			}
 
-			// Give any buggy detached prefetch goroutine time to hit the server.
-			time.Sleep(150 * time.Millisecond)
+			// If a regressed prefetch was scheduled, wait for it to finish before checking requests.
+			if sr.next != nil {
+				select {
+				case <-sr.next.done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for unexpected prefetch block")
+				}
+			}
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -104,5 +110,37 @@ func TestStreamReader_ExactBlockMultipleNoOutOfRangeRequest(t *testing.T) {
 				t.Fatalf("expected %d in-range GET request(s) and 0 out-of-range requests, got %d requests (%v) with %d out-of-range", tc.wantCount, len(rangeReqs), rangeReqs, outOfRange)
 			}
 		})
+	}
+}
+
+func TestStreamReader_ShortReadReturnsUnexpectedEOFAndClosesBody(t *testing.T) {
+	blobSize := int64(defaultBlockSize)
+	shortPayload := bytes.Repeat([]byte("a"), defaultBlockSize-16)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", blobSize))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(shortPayload)-1, len(shortPayload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(shortPayload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(shortPayload)
+	}))
+	defer srv.Close()
+
+	client, err := azblob.NewClientWithNoCredential(srv.URL, nil)
+	if err != nil {
+		t.Fatalf("NewClientWithNoCredential: %v", err)
+	}
+	sr, err := NewStreamReader(client, "container", "blob.csv")
+	if err != nil {
+		t.Fatalf("NewStreamReader: %v", err)
+	}
+
+	_, err = io.ReadAll(sr)
+	if err != io.ErrUnexpectedEOF {
+		t.Fatalf("expected io.ErrUnexpectedEOF for shrunk blob, got %v", err)
 	}
 }
