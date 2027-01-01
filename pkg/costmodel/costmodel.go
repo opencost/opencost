@@ -1887,6 +1887,7 @@ func (cm *CostModel) QueryAllocationContext(ctx context.Context, window opencost
 					opencost.ComputePercentages(&parc)
 					alloc.ProportionalAssetResourceCosts[rawKey] = parc
 				}
+				alloc.ProportionalAssetResourceCosts.SanitizeNaN()
 			}
 
 		}

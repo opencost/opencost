@@ -34,6 +34,9 @@ func (cm *CostModel) ComputeAllocation(start, end time.Time) (*opencost.Allocati
 	// If the duration is short enough, compute the AllocationSet directly
 	if end.Sub(start) <= cm.BatchDuration {
 		as, _, err := cm.computeAllocation(start, end)
+		if err == nil && as != nil {
+			as.SanitizeNaN()
+		}
 		return as, err
 	}
 
