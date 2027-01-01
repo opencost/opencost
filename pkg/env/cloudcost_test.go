@@ -37,6 +37,40 @@ func TestGetCloudCostConfigPath(t *testing.T) {
 
 }
 
+func TestGetCloudCostIntervals(t *testing.T) {
+	getters := []struct {
+		name         string
+		envVar       string
+		get          func() int
+		defaultValue int
+	}{
+		{"GetCloudCostMonthToDateInterval", CloudCostMonthToDateIntervalVar, GetCloudCostMonthToDateInterval, 6},
+		{"GetCloudCostRefreshRateHours", CloudCostRefreshRateHoursEnvVar, GetCloudCostRefreshRateHours, 6},
+		{"GetCloudCostQueryWindowDays", CloudCostQueryWindowDaysEnvVar, GetCloudCostQueryWindowDays, 7},
+	}
+	for _, g := range getters {
+		tests := []struct {
+			name  string
+			value string
+			want  int
+		}{
+			{"unset uses default", "", g.defaultValue},
+			{"explicit", "3", 3},
+			{"garbage uses default", "many", g.defaultValue},
+			{"zero uses default", "0", g.defaultValue},
+			{"negative uses default", "-2", g.defaultValue},
+		}
+		for _, tt := range tests {
+			t.Run(g.name+"/"+tt.name, func(t *testing.T) {
+				t.Setenv(g.envVar, tt.value)
+				if got := g.get(); got != tt.want {
+					t.Errorf("%s() = %v, want %v", g.name, got, tt.want)
+				}
+			})
+		}
+	}
+}
+
 func TestGetCloudCostPvRetention(t *testing.T) {
 	tests := []struct {
 		name string
