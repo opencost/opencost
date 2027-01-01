@@ -1499,6 +1499,9 @@ func TestMarshalUnmarshal(t *testing.T) {
 			w: NewClosedWindow(t1, t2),
 		},
 		{
+			w: NewClosedWindow(t1.Add(125*time.Millisecond), t1.Add(875*time.Millisecond)),
+		},
+		{
 			w: NewWindow(&t1, nil),
 		},
 		{
