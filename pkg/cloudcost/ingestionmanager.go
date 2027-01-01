@@ -14,10 +14,17 @@ import (
 // IngestionManager is a config.Observer which creates Ingestor instances based on the signals that it receives from the
 // config.Controller
 type IngestionManager struct {
-	lock      sync.Mutex
-	ingestors map[string]*ingestor
-	config    IngestorConfig
-	repo      Repository
+	// lock serializes the operations that change or restart ingestors. Stopping an ingestor waits for its current
+	// sweep, which can take minutes, and lock is held for all of it.
+	lock sync.Mutex
+	// ingestorsLock guards the contents of ingestors. It is only held for the map access itself, never across a
+	// Stop or Start, so GetIngestors (and with it the status endpoint) does not wait for a rebuild. Changing the map
+	// needs lock and the write side of ingestorsLock; the holder of lock may read it without ingestorsLock, because
+	// every writer holds lock too.
+	ingestorsLock sync.RWMutex
+	ingestors     map[string]*ingestor
+	config        IngestorConfig
+	repo          Repository
 }
 
 // NewIngestionManager creates a new IngestionManager and registers it with the provided integration controller
@@ -120,10 +127,11 @@ func (im *IngestionManager) RebuildAll() {
 	wg.Wait()
 }
 
-// GetIngestors returns a copy of the ingestors map
+// GetIngestors returns a copy of the ingestors map. It does not wait for a rebuild, repair or config change that is in
+// progress: it returns the ingestors as they are registered at the moment of the call.
 func (im *IngestionManager) GetIngestors() map[string]*ingestor {
-	im.lock.Lock()
-	defer im.lock.Unlock()
+	im.ingestorsLock.RLock()
+	defer im.ingestorsLock.RUnlock()
 
 	// Return a copy to avoid race conditions
 	copy := make(map[string]*ingestor)
@@ -196,7 +204,9 @@ func (im *IngestionManager) deleteIngestor(integrationKey string) {
 	log.Infof("CloudCost: IngestionManager: deleting integration with key: %s", integrationKey)
 	ing.Stop()
 
+	im.ingestorsLock.Lock()
 	delete(im.ingestors, integrationKey)
+	im.ingestorsLock.Unlock()
 }
 
 // createIngestor stops existing ingestor with matching key then creates and starts and new ingestor
@@ -216,7 +226,9 @@ func (im *IngestionManager) createIngestor(config cloud.KeyedConfig) error {
 
 	ing.Start(false)
 
+	im.ingestorsLock.Lock()
 	im.ingestors[config.Key()] = ing
+	im.ingestorsLock.Unlock()
 
 	return nil
 }

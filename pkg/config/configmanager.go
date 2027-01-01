@@ -21,7 +21,9 @@ type ConfigFileManager struct {
 // NewConfigFileManager creates a new backing storage and configuration file manager
 func NewConfigFileManager(configStore storage.Storage) *ConfigFileManager {
 	if configStore == nil {
-		configStore = storage.NewFileStorage("/")
+		// Configuration files can carry cloud credentials (custom pricing service keys, client secrets), so they
+		// are written readable by their owner only.
+		configStore = storage.NewPrivateFileStorage("/")
 	}
 
 	return &ConfigFileManager{

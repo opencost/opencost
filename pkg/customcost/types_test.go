@@ -297,3 +297,27 @@ func TestParseCustomCostResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomCostAddListUnitPrice(t *testing.T) {
+	tests := map[string]struct {
+		prices []float32
+		units  []string
+		want   float32
+	}{
+		"same price and unit": {prices: []float32{0.1, 0.1, 0.1}, units: []string{"hours", "hours", "hours"}, want: 0.1},
+		"different prices":    {prices: []float32{0.1, 0.2}, units: []string{"hours", "hours"}, want: 0},
+		"different units":     {prices: []float32{0.1, 0.1}, units: []string{"hours", "GB"}, want: 0},
+		"stays unset":         {prices: []float32{0.1, 0.2, 0.1}, units: []string{"hours", "hours", "hours"}, want: 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			total := &CustomCost{ListUnitPrice: tt.prices[0], UsageUnit: tt.units[0]}
+			for i := 1; i < len(tt.prices); i++ {
+				total.Add(&CustomCost{ListUnitPrice: tt.prices[i], UsageUnit: tt.units[i]})
+			}
+			if total.ListUnitPrice != tt.want {
+				t.Errorf("Add() ListUnitPrice = %v, want %v", total.ListUnitPrice, tt.want)
+			}
+		})
+	}
+}

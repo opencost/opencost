@@ -2,9 +2,11 @@ package httputil
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -127,4 +129,64 @@ func TestNewStreamingClientClonesWithoutMutatingDefault(t *testing.T) {
 	if def.ResponseHeaderTimeout == PricingTimeout {
 		t.Fatal("mutated the shared default transport's ResponseHeaderTimeout")
 	}
+}
+
+func TestStreamingGetWithRedirectCheck(t *testing.T) {
+	final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("final"))
+	}))
+	defer final.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, final.URL, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	t.Run("nil check follows redirects", func(t *testing.T) {
+		resp, err := StreamingGetWithRedirectCheck(context.Background(), redirector.URL, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if string(body) != "final" {
+			t.Fatalf("expected the redirect target body, got %q", body)
+		}
+	})
+
+	t.Run("check sees the redirect target and can accept it", func(t *testing.T) {
+		var seen string
+		resp, err := StreamingGetWithRedirectCheck(context.Background(), redirector.URL, func(req *http.Request, via []*http.Request) error {
+			seen = req.URL.String()
+			if len(via) != 1 {
+				t.Errorf("expected 1 prior request, got %d", len(via))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		resp.Body.Close()
+		if seen != final.URL {
+			t.Fatalf("check saw %q, want %q", seen, final.URL)
+		}
+	})
+
+	t.Run("check error aborts the download", func(t *testing.T) {
+		resp, err := StreamingGetWithRedirectCheck(context.Background(), redirector.URL, func(*http.Request, []*http.Request) error {
+			return errors.New("redirect refused")
+		})
+		if err == nil {
+			resp.Body.Close()
+			t.Fatal("expected the redirect to be refused")
+		}
+		if !strings.Contains(err.Error(), "redirect refused") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("bad URL", func(t *testing.T) {
+		if _, err := StreamingGetWithRedirectCheck(context.Background(), "://bad", nil); err == nil {
+			t.Fatal("expected an error building the request")
+		}
+	})
 }

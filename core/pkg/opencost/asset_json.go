@@ -47,9 +47,13 @@ func (a *Any) UnmarshalJSON(b []byte) error {
 }
 
 // Converts interface{} to Any, carrying over relevant fields
-func (a *Any) InterfaceToAny(itf interface{}) error {
+func (a *Any) InterfaceToAny(itf interface{}) (retErr error) {
+	defer recoverDecode(&retErr)
 
-	fmap := itf.(map[string]interface{})
+	fmap, ok := itf.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("expected a JSON object but found %T", itf)
+	}
 
 	// parse properties map to AssetProperties
 	fproperties := fmap["properties"].(map[string]interface{})
@@ -127,9 +131,13 @@ func (ca *Cloud) UnmarshalJSON(b []byte) error {
 }
 
 // Converts interface{} to Cloud, carrying over relevant fields
-func (ca *Cloud) InterfaceToCloud(itf interface{}) error {
+func (ca *Cloud) InterfaceToCloud(itf interface{}) (retErr error) {
+	defer recoverDecode(&retErr)
 
-	fmap := itf.(map[string]interface{})
+	fmap, ok := itf.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("expected a JSON object but found %T", itf)
+	}
 
 	// parse properties map to AssetProperties
 	fproperties := fmap["properties"].(map[string]interface{})
@@ -207,9 +215,13 @@ func (cm *ClusterManagement) UnmarshalJSON(b []byte) error {
 }
 
 // Converts interface{} to ClusterManagement, carrying over relevant fields
-func (cm *ClusterManagement) InterfaceToClusterManagement(itf interface{}) error {
+func (cm *ClusterManagement) InterfaceToClusterManagement(itf interface{}) (retErr error) {
+	defer recoverDecode(&retErr)
 
-	fmap := itf.(map[string]interface{})
+	fmap, ok := itf.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("expected a JSON object but found %T", itf)
+	}
 
 	// parse properties map to AssetProperties
 	fproperties := fmap["properties"].(map[string]interface{})
@@ -288,9 +300,13 @@ func (d *Disk) UnmarshalJSON(b []byte) error {
 }
 
 // Converts interface{} to Disk, carrying over relevant fields
-func (d *Disk) InterfaceToDisk(itf interface{}) error {
+func (d *Disk) InterfaceToDisk(itf interface{}) (retErr error) {
+	defer recoverDecode(&retErr)
 
-	fmap := itf.(map[string]interface{})
+	fmap, ok := itf.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("expected a JSON object but found %T", itf)
+	}
 
 	// parse properties map to AssetProperties
 	fproperties := fmap["properties"].(map[string]interface{})
@@ -408,9 +424,13 @@ func (n *Network) UnmarshalJSON(b []byte) error {
 }
 
 // Converts interface{} to Network, carrying over relevant fields
-func (n *Network) InterfaceToNetwork(itf interface{}) error {
+func (n *Network) InterfaceToNetwork(itf interface{}) (retErr error) {
+	defer recoverDecode(&retErr)
 
-	fmap := itf.(map[string]interface{})
+	fmap, ok := itf.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("expected a JSON object but found %T", itf)
+	}
 
 	// parse properties map to AssetProperties
 	fproperties := fmap["properties"].(map[string]interface{})
@@ -508,9 +528,13 @@ func (n *Node) UnmarshalJSON(b []byte) error {
 }
 
 // Converts interface{} to Node, carrying over relevant fields
-func (n *Node) InterfaceToNode(itf interface{}) error {
+func (n *Node) InterfaceToNode(itf interface{}) (retErr error) {
+	defer recoverDecode(&retErr)
 
-	fmap := itf.(map[string]interface{})
+	fmap, ok := itf.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("expected a JSON object but found %T", itf)
+	}
 
 	// parse properties map to AssetProperties
 	fproperties := fmap["properties"].(map[string]interface{})
@@ -628,9 +652,13 @@ func (lb *LoadBalancer) UnmarshalJSON(b []byte) error {
 }
 
 // Converts interface{} to LoadBalancer, carrying over relevant fields
-func (lb *LoadBalancer) InterfaceToLoadBalancer(itf interface{}) error {
+func (lb *LoadBalancer) InterfaceToLoadBalancer(itf interface{}) (retErr error) {
+	defer recoverDecode(&retErr)
 
-	fmap := itf.(map[string]interface{})
+	fmap, ok := itf.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("expected a JSON object but found %T", itf)
+	}
 
 	// parse properties map to AssetProperties
 	fproperties := fmap["properties"].(map[string]interface{})
@@ -712,9 +740,13 @@ func (sa *SharedAsset) UnmarshalJSON(b []byte) error {
 }
 
 // Converts interface{} to SharedAsset, carrying over relevant fields
-func (sa *SharedAsset) InterfaceToSharedAsset(itf interface{}) error {
+func (sa *SharedAsset) InterfaceToSharedAsset(itf interface{}) (retErr error) {
+	defer recoverDecode(&retErr)
 
-	fmap := itf.(map[string]interface{})
+	fmap, ok := itf.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("expected a JSON object but found %T", itf)
+	}
 
 	// parse properties map to AssetProperties
 	fproperties := fmap["properties"].(map[string]interface{})
@@ -771,12 +803,17 @@ func (asr *AssetSetResponse) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (asr *AssetSetResponse) RawMessageToAssetSetResponse(assetMap map[string]*json.RawMessage) error {
+func (asr *AssetSetResponse) RawMessageToAssetSetResponse(assetMap map[string]*json.RawMessage) (retErr error) {
+	defer recoverDecode(&retErr)
 
 	newAssetMap := make(map[string]Asset)
 
 	// For each item in asset map, unmarshal to appropriate type
 	for key, rawMessage := range assetMap {
+
+		if rawMessage == nil {
+			return fmt.Errorf("asset %q is null", key)
+		}
 
 		var f interface{}
 
@@ -785,7 +822,10 @@ func (asr *AssetSetResponse) RawMessageToAssetSetResponse(assetMap map[string]*j
 			return err
 		}
 
-		fmap := f.(map[string]interface{})
+		fmap, ok := f.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("asset %q: expected a JSON object but found %T", key, f)
+		}
 
 		switch t := fmap["type"]; t {
 		case "Cloud":
@@ -913,6 +953,19 @@ func (asrr *AssetSetRangeResponse) UnmarshalJSON(b []byte) error {
 }
 
 // Extra decoding util functions, for clarity
+
+// recoverDecode converts a panic raised while decoding asset JSON into an error. The decoders
+// below read nested values from untyped maps, and input from outside the process (for example a
+// stored or proxied response) can omit a key or give it an unexpected type; that must fail the
+// decode, not crash the caller.
+//
+// shortcut: nested assertions are guarded by this recover rather than checked one by one;
+// replace them with typed structs if the asset wire format is ever reworked.
+func recoverDecode(retErr *error) {
+	if r := recover(); r != nil {
+		*retErr = fmt.Errorf("invalid asset JSON: %v", r)
+	}
+}
 
 // Creates an AssetProperties directly from map[string]interface{}
 func toAssetProp(fproperties map[string]interface{}) AssetProperties {

@@ -30,6 +30,11 @@ type KubeMetricsOpts struct {
 	EmitKubeStateMetrics          bool
 	EmitKubeStateMetricsV1Only    bool
 	EmitDeprecatedMetrics         bool
+	// EmitDaemonSetAnnotations emits the daemonset_annotations metric (EMIT_DAEMONSET_ANNOTATIONS_METRIC).
+	EmitDaemonSetAnnotations bool
+	// EmitDaemonSetArguments emits the daemonset_arguments metric (EMIT_DAEMONSET_ARGUMENTS_METRIC).
+	// Container arguments and annotations can hold credentials, so both default to off.
+	EmitDaemonSetArguments bool
 }
 
 // DefaultKubeMetricsOpts returns KubeMetricsOpts with default values set
@@ -41,6 +46,19 @@ func DefaultKubeMetricsOpts() *KubeMetricsOpts {
 		EmitKubeStateMetrics:          true,
 		EmitKubeStateMetricsV1Only:    false,
 		EmitDeprecatedMetrics:         false,
+		EmitDaemonSetAnnotations:      false,
+		EmitDaemonSetArguments:        false,
+	}
+}
+
+// disableSensitiveDaemonSetMetrics adds the DaemonSet metrics that expose container arguments
+// and annotations to the disabled list unless opts explicitly enables them.
+func disableSensitiveDaemonSetMetrics(opts *KubeMetricsOpts, metricsConfig *MetricsConfig) {
+	if !opts.EmitDaemonSetAnnotations {
+		metricsConfig.DisabledMetrics = append(metricsConfig.DisabledMetrics, "daemonset_annotations")
+	}
+	if !opts.EmitDaemonSetArguments {
+		metricsConfig.DisabledMetrics = append(metricsConfig.DisabledMetrics, "daemonset_arguments")
 	}
 }
 
@@ -69,6 +87,8 @@ func InitKubeMetrics(
 				"kube_pod_status_phase",
 			)
 		}
+
+		disableSensitiveDaemonSetMetrics(opts, metricsConfig)
 
 		prometheus.MustRegister(KubeModelCollector{
 			KubeClusterCache: clusterCache,

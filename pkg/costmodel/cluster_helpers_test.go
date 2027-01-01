@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	coreenv "github.com/opencost/opencost/core/pkg/env"
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/source"
 	"github.com/opencost/opencost/core/pkg/util"
@@ -728,6 +729,10 @@ func TestBuildNodeMap(t *testing.T) {
 }
 
 func TestBuildGPUCostMap(t *testing.T) {
+	// The provider config writes a default pricing file into CONFIG_PATH when
+	// none exists; keep it out of the default config folder (/var/configs).
+	t.Setenv(coreenv.ConfigPathEnvVar, t.TempDir())
+
 	cases := []struct {
 		name       string
 		promResult []*source.QueryResult
@@ -894,6 +899,9 @@ func TestBuildGPUCostMap(t *testing.T) {
 }
 
 func TestAssetCustompricing(t *testing.T) {
+	// The provider config resolves its file inside CONFIG_PATH; keep it out of
+	// the default config folder (/var/configs).
+	t.Setenv(coreenv.ConfigPathEnvVar, t.TempDir())
 
 	windowStart := time.Date(2020, time.April, 13, 0, 0, 0, 0, time.UTC)
 	windowEnd := windowStart.Add(time.Hour)
