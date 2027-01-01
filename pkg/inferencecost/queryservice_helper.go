@@ -77,6 +77,9 @@ func ParseInferenceCostRequest(qp mapper.PrimitiveMap) (*QueryRequest, error) {
 	// Derive step from accumulate. When no accumulate is requested the step
 	// spans the full window (produces a single data point).
 	step := stepFromAccumulate(accumulate, *window.Start(), *window.End())
+	if err := window.ValidateQueryBounds(step); err != nil {
+		return nil, fmt.Errorf("invalid 'window' parameter: %w", err)
+	}
 
 	return &QueryRequest{
 		Start:       *window.Start(),

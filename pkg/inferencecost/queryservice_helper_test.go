@@ -191,3 +191,28 @@ func TestParseInferenceCostRequest_WindowOverLimit(t *testing.T) {
 		t.Fatal("a multi-year window must be rejected")
 	}
 }
+
+func TestParseInferenceCostRequest_StepsOverLimit(t *testing.T) {
+	t.Setenv("MAX_QUERY_STEPS", "10")
+
+	if _, err := ParseInferenceCostRequest(makeQP(map[string]string{
+		"window":     validWindowStr(),
+		"accumulate": "day",
+	})); err != nil {
+		t.Fatalf("1d with accumulate=day (1 step) must be accepted: %v", err)
+	}
+
+	if _, err := ParseInferenceCostRequest(makeQP(map[string]string{
+		"window":     validWindowStr(),
+		"accumulate": "hour",
+	})); err == nil {
+		t.Fatal("1d with accumulate=hour (24 steps) must be rejected when MAX_QUERY_STEPS=10")
+	}
+
+	if _, err := ParseInferenceCostTimeseriesRequest(makeQP(map[string]string{
+		"window":     validWindowStr(),
+		"accumulate": "hour",
+	})); err == nil {
+		t.Fatal("timeseries 1d with accumulate=hour (24 steps) must be rejected when MAX_QUERY_STEPS=10")
+	}
+}
