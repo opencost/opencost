@@ -285,6 +285,7 @@ func (i Item) toRateCard() Price {
 			if price.Value > 0 {
 				unitPrice = price.Value
 				model = price.Model
+				break
 			}
 		}
 	}

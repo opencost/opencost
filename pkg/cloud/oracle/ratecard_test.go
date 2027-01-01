@@ -316,3 +316,95 @@ func TestRCSRefresh_KeepsPricesOnEmptyPriceList(t *testing.T) {
 		})
 	}
 }
+
+func TestItemToRateCard_FirstNonZeroRangePrice(t *testing.T) {
+	type priceInput struct {
+		model string
+		value float64
+	}
+
+	makeItem := func(prices ...priceInput) Item {
+		rawPrices := make([]struct {
+			Model string  `json:"model"`
+			Value float64 `json:"value"`
+		}, len(prices))
+		for i, p := range prices {
+			rawPrices[i].Model = p.model
+			rawPrices[i].Value = p.value
+		}
+		return Item{
+			PartNumber:  "B99999",
+			DisplayName: "Test Range Product",
+			MetricName:  "Unit Per Hour",
+			CurrencyCodeLocalizations: []struct {
+				CurrencyCode string `json:"currencyCode"`
+				Prices       []struct {
+					Model string  `json:"model"`
+					Value float64 `json:"value"`
+				} `json:"prices"`
+			}{
+				{
+					CurrencyCode: currencyCodeUSD,
+					Prices:       rawPrices,
+				},
+			},
+		}
+	}
+
+	testCases := []struct {
+		name      string
+		item      Item
+		wantPrice float64
+		wantModel string
+	}{
+		{
+			name: "multiple positive range tiers selects first",
+			item: makeItem(
+				priceInput{model: "PAY_AS_YOU_GO", value: 372.0},
+				priceInput{model: "VOLUME_DISCOUNT", value: 260.4},
+				priceInput{model: "DEEP_DISCOUNT", value: 100.0},
+			),
+			wantPrice: 372.0,
+			wantModel: "PAY_AS_YOU_GO",
+		},
+		{
+			name: "leading zero free tier skipped for first positive tier",
+			item: makeItem(
+				priceInput{model: "FREE_TIER", value: 0},
+				priceInput{model: "TIER_1", value: 0.1},
+				priceInput{model: "TIER_2", value: 0.005},
+			),
+			wantPrice: 0.1,
+			wantModel: "TIER_1",
+		},
+		{
+			name:      "all zero tiers returns zero",
+			item:      makeItem(priceInput{model: "FREE", value: 0}),
+			wantPrice: 0,
+			wantModel: "",
+		},
+		{
+			name:      "no localizations returns zero",
+			item:      Item{PartNumber: "B00000", DisplayName: "Empty"},
+			wantPrice: 0,
+			wantModel: "",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.item.toRateCard()
+			assert.Equal(t, tc.wantPrice, got.UnitPrice)
+			assert.Equal(t, tc.wantModel, got.Model)
+		})
+	}
+
+	t.Run("fixture range-priced SKU uses first non-zero tier", func(t *testing.T) {
+		rcs, server := testSetupRateCardStore(t)
+		defer server.Close()
+
+		store := rcs.Store()
+		require.Contains(t, store, "B97172")
+		assert.Equal(t, 0.1, store["B97172"].UnitPrice)
+	})
+}
