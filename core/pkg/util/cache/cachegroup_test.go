@@ -148,8 +148,13 @@ func TestCacheGroupExpirationPolicy(t *testing.T) {
 	})
 
 	time.Sleep(2100 * time.Millisecond)
-	if len(g.cache) > 0 {
-		t.Errorf("Expected cache to be empty (expired). Cache length was: %d\n", len(g.cache))
+
+	// The eviction runner deletes entries under g.lock, so read the map under it too.
+	g.lock.Lock()
+	n := len(g.cache)
+	g.lock.Unlock()
+	if n > 0 {
+		t.Errorf("Expected cache to be empty (expired). Cache length was: %d\n", n)
 	}
 }
 
