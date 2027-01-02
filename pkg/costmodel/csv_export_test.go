@@ -177,4 +177,27 @@ func Test_UpdateCSV(t *testing.T) {
 		err := UpdateCSV(context.TODO(), storage, model, false, nil)
 		require.Equal(t, err, errNoData)
 	})
+
+	t.Run("allocation with nil properties does not panic", func(t *testing.T) {
+		storage := &filemanager.InMemoryFile{}
+		model := &AllocationModelMock{
+			DateRangeFunc: func(_ int) (time.Time, time.Time, error) {
+				return time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2021, 1, 2, 0, 0, 0, 0, time.UTC), nil
+			},
+			ComputeAllocationFunc: func(start time.Time, end time.Time) (*opencost.AllocationSet, error) {
+				return &opencost.AllocationSet{
+					Allocations: map[string]*opencost.Allocation{
+						"idle": {
+							CPUCost: 1.5,
+						},
+					},
+				}, nil
+			},
+		}
+		err := UpdateCSV(context.TODO(), storage, model, true, []string{"app"})
+		require.NoError(t, err)
+		assert.Equal(t, `Date,Namespace,Cluster,ControllerKind,ControllerName,Pod,Container,CPUCoreUsageAverage,CPUCoreRequestAverage,RAMBytesUsageAverage,RAMBytesRequestAverage,NetworkReceiveBytes,NetworkTransferBytes,GPUs,PVBytes,CPUCost,RAMCost,NetworkCost,PVCost,GPUCost,TotalCost,Labels,Label_app
+2021-01-01,,,,,,,0,0,0,0,0,0,0,0,1.5,0,0,0,0,1.5,,
+`, string(storage.Data))
+	})
 }

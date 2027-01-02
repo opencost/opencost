@@ -180,6 +180,9 @@ func (e *csvExporter) writeCSVToWriter(ctx context.Context, w io.Writer, dates [
 		{
 			column: "Namespace",
 			value: func(data rowData) string {
+				if data.alloc.Properties == nil {
+					return ""
+				}
 				return data.alloc.Properties.Namespace
 			},
 		},
@@ -195,24 +198,36 @@ func (e *csvExporter) writeCSVToWriter(ctx context.Context, w io.Writer, dates [
 		{
 			column: "ControllerKind",
 			value: func(data rowData) string {
+				if data.alloc.Properties == nil {
+					return ""
+				}
 				return data.alloc.Properties.ControllerKind
 			},
 		},
 		{
 			column: "ControllerName",
 			value: func(data rowData) string {
+				if data.alloc.Properties == nil {
+					return ""
+				}
 				return data.alloc.Properties.Controller
 			},
 		},
 		{
 			column: "Pod",
 			value: func(data rowData) string {
+				if data.alloc.Properties == nil {
+					return ""
+				}
 				return data.alloc.Properties.Pod
 			},
 		},
 		{
 			column: "Container",
 			value: func(data rowData) string {
+				if data.alloc.Properties == nil {
+					return ""
+				}
 				return data.alloc.Properties.Container
 			},
 		},
@@ -305,6 +320,9 @@ func (e *csvExporter) writeCSVToWriter(ctx context.Context, w io.Writer, dates [
 		csvDef = append(csvDef, columnDef{
 			column: "Labels",
 			value: func(data rowData) string {
+				if data.alloc.Properties == nil {
+					return ""
+				}
 				return fmtLabelsCSV(data.alloc.Properties.Labels)
 			},
 		})
@@ -314,6 +332,9 @@ func (e *csvExporter) writeCSVToWriter(ctx context.Context, w io.Writer, dates [
 		csvDef = append(csvDef, columnDef{
 			column: "Label_" + label,
 			value: func(data rowData) string {
+				if data.alloc.Properties == nil {
+					return ""
+				}
 				value := data.alloc.Properties.Labels[label]
 				return value
 			},
