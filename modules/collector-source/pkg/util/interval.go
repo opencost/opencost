@@ -33,6 +33,11 @@ func NewInterval(def string) (Interval, error) {
 		panic(fmt.Sprintf("NewInterval: regex failure on int '%s'", def))
 	}
 
+	// A zero length interval ends where it starts, so a loop that waits for its end never pauses.
+	if num == 0 {
+		return nil, fmt.Errorf("interval '%s' must be greater than zero", def)
+	}
+
 	switch match[2] {
 	case "s":
 		return &durationInterval{time.Duration(num) * time.Second}, nil

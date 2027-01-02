@@ -29,6 +29,16 @@ func TestNewInterval(t *testing.T) {
 			want:    nil,
 			wantErr: true,
 		},
+		"zero seconds": {
+			def:     "0s",
+			want:    nil,
+			wantErr: true,
+		},
+		"zero weeks": {
+			def:     "0w",
+			want:    nil,
+			wantErr: true,
+		},
 		"one minute": {
 			def: "1m",
 			want: &durationInterval{
