@@ -228,6 +228,55 @@ func trimAllocationSetRangeToRequestWindow(asr *opencost.AllocationSetRange, req
 	return trimmed
 }
 
+func trimSummaryAllocationSetRangeToRequestWindow(sasr *opencost.SummaryAllocationSetRange, requestWindow opencost.Window) *opencost.SummaryAllocationSetRange {
+	if sasr == nil {
+		return nil
+	}
+
+	trimmed := opencost.NewSummaryAllocationSetRange()
+	for _, sas := range sasr.SummaryAllocationSets {
+		if sas == nil || sas.Window.Start() == nil || sas.Window.End() == nil {
+			continue
+		}
+		if sas.Window.Start().Before(*requestWindow.End()) && sas.Window.End().After(*requestWindow.Start()) {
+			trimmed.Append(sas)
+		}
+	}
+
+	return trimmed
+}
+
+// summarizeAllocationSetRange converts allocations to summaries before
+// aggregating and accumulating, so per-allocation GPU weights survive.
+func summarizeAllocationSetRange(asr *opencost.AllocationSetRange, aggregateBy []string, accumulateBy opencost.AccumulateOption, requestWindow opencost.Window) (*opencost.SummaryAllocationSetRange, error) {
+	if asr == nil {
+		return opencost.NewSummaryAllocationSetRange(), nil
+	}
+
+	sasl := make([]*opencost.SummaryAllocationSet, 0, len(asr.Allocations))
+	for _, as := range asr.Allocations {
+		sasl = append(sasl, opencost.NewSummaryAllocationSet(as, nil, nil, false, false))
+	}
+	sasr := opencost.NewSummaryAllocationSetRange(sasl...)
+
+	if len(aggregateBy) > 0 {
+		if err := sasr.AggregateBy(aggregateBy, nil); err != nil {
+			return nil, err
+		}
+	}
+
+	if accumulateBy != opencost.AccumulateOptionNone && len(sasr.SummaryAllocationSets) > 0 {
+		var err error
+		sasr, err = sasr.Accumulate(accumulateBy)
+		if err != nil {
+			return nil, err
+		}
+		sasr = trimSummaryAllocationSetRangeToRequestWindow(sasr, requestWindow)
+	}
+
+	return sasr, nil
+}
+
 // allocationRequestContext returns the context an allocation request computes under. It ends when the client goes
 // away or when the server's write deadline passes, after which the response can no longer be delivered and further
 // computation would be wasted.
@@ -337,33 +386,11 @@ func (a *Accesses) ComputeAllocationHandlerSummary(w http.ResponseWriter, r *htt
 		asr = filteredASR
 	}
 
-	// Aggregate, if requested
-	if len(aggregateBy) > 0 {
-		err = asr.AggregateBy(aggregateBy, nil)
-		if err != nil {
-			proto.WriteError(w, proto.InternalServerError(err.Error()))
-			return
-		}
+	sasr, err := summarizeAllocationSetRange(asr, aggregateBy, accumulateBy, window)
+	if err != nil {
+		proto.WriteError(w, proto.InternalServerError(err.Error()))
+		return
 	}
-
-	// Accumulate, if requested. A filter that matches nothing leaves no sets, and
-	// there is nothing to accumulate then.
-	if accumulateBy != opencost.AccumulateOptionNone && len(asr.Allocations) > 0 {
-		asr, err = asr.Accumulate(accumulateBy)
-		if err != nil {
-			proto.WriteError(w, proto.InternalServerError(err.Error()))
-			return
-		}
-
-		asr = trimAllocationSetRangeToRequestWindow(asr, window)
-	}
-
-	sasl := []*opencost.SummaryAllocationSet{}
-	for _, as := range asr.Allocations {
-		sas := opencost.NewSummaryAllocationSet(as, nil, nil, false, false)
-		sasl = append(sasl, sas)
-	}
-	sasr := opencost.NewSummaryAllocationSetRange(sasl...)
 
 	WriteData(w, sasr, nil)
 }

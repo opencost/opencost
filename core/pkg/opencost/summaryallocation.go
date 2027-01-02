@@ -48,6 +48,10 @@ type SummaryAllocation struct {
 	Share                  bool                  `json:"-"`
 	UnmountedPVCost        float64               `json:"-"`
 	Efficiency             float64               `json:"efficiency"`
+
+	gpuObserved               bool
+	gpuObservedCost           float64
+	gpuObservedCostEfficiency float64
 }
 
 // NewSummaryAllocation converts an Allocation to a SummaryAllocation by
@@ -105,6 +109,14 @@ func NewSummaryAllocation(alloc *Allocation, reconcile, reconcileNetwork bool) *
 		sa.NetworkCost -= alloc.NetworkCostAdjustment
 	}
 
+	if gpuUsageAvg != nil && sa.GPURequestAverage != nil {
+		sa.gpuObserved = true
+		if sa.GPUCost > 0 {
+			sa.gpuObservedCost = sa.GPUCost
+			sa.gpuObservedCostEfficiency = sa.GPUCost * sa.gpuUsageEfficiency()
+		}
+	}
+
 	// If the allocation is unmounted, set UnmountedPVCost to the full PVCost.
 	if sa.IsUnmounted() {
 		sa.UnmountedPVCost = sa.PVCost
@@ -153,7 +165,7 @@ func (sa *SummaryAllocation) Add(that *SummaryAllocation) error {
 		gpuReqMins = &result
 	}
 
-	if sa.GPURequestAverage != nil && that.GPURequestAverage != nil {
+	if that.GPURequestAverage != nil {
 		if gpuReqMins == nil {
 			result := *that.GPURequestAverage * that.Minutes()
 			gpuReqMins = &result
@@ -224,6 +236,9 @@ func (sa *SummaryAllocation) Add(that *SummaryAllocation) error {
 	sa.CPUCost += that.CPUCost
 	sa.ExternalCost += that.ExternalCost
 	sa.GPUCost += that.GPUCost
+	sa.gpuObserved = sa.gpuObserved || that.gpuObserved
+	sa.gpuObservedCost += that.gpuObservedCost
+	sa.gpuObservedCostEfficiency += that.gpuObservedCostEfficiency
 	sa.LoadBalancerCost += that.LoadBalancerCost
 	sa.NetworkCost += that.NetworkCost
 	sa.PVCost += that.PVCost
@@ -237,27 +252,30 @@ func (sa *SummaryAllocation) Add(that *SummaryAllocation) error {
 // Clone copies the SummaryAllocation and returns the copy
 func (sa *SummaryAllocation) Clone() *SummaryAllocation {
 	return &SummaryAllocation{
-		Name:                   sa.Name,
-		Properties:             sa.Properties.Clone(),
-		Start:                  sa.Start,
-		End:                    sa.End,
-		CPUCoreRequestAverage:  sa.CPUCoreRequestAverage,
-		CPUCoreLimitAverage:    sa.CPUCoreLimitAverage,
-		CPUCoreUsageAverage:    sa.CPUCoreUsageAverage,
-		CPUCost:                sa.CPUCost,
-		GPURequestAverage:      sa.GPURequestAverage,
-		GPUUsageAverage:        sa.GPUUsageAverage,
-		GPUCost:                sa.GPUCost,
-		NetworkCost:            sa.NetworkCost,
-		LoadBalancerCost:       sa.LoadBalancerCost,
-		PVCost:                 sa.PVCost,
-		RAMBytesRequestAverage: sa.RAMBytesRequestAverage,
-		RAMBytesLimitAverage:   sa.RAMBytesLimitAverage,
-		RAMBytesUsageAverage:   sa.RAMBytesUsageAverage,
-		RAMCost:                sa.RAMCost,
-		SharedCost:             sa.SharedCost,
-		ExternalCost:           sa.ExternalCost,
-		Efficiency:             sa.Efficiency,
+		Name:                      sa.Name,
+		Properties:                sa.Properties.Clone(),
+		Start:                     sa.Start,
+		End:                       sa.End,
+		CPUCoreRequestAverage:     sa.CPUCoreRequestAverage,
+		CPUCoreLimitAverage:       sa.CPUCoreLimitAverage,
+		CPUCoreUsageAverage:       sa.CPUCoreUsageAverage,
+		CPUCost:                   sa.CPUCost,
+		GPURequestAverage:         sa.GPURequestAverage,
+		GPUUsageAverage:           sa.GPUUsageAverage,
+		GPUCost:                   sa.GPUCost,
+		NetworkCost:               sa.NetworkCost,
+		LoadBalancerCost:          sa.LoadBalancerCost,
+		PVCost:                    sa.PVCost,
+		RAMBytesRequestAverage:    sa.RAMBytesRequestAverage,
+		RAMBytesLimitAverage:      sa.RAMBytesLimitAverage,
+		RAMBytesUsageAverage:      sa.RAMBytesUsageAverage,
+		RAMCost:                   sa.RAMCost,
+		SharedCost:                sa.SharedCost,
+		ExternalCost:              sa.ExternalCost,
+		Efficiency:                sa.Efficiency,
+		gpuObserved:               sa.gpuObserved,
+		gpuObservedCost:           sa.gpuObservedCost,
+		gpuObservedCostEfficiency: sa.gpuObservedCostEfficiency,
 	}
 }
 
@@ -325,6 +343,18 @@ func (sa *SummaryAllocation) Equal(that *SummaryAllocation) bool {
 		return false
 	}
 
+	if sa.gpuObserved != that.gpuObserved {
+		return false
+	}
+
+	if sa.gpuObservedCost != that.gpuObservedCost {
+		return false
+	}
+
+	if sa.gpuObservedCostEfficiency != that.gpuObservedCostEfficiency {
+		return false
+	}
+
 	if sa.NetworkCost != that.NetworkCost {
 		return false
 	}
@@ -370,6 +400,40 @@ func (sa *SummaryAllocation) generateKey(aggregateBy []string, labelConfig *Labe
 	}
 
 	return sa.Properties.GenerateKey(aggregateBy, labelConfig)
+}
+
+// GPUEfficiency is the cost-weighted average of GPU efficiency across the
+// allocations summarized by this SummaryAllocation.
+func (sa *SummaryAllocation) GPUEfficiency() float64 {
+	if sa == nil || sa.IsIdle() {
+		return 0.0
+	}
+
+	if sa.gpuObserved || sa.gpuObservedCost > 0 {
+		if sa.gpuObservedCost > 0 {
+			return sa.gpuObservedCostEfficiency / sa.gpuObservedCost
+		}
+		return 0.0
+	}
+
+	return sa.gpuUsageEfficiency()
+}
+
+// gpuUsageEfficiency is the per-allocation ratio of GPU usage to request.
+func (sa *SummaryAllocation) gpuUsageEfficiency() float64 {
+	if sa == nil || sa.GPURequestAverage == nil || sa.GPUUsageAverage == nil {
+		return 0.0
+	}
+
+	if *sa.GPURequestAverage > 0 && *sa.GPUUsageAverage > 0 {
+		return *sa.GPUUsageAverage / *sa.GPURequestAverage
+	}
+
+	if *sa.GPUUsageAverage == 0.0 || sa.GPUCost == 0.0 {
+		return 0.0
+	}
+
+	return 1.0
 }
 
 // IsExternal is true if the given SummaryAllocation represents external costs.
@@ -1723,6 +1787,8 @@ func (sasr *SummaryAllocationSetRange) Accumulate(accumulateBy AccumulateOption)
 		return sasr.accumulateByWeek()
 	case AccumulateOptionMonth:
 		return sasr.accumulateByMonth()
+	case AccumulateOptionQuarter:
+		return sasr.accumulateByQuarter()
 	default:
 		// this should never happen
 		return nil, fmt.Errorf("unexpected error, invalid accumulateByType: %s", accumulateBy)
@@ -1823,6 +1889,43 @@ func (sasr *SummaryAllocationSetRange) accumulateByMonth() (*SummaryAllocationSe
 
 		// either the month has ended, or there are no more summary allocation sets
 		if month != nextDayMonth || i == len(sasr.SummaryAllocationSets)-1 {
+			if length := len(toAccumulate.SummaryAllocationSets); length != 1 {
+				return nil, fmt.Errorf("failed accumulation, detected %d sets instead of 1", length)
+			}
+			result.Append(toAccumulate.SummaryAllocationSets[0])
+			toAccumulate = nil
+		}
+	}
+	return result, nil
+}
+
+func (sasr *SummaryAllocationSetRange) accumulateByQuarter() (*SummaryAllocationSetRange, error) {
+	var toAccumulate *SummaryAllocationSetRange
+	result := NewSummaryAllocationSetRange()
+	for i, as := range sasr.SummaryAllocationSets {
+		if as.Window.Duration() != time.Hour*24 {
+			return nil, fmt.Errorf("window duration must equal 24 hours; got:%s", as.Window.Duration())
+		}
+
+		year, month, _ := as.Window.Start().Date()
+		nextDay := as.Window.Start().Add(time.Hour * 24)
+		nextYear, nextMonth, _ := nextDay.Date()
+		quarter := (int(month) - 1) / 3
+		nextQuarter := (int(nextMonth) - 1) / 3
+
+		if toAccumulate == nil {
+			toAccumulate = NewSummaryAllocationSetRange()
+			as = as.Clone()
+		}
+
+		toAccumulate.Append(as)
+		sas, err := toAccumulate.accumulate()
+		if err != nil {
+			return nil, fmt.Errorf("error building quarterly accumulation: %s", err)
+		}
+		toAccumulate = NewSummaryAllocationSetRange(sas)
+
+		if quarter != nextQuarter || year != nextYear || i == len(sasr.SummaryAllocationSets)-1 {
 			if length := len(toAccumulate.SummaryAllocationSets); length != 1 {
 				return nil, fmt.Errorf("failed accumulation, detected %d sets instead of 1", length)
 			}
