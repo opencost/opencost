@@ -803,6 +803,28 @@ func TestAthenaQuerier_GetAthenaQueryFunc(t *testing.T) {
 
 	// Should not panic
 	queryFunc(result)
+
+	t.Run("empty_first_page_does_not_panic", func(t *testing.T) {
+		called := false
+		qf := GetAthenaQueryFunc(func(row types.Row) {
+			called = true
+		})
+		if ok := qf(&athena.GetQueryResultsOutput{ResultSet: &types.ResultSet{}}); !ok {
+			t.Fatal("expected true for empty first page")
+		}
+		if called {
+			t.Fatal("callback should not be invoked for empty first page")
+		}
+		// A subsequent non-empty page should be processed without skipping its first row.
+		if ok := qf(&athena.GetQueryResultsOutput{ResultSet: &types.ResultSet{
+			Rows: []types.Row{{Data: []types.Datum{{VarCharValue: stringPtr("row1")}}}},
+		}}); !ok {
+			t.Fatal("expected true for subsequent page")
+		}
+		if !called {
+			t.Fatal("expected callback to be invoked for subsequent page row")
+		}
+	})
 }
 
 func TestGetAthenaRowValue(t *testing.T) {
