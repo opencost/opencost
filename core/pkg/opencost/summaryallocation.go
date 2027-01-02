@@ -165,7 +165,7 @@ func (sa *SummaryAllocation) Add(that *SummaryAllocation) error {
 		gpuReqMins = &result
 	}
 
-	if sa.GPURequestAverage != nil && that.GPURequestAverage != nil {
+	if that.GPURequestAverage != nil {
 		if gpuReqMins == nil {
 			result := *that.GPURequestAverage * that.Minutes()
 			gpuReqMins = &result
@@ -1787,6 +1787,8 @@ func (sasr *SummaryAllocationSetRange) Accumulate(accumulateBy AccumulateOption)
 		return sasr.accumulateByWeek()
 	case AccumulateOptionMonth:
 		return sasr.accumulateByMonth()
+	case AccumulateOptionQuarter:
+		return sasr.accumulateByQuarter()
 	default:
 		// this should never happen
 		return nil, fmt.Errorf("unexpected error, invalid accumulateByType: %s", accumulateBy)
@@ -1887,6 +1889,43 @@ func (sasr *SummaryAllocationSetRange) accumulateByMonth() (*SummaryAllocationSe
 
 		// either the month has ended, or there are no more summary allocation sets
 		if month != nextDayMonth || i == len(sasr.SummaryAllocationSets)-1 {
+			if length := len(toAccumulate.SummaryAllocationSets); length != 1 {
+				return nil, fmt.Errorf("failed accumulation, detected %d sets instead of 1", length)
+			}
+			result.Append(toAccumulate.SummaryAllocationSets[0])
+			toAccumulate = nil
+		}
+	}
+	return result, nil
+}
+
+func (sasr *SummaryAllocationSetRange) accumulateByQuarter() (*SummaryAllocationSetRange, error) {
+	var toAccumulate *SummaryAllocationSetRange
+	result := NewSummaryAllocationSetRange()
+	for i, as := range sasr.SummaryAllocationSets {
+		if as.Window.Duration() != time.Hour*24 {
+			return nil, fmt.Errorf("window duration must equal 24 hours; got:%s", as.Window.Duration())
+		}
+
+		year, month, _ := as.Window.Start().Date()
+		nextDay := as.Window.Start().Add(time.Hour * 24)
+		nextYear, nextMonth, _ := nextDay.Date()
+		quarter := (int(month) - 1) / 3
+		nextQuarter := (int(nextMonth) - 1) / 3
+
+		if toAccumulate == nil {
+			toAccumulate = NewSummaryAllocationSetRange()
+			as = as.Clone()
+		}
+
+		toAccumulate.Append(as)
+		sas, err := toAccumulate.accumulate()
+		if err != nil {
+			return nil, fmt.Errorf("error building quarterly accumulation: %s", err)
+		}
+		toAccumulate = NewSummaryAllocationSetRange(sas)
+
+		if quarter != nextQuarter || year != nextYear || i == len(sasr.SummaryAllocationSets)-1 {
 			if length := len(toAccumulate.SummaryAllocationSets); length != 1 {
 				return nil, fmt.Errorf("failed accumulation, detected %d sets instead of 1", length)
 			}

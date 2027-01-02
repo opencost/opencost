@@ -1488,4 +1488,72 @@ func TestSummaryAllocation_GPUEfficiency_Grouping(t *testing.T) {
 			t.Errorf("GPUEfficiency() = %f, want 0.10", got)
 		}
 	})
+
+	t.Run("gpu request average preserved across insertion orders", func(t *testing.T) {
+		nonGPUFirst := unobserved(0)
+		if err := nonGPUFirst.Add(busy(10)); err != nil {
+			t.Fatalf("Add: %s", err)
+		}
+		gpuFirst := busy(10)
+		if err := gpuFirst.Add(unobserved(0)); err != nil {
+			t.Fatalf("Add: %s", err)
+		}
+
+		if nonGPUFirst.GPURequestAverage == nil || gpuFirst.GPURequestAverage == nil {
+			t.Fatalf("expected non-nil GPURequestAverage for both orders")
+		}
+		if !util.IsApproximately(*nonGPUFirst.GPURequestAverage, 1) {
+			t.Errorf("non-GPU first GPURequestAverage = %f, want 1", *nonGPUFirst.GPURequestAverage)
+		}
+		if !util.IsApproximately(*gpuFirst.GPURequestAverage, 1) {
+			t.Errorf("GPU first GPURequestAverage = %f, want 1", *gpuFirst.GPURequestAverage)
+		}
+	})
+}
+
+func TestSummaryAllocationSetRange_AccumulateByQuarter(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	day1Start := time.Date(2025, time.March, 30, 0, 0, 0, 0, time.UTC)
+	day2Start := time.Date(2025, time.March, 31, 0, 0, 0, 0, time.UTC)
+	day3Start := time.Date(2025, time.April, 1, 0, 0, 0, 0, time.UTC)
+	day3End := time.Date(2025, time.April, 2, 0, 0, 0, 0, time.UTC)
+
+	makeSet := func(start, end time.Time, gpuCost float64, req, usage *float64) *SummaryAllocationSet {
+		sa := NewSummaryAllocation(&Allocation{
+			Name:          "cluster1/namespace1/pod1/container1",
+			Properties:    &AllocationProperties{Cluster: "cluster1", Namespace: "namespace1"},
+			Start:         start,
+			End:           end,
+			GPUCost:       gpuCost,
+			GPUAllocation: &GPUAllocation{GPURequestAverage: req, GPUUsageAverage: usage},
+		}, true, true)
+		return &SummaryAllocationSet{
+			SummaryAllocations: map[string]*SummaryAllocation{sa.Name: sa},
+			Window:             NewClosedWindow(start, end),
+		}
+	}
+
+	sasr := NewSummaryAllocationSetRange(
+		makeSet(day1Start, day2Start, 10, f(1), f(1)),
+		makeSet(day2Start, day3Start, 90, f(1), f(0)),
+		makeSet(day3Start, day3End, 50, f(1), f(0.5)),
+	)
+
+	acc, err := sasr.Accumulate(AccumulateOptionQuarter)
+	if err != nil {
+		t.Fatalf("Accumulate(quarter): %s", err)
+	}
+	if len(acc.SummaryAllocationSets) != 2 {
+		t.Fatalf("expected 2 quarter sets, got %d", len(acc.SummaryAllocationSets))
+	}
+
+	q1 := acc.SummaryAllocationSets[0].SummaryAllocations["cluster1/namespace1/pod1/container1"]
+	if got := q1.GPUEfficiency(); !util.IsApproximately(got, 0.10) {
+		t.Errorf("Q1 GPUEfficiency() = %f, want 0.10", got)
+	}
+
+	q2 := acc.SummaryAllocationSets[1].SummaryAllocations["cluster1/namespace1/pod1/container1"]
+	if got := q2.GPUEfficiency(); !util.IsApproximately(got, 0.50) {
+		t.Errorf("Q2 GPUEfficiency() = %f, want 0.50", got)
+	}
 }
