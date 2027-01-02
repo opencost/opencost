@@ -67,7 +67,7 @@ func Test_isDCGM(t *testing.T) {
 	}
 }
 
-func Test_podUIDEnricher(t *testing.T) {
+func Test_enrichPodUIDs(t *testing.T) {
 	cache := &clustercache.MockClusterCache{
 		Pods: []*clustercache.Pod{
 			{UID: "pod-uid-1", Name: "pod1", Namespace: "namespace1"},
@@ -146,10 +146,9 @@ func Test_podUIDEnricher(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			enrich := podUIDEnricher(cache)
 			updates := []metric.Update{{Labels: cloneLabels(tt.labels)}}
 
-			enrich(updates)
+			enrichPodUIDs(updates, cache.Pods)
 
 			assertLabels(t, updates[0].Labels, tt.want)
 		})
@@ -158,14 +157,13 @@ func Test_podUIDEnricher(t *testing.T) {
 	// A single call must correctly enrich every update in the batch, not just
 	// the first, since updates are processed together rather than one at a time.
 	t.Run("enriches every update in a multi-update batch", func(t *testing.T) {
-		enrich := podUIDEnricher(cache)
 		updates := []metric.Update{
 			{Labels: map[string]string{source.NamespaceLabel: "namespace1", source.PodLabel: "pod1"}},
 			{Labels: map[string]string{source.NamespaceLabel: "namespace2", source.PodLabel: "pod2"}},
 			{Labels: map[string]string{source.NamespaceLabel: "namespace1", source.PodLabel: "unknown-pod"}},
 		}
 
-		enrich(updates)
+		enrichPodUIDs(updates, cache.Pods)
 
 		assertLabels(t, updates[0].Labels, map[string]string{
 			source.NamespaceLabel: "namespace1",
@@ -184,9 +182,8 @@ func Test_podUIDEnricher(t *testing.T) {
 	})
 
 	t.Run("empty batch does not panic", func(t *testing.T) {
-		enrich := podUIDEnricher(cache)
-		enrich(nil)
-		enrich([]metric.Update{})
+		enrichPodUIDs(nil, cache.Pods)
+		enrichPodUIDs([]metric.Update{}, cache.Pods)
 	})
 }
 

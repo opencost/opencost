@@ -14,11 +14,13 @@ const LocalStorageCostPerGiBHr = 0.04 / 730.0
 
 type collectorMetricsQuerier struct {
 	collectorProvider StoreProvider
+	repo              *metric.MetricRepository // Direct access for queries that require an exact resolution.
 }
 
 func newCollectorMetricsQuerier(repo *metric.MetricRepository, resoluationConfigs []util.ResolutionConfiguration) *collectorMetricsQuerier {
 	return &collectorMetricsQuerier{
 		collectorProvider: newRepoStoreProvider(repo, resoluationConfigs),
+		repo:              repo,
 	}
 }
 

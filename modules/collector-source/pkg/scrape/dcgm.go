@@ -18,7 +18,7 @@ var dcgmRegex = regexp.MustCompile("(?i)(.*dcgm-exporter.*)")
 
 func newDCGMScrapper(clusterCache clustercache.ClusterCache) Scraper {
 	tp := newDCGMTargetProvider(clusterCache)
-	return newDCGMTargetScraper(tp, podUIDEnricher(clusterCache))
+	return &dcgmScraper{Scraper: newDCGMTargetScraper(tp, nil), cache: clusterCache}
 }
 
 func newDCGMTargetScraper(provider target.TargetProvider, enrich UpdateEnricher) *TargetScraper {
@@ -33,24 +33,22 @@ func newDCGMTargetScraper(provider target.TargetProvider, enrich UpdateEnricher)
 		enrich)
 }
 
-// podUIDEnricher backfills pod_uid on a DCGM update using its own namespace/pod name labels,
+// enrichPodUIDs backfills pod_uid on a DCGM update using its own namespace/pod name labels,
 // resolved against a freshly built index of the cluster's current pods. Left unset if pod_uid
 // is already present, or if namespace/pod can't be resolved to a known pod.
-func podUIDEnricher(clusterCache clustercache.ClusterCache) UpdateEnricher {
-	return func(updates []metric.Update) {
-		index := buildPodIndex(clusterCache.GetAllPods())
-		for _, update := range updates {
-			if update.Labels[source.PodUIDLabel] != "" {
-				continue
-			}
-			namespace, pod := update.Labels[source.NamespaceLabel], update.Labels[source.PodLabel]
-			if namespace == "" || pod == "" {
-				continue
-			}
+func enrichPodUIDs(updates []metric.Update, pods []*clustercache.Pod) {
+	index := buildPodIndex(pods)
+	for _, update := range updates {
+		if update.Labels[source.PodUIDLabel] != "" {
+			continue
+		}
+		namespace, pod := update.Labels[source.NamespaceLabel], update.Labels[source.PodLabel]
+		if namespace == "" || pod == "" {
+			continue
+		}
 
-			if uid, ok := index[podKey{namespace: namespace, name: pod}]; ok {
-				update.Labels[source.PodUIDLabel] = string(uid)
-			}
+		if uid, ok := index[podKey{namespace: namespace, name: pod}]; ok {
+			update.Labels[source.PodUIDLabel] = string(uid)
 		}
 	}
 }
