@@ -1126,3 +1126,105 @@ func TestSummaryAllocationSetRange_AccumulateBy_Month(t *testing.T) {
 		}
 	}
 }
+
+func TestSummaryAllocation_IdleCosts(t *testing.T) {
+	s1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e1 := s1.Add(time.Hour)
+	s2 := e1
+	e2 := s2.Add(time.Hour)
+
+	base := &SummaryAllocation{
+		Name:        "cluster1/ns1/pod1/c1",
+		Start:       s1,
+		End:         e1,
+		CPUCost:     10.0,
+		CPUCostIdle: 1.5,
+		GPUCost:     20.0,
+		GPUCostIdle: 4.25,
+		RAMCost:     5.0,
+		RAMCostIdle: 0.75,
+	}
+
+	t.Run("Clone preserves idle costs", func(t *testing.T) {
+		cloned := base.Clone()
+		if cloned.CPUCostIdle != base.CPUCostIdle || cloned.GPUCostIdle != base.GPUCostIdle || cloned.RAMCostIdle != base.RAMCostIdle {
+			t.Fatalf("Clone dropped idle costs: got cpu=%v gpu=%v ram=%v, want cpu=%v gpu=%v ram=%v",
+				cloned.CPUCostIdle, cloned.GPUCostIdle, cloned.RAMCostIdle,
+				base.CPUCostIdle, base.GPUCostIdle, base.RAMCostIdle)
+		}
+	})
+
+	t.Run("Equal compares idle costs", func(t *testing.T) {
+		diffCPU := base.Clone()
+		diffCPU.CPUCostIdle = 9.9
+		if base.Equal(diffCPU) {
+			t.Errorf("expected Equal=false when CPUCostIdle differs")
+		}
+
+		diffGPU := base.Clone()
+		diffGPU.GPUCostIdle = 9.9
+		if base.Equal(diffGPU) {
+			t.Errorf("expected Equal=false when GPUCostIdle differs")
+		}
+
+		diffRAM := base.Clone()
+		diffRAM.RAMCostIdle = 9.9
+		if base.Equal(diffRAM) {
+			t.Errorf("expected Equal=false when RAMCostIdle differs")
+		}
+	})
+
+	t.Run("Add sums idle costs", func(t *testing.T) {
+		acc := base.Clone()
+		other := &SummaryAllocation{
+			Name:        base.Name,
+			Start:       s2,
+			End:         e2,
+			CPUCost:     10.0,
+			CPUCostIdle: 2.0,
+			GPUCost:     20.0,
+			GPUCostIdle: 3.75,
+			RAMCost:     5.0,
+			RAMCostIdle: 1.25,
+		}
+		if err := acc.Add(other); err != nil {
+			t.Fatalf("Add returned unexpected error: %v", err)
+		}
+		if acc.CPUCostIdle != 3.5 || acc.GPUCostIdle != 8.0 || acc.RAMCostIdle != 2.0 {
+			t.Fatalf("Add dropped idle costs: got cpu=%v gpu=%v ram=%v, want cpu=3.5 gpu=8 ram=2",
+				acc.CPUCostIdle, acc.GPUCostIdle, acc.RAMCostIdle)
+		}
+	})
+
+	t.Run("Accumulate preserves and sums idle costs across windows", func(t *testing.T) {
+		sas1 := NewSummaryAllocationSet(NewAllocationSet(s1, e1), nil, nil, false, false)
+		sas1.Insert(base.Clone())
+
+		sas2 := NewSummaryAllocationSet(NewAllocationSet(s2, e2), nil, nil, false, false)
+		sas2.Insert(&SummaryAllocation{
+			Name:        base.Name,
+			Start:       s2,
+			End:         e2,
+			CPUCost:     10.0,
+			CPUCostIdle: 2.0,
+			GPUCost:     20.0,
+			GPUCostIdle: 3.75,
+			RAMCost:     5.0,
+			RAMCostIdle: 1.25,
+		})
+
+		sasr := NewSummaryAllocationSetRange(sas1, sas2)
+		accRange, err := sasr.Accumulate(AccumulateOptionAll)
+		if err != nil {
+			t.Fatalf("Accumulate returned unexpected error: %v", err)
+		}
+		got := accRange.SummaryAllocationSets[0].SummaryAllocations[base.Name]
+		if got == nil {
+			t.Fatalf("expected accumulated allocation %q", base.Name)
+		}
+		if got.CPUCostIdle != 3.5 || got.GPUCostIdle != 8.0 || got.RAMCostIdle != 2.0 {
+			t.Fatalf("Accumulate dropped idle costs: got cpu=%v gpu=%v ram=%v, want cpu=3.5 gpu=8 ram=2",
+				got.CPUCostIdle, got.GPUCostIdle, got.RAMCostIdle)
+		}
+	})
+}
