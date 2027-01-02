@@ -392,6 +392,7 @@ func (s3si *S3SelectIntegration) RefreshStatus() cloud.ConnectionStatus {
 	client, err := s3si.GetS3Client()
 	if err != nil {
 		s3si.ConnectionStatus = cloud.FailedConnection
+		return s3si.ConnectionStatus
 	}
 	objs, err := s3si.ListObjects(client)
 	if err != nil {

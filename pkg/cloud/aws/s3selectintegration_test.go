@@ -9,6 +9,7 @@ import (
 	"github.com/opencost/opencost/core/pkg/opencost"
 	"github.com/opencost/opencost/core/pkg/util/json"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
+	"github.com/opencost/opencost/pkg/cloud"
 )
 
 func TestS3Integration_GetCloudCost(t *testing.T) {
@@ -470,5 +471,24 @@ func Test_s3SelectTagColumns(t *testing.T) {
 		if !wantAWS[c] {
 			t.Errorf("unexpected aws column %s", c)
 		}
+	}
+}
+
+func TestS3SelectIntegration_RefreshStatus_ClientError(t *testing.T) {
+	s3si := &S3SelectIntegration{
+		S3SelectQuerier: S3SelectQuerier{
+			S3Connection: S3Connection{
+				S3Configuration: S3Configuration{
+					Authorizer: &AccessKey{},
+				},
+			},
+		},
+	}
+	status := s3si.RefreshStatus()
+	if status != cloud.FailedConnection {
+		t.Fatalf("expected FailedConnection, got %v", status)
+	}
+	if s3si.ConnectionStatus != cloud.FailedConnection {
+		t.Fatalf("expected ConnectionStatus FailedConnection, got %v", s3si.ConnectionStatus)
 	}
 }
