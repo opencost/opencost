@@ -2888,17 +2888,18 @@ func (a *Allocation) SanitizeNaN() {
 	}
 
 	a.SanitizeNestedNaN()
+	a.GPUAllocation.SanitizeNaN()
 }
 
 // SanitizeNestedNaN sanitizes non-finite values in nested allocation fields
-// without altering top-level scalar NaN values (which serialize as null).
+// without altering top-level scalar NaN values (which serialize as null) or
+// GPUAllocation (owned separately by #4532 and merged across batches).
 func (a *Allocation) SanitizeNestedNaN() {
 	if a == nil {
 		return
 	}
 	a.PVs.SanitizeNaN()
 	a.RawAllocationOnly.SanitizeNaN()
-	a.GPUAllocation.SanitizeNaN()
 	a.ProportionalAssetResourceCosts.SanitizeNaN()
 	a.SharedCostBreakdown.SanitizeNaN()
 	a.LoadBalancers.SanitizeNaN()
