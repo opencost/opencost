@@ -613,6 +613,20 @@ func TestNode_Clone(t *testing.T) {
 	}
 }
 
+func TestNode_EqualGPUCount(t *testing.T) {
+	node := NewNode("node", "cluster", "providerID", start1, start2, windows[0])
+	node.GPUCount = 1
+	other := node.Clone().(*Node)
+	if !node.Equal(other) {
+		t.Fatal("expected a node to equal its clone")
+	}
+
+	other.GPUCount = 2
+	if node.Equal(other) || other.Equal(node) {
+		t.Fatal("nodes with different GPU counts should not be equal")
+	}
+}
+
 func TestNode_MarshalJSON(t *testing.T) {
 	node := NewNode("node", "cluster", "providerID", *windows[0].start, *windows[0].end, windows[0])
 	node.SetLabels(AssetLabels{
