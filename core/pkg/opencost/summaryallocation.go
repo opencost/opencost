@@ -48,6 +48,13 @@ type SummaryAllocation struct {
 	Share                  bool                  `json:"-"`
 	UnmountedPVCost        float64               `json:"-"`
 	Efficiency             float64               `json:"efficiency"`
+
+	// gpuObservedCost is the sum of GPU cost from allocations whose GPU usage
+	// was observed. gpuObservedCostEfficiency is the sum of that cost
+	// multiplied by each allocation's GPU efficiency. Both are accumulated
+	// before grouping so GPUEfficiency stays cost-weighted after Add.
+	gpuObservedCost           float64
+	gpuObservedCostEfficiency float64
 }
 
 // NewSummaryAllocation converts an Allocation to a SummaryAllocation by
@@ -103,6 +110,14 @@ func NewSummaryAllocation(alloc *Allocation, reconcile, reconcileNetwork bool) *
 		sa.RAMCost -= alloc.RAMCostAdjustment
 	} else if !reconcileNetwork {
 		sa.NetworkCost -= alloc.NetworkCostAdjustment
+	}
+
+	// Record observed GPU cost and its cost-weighted efficiency before
+	// grouping. Allocations without observed GPU usage are excluded from both
+	// accumulators so they do not count as idle GPUs.
+	if gpuUsageAvg != nil && sa.GPUCost > 0 {
+		sa.gpuObservedCost = sa.GPUCost
+		sa.gpuObservedCostEfficiency = sa.GPUCost * sa.gpuUsageEfficiency()
 	}
 
 	// If the allocation is unmounted, set UnmountedPVCost to the full PVCost.
@@ -224,6 +239,8 @@ func (sa *SummaryAllocation) Add(that *SummaryAllocation) error {
 	sa.CPUCost += that.CPUCost
 	sa.ExternalCost += that.ExternalCost
 	sa.GPUCost += that.GPUCost
+	sa.gpuObservedCost += that.gpuObservedCost
+	sa.gpuObservedCostEfficiency += that.gpuObservedCostEfficiency
 	sa.LoadBalancerCost += that.LoadBalancerCost
 	sa.NetworkCost += that.NetworkCost
 	sa.PVCost += that.PVCost
@@ -237,27 +254,29 @@ func (sa *SummaryAllocation) Add(that *SummaryAllocation) error {
 // Clone copies the SummaryAllocation and returns the copy
 func (sa *SummaryAllocation) Clone() *SummaryAllocation {
 	return &SummaryAllocation{
-		Name:                   sa.Name,
-		Properties:             sa.Properties.Clone(),
-		Start:                  sa.Start,
-		End:                    sa.End,
-		CPUCoreRequestAverage:  sa.CPUCoreRequestAverage,
-		CPUCoreLimitAverage:    sa.CPUCoreLimitAverage,
-		CPUCoreUsageAverage:    sa.CPUCoreUsageAverage,
-		CPUCost:                sa.CPUCost,
-		GPURequestAverage:      sa.GPURequestAverage,
-		GPUUsageAverage:        sa.GPUUsageAverage,
-		GPUCost:                sa.GPUCost,
-		NetworkCost:            sa.NetworkCost,
-		LoadBalancerCost:       sa.LoadBalancerCost,
-		PVCost:                 sa.PVCost,
-		RAMBytesRequestAverage: sa.RAMBytesRequestAverage,
-		RAMBytesLimitAverage:   sa.RAMBytesLimitAverage,
-		RAMBytesUsageAverage:   sa.RAMBytesUsageAverage,
-		RAMCost:                sa.RAMCost,
-		SharedCost:             sa.SharedCost,
-		ExternalCost:           sa.ExternalCost,
-		Efficiency:             sa.Efficiency,
+		Name:                      sa.Name,
+		Properties:                sa.Properties.Clone(),
+		Start:                     sa.Start,
+		End:                       sa.End,
+		CPUCoreRequestAverage:     sa.CPUCoreRequestAverage,
+		CPUCoreLimitAverage:       sa.CPUCoreLimitAverage,
+		CPUCoreUsageAverage:       sa.CPUCoreUsageAverage,
+		CPUCost:                   sa.CPUCost,
+		GPURequestAverage:         sa.GPURequestAverage,
+		GPUUsageAverage:           sa.GPUUsageAverage,
+		GPUCost:                   sa.GPUCost,
+		NetworkCost:               sa.NetworkCost,
+		LoadBalancerCost:          sa.LoadBalancerCost,
+		PVCost:                    sa.PVCost,
+		RAMBytesRequestAverage:    sa.RAMBytesRequestAverage,
+		RAMBytesLimitAverage:      sa.RAMBytesLimitAverage,
+		RAMBytesUsageAverage:      sa.RAMBytesUsageAverage,
+		RAMCost:                   sa.RAMCost,
+		SharedCost:                sa.SharedCost,
+		ExternalCost:              sa.ExternalCost,
+		Efficiency:                sa.Efficiency,
+		gpuObservedCost:           sa.gpuObservedCost,
+		gpuObservedCostEfficiency: sa.gpuObservedCostEfficiency,
 	}
 }
 
@@ -325,6 +344,14 @@ func (sa *SummaryAllocation) Equal(that *SummaryAllocation) bool {
 		return false
 	}
 
+	if sa.gpuObservedCost != that.gpuObservedCost {
+		return false
+	}
+
+	if sa.gpuObservedCostEfficiency != that.gpuObservedCostEfficiency {
+		return false
+	}
+
 	if sa.NetworkCost != that.NetworkCost {
 		return false
 	}
@@ -370,6 +397,44 @@ func (sa *SummaryAllocation) generateKey(aggregateBy []string, labelConfig *Labe
 	}
 
 	return sa.Properties.GenerateKey(aggregateBy, labelConfig)
+}
+
+// GPUEfficiency is the cost-weighted average of GPU efficiency across the
+// allocations summarized by this SummaryAllocation. Only GPU cost from
+// allocations with observed GPU usage is weighted, so unobserved GPUs are
+// excluded from the denominator instead of being treated as idle. When no
+// observed GPU cost is recorded, it falls back to the usage-to-request ratio
+// of the summarized GPU averages, matching Allocation.GPUEfficiency.
+func (sa *SummaryAllocation) GPUEfficiency() float64 {
+	if sa == nil || sa.IsIdle() {
+		return 0.0
+	}
+
+	if sa.gpuObservedCost > 0 {
+		return sa.gpuObservedCostEfficiency / sa.gpuObservedCost
+	}
+
+	return sa.gpuUsageEfficiency()
+}
+
+// gpuUsageEfficiency is the per-allocation ratio of GPU usage to request. If
+// there is no request, but there is usage and cost, then efficiency is 100%;
+// otherwise it is zero. Without the NVIDIA DCGM exporter providing Prometheus
+// with usage metrics, GPUUsageAverage is nil and this is always zero.
+func (sa *SummaryAllocation) gpuUsageEfficiency() float64 {
+	if sa == nil || sa.GPURequestAverage == nil || sa.GPUUsageAverage == nil {
+		return 0.0
+	}
+
+	if *sa.GPURequestAverage > 0 && *sa.GPUUsageAverage > 0 {
+		return *sa.GPUUsageAverage / *sa.GPURequestAverage
+	}
+
+	if *sa.GPUUsageAverage == 0.0 || sa.GPUCost == 0.0 {
+		return 0.0
+	}
+
+	return 1.0
 }
 
 // IsExternal is true if the given SummaryAllocation represents external costs.

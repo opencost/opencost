@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opencost/opencost/core/pkg/util"
 	"github.com/opencost/opencost/core/pkg/util/timeutil"
 )
 
@@ -126,4 +127,85 @@ func TestSummaryAllocationSetRangeResponse_MarshalJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+}
+
+func TestSummaryAllocationResponse_GPUEfficiency(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	s := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
+	e := s.Add(time.Hour)
+
+	alloc := func(cost float64, request, usage *float64) *Allocation {
+		var gpu *GPUAllocation
+		if request != nil || usage != nil {
+			gpu = &GPUAllocation{GPURequestAverage: request, GPUUsageAverage: usage}
+		}
+		return &Allocation{
+			Name:          "cluster1/namespace1/pod1/container1",
+			Properties:    &AllocationProperties{},
+			Start:         s,
+			End:           e,
+			GPUCost:       cost,
+			GPUAllocation: gpu,
+		}
+	}
+
+	cases := map[string]struct {
+		alloc *Allocation
+		want  float64
+	}{
+		"observed busy gpu": {alloc: alloc(10, f(1), f(1)), want: 1},
+		"observed idle gpu": {alloc: alloc(10, f(1), f(0)), want: 0},
+		"unobserved gpu":    {alloc: alloc(10, nil, nil), want: 0},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			resp := NewSummaryAllocation(tc.alloc, true, true).ToResponse()
+			if resp.GPUEfficiency == nil {
+				t.Fatalf("expected non-nil GPUEfficiency")
+			}
+			if !util.IsApproximately(*resp.GPUEfficiency, tc.want) {
+				t.Errorf("GPUEfficiency = %f, want %f", *resp.GPUEfficiency, tc.want)
+			}
+
+			bs, err := json.Marshal(resp)
+			if err != nil {
+				t.Fatalf("json.Marshal: %s", err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(bs, &fields); err != nil {
+				t.Fatalf("json.Unmarshal: %s", err)
+			}
+			if _, ok := fields["gpuEfficiency"]; !ok {
+				t.Errorf("expected gpuEfficiency in JSON response")
+			}
+		})
+	}
+
+	t.Run("grouped response uses cost weighted efficiency", func(t *testing.T) {
+		busy := NewSummaryAllocation(alloc(10, f(1), f(1)), true, true)
+		idle := NewSummaryAllocation(alloc(90, f(1), f(0)), true, true)
+		if err := busy.Add(idle); err != nil {
+			t.Fatalf("Add: %s", err)
+		}
+		resp := busy.ToResponse()
+		if resp.GPUEfficiency == nil || !util.IsApproximately(*resp.GPUEfficiency, 0.10) {
+			t.Errorf("GPUEfficiency = %v, want 0.10", resp.GPUEfficiency)
+		}
+	})
+
+	t.Run("unobserved cost does not change response efficiency", func(t *testing.T) {
+		busy := NewSummaryAllocation(alloc(10, f(1), f(1)), true, true)
+		unobserved := NewSummaryAllocation(alloc(90, nil, nil), true, true)
+		if err := busy.Add(unobserved); err != nil {
+			t.Fatalf("Add: %s", err)
+		}
+		resp := busy.ToResponse()
+		if resp.GPUEfficiency == nil || !util.IsApproximately(*resp.GPUEfficiency, 1) {
+			t.Errorf("GPUEfficiency = %v, want 1", resp.GPUEfficiency)
+		}
+		if resp.GPUCost == nil || !util.IsApproximately(*resp.GPUCost, 100) {
+			t.Errorf("GPUCost = %v, want 100", resp.GPUCost)
+		}
+	})
 }

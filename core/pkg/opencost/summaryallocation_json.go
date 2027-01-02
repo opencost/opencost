@@ -21,6 +21,7 @@ type SummaryAllocationResponse struct {
 	GPUUsageAverage        *float64  `json:"gpuUsageAverage"`
 	GPUCost                *float64  `json:"gpuCost"`
 	GPUCostIdle            *float64  `json:"gpuCostIdle"`
+	GPUEfficiency          *float64  `json:"gpuEfficiency"`
 	NetworkCost            *float64  `json:"networkCost"`
 	LoadBalancerCost       *float64  `json:"loadBalancerCost"`
 	PVCost                 *float64  `json:"pvCost"`
@@ -65,6 +66,7 @@ func (sa *SummaryAllocation) ToResponse() *SummaryAllocationResponse {
 		GPUUsageAverage:        sa.GPUUsageAverage,   // already in *float64
 		GPUCost:                formatutil.Float64ToResponse(sa.GPUCost),
 		GPUCostIdle:            formatutil.Float64ToResponse(sa.GPUCostIdle),
+		GPUEfficiency:          formatutil.Float64ToResponse(sa.GPUEfficiency()),
 		NetworkCost:            formatutil.Float64ToResponse(sa.NetworkCost),
 		LoadBalancerCost:       formatutil.Float64ToResponse(sa.LoadBalancerCost),
 		PVCost:                 formatutil.Float64ToResponse(sa.PVCost),
