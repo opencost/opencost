@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/opencost/opencost/core/pkg/util/formatutil"
+	"github.com/opencost/opencost/core/pkg/util/json"
 )
 
 // SummaryAllocationResponse is a sanitized version of SummaryAllocation, which
@@ -136,4 +137,17 @@ func (sasr *SummaryAllocationSetRange) ToResponse() *SummaryAllocationSetRangeRe
 
 func EmptySummaryAllocationSetRangeResponse() *SummaryAllocationSetRangeResponse {
 	return &SummaryAllocationSetRangeResponse{}
+}
+
+// MarshalJSON adds gpuEfficiency to the raw SummaryAllocation JSON while
+// preserving the existing efficiency field.
+func (sa SummaryAllocation) MarshalJSON() ([]byte, error) {
+	type summaryAllocationJSON SummaryAllocation
+	return json.Marshal(struct {
+		*summaryAllocationJSON
+		GPUEfficiency float64 `json:"gpuEfficiency"`
+	}{
+		summaryAllocationJSON: (*summaryAllocationJSON)(&sa),
+		GPUEfficiency:         sa.GPUEfficiency(),
+	})
 }

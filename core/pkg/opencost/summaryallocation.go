@@ -49,10 +49,7 @@ type SummaryAllocation struct {
 	UnmountedPVCost        float64               `json:"-"`
 	Efficiency             float64               `json:"efficiency"`
 
-	// gpuObservedCost is the sum of GPU cost from allocations whose GPU usage
-	// was observed. gpuObservedCostEfficiency is the sum of that cost
-	// multiplied by each allocation's GPU efficiency. Both are accumulated
-	// before grouping so GPUEfficiency stays cost-weighted after Add.
+	gpuObserved               bool
 	gpuObservedCost           float64
 	gpuObservedCostEfficiency float64
 }
@@ -112,12 +109,12 @@ func NewSummaryAllocation(alloc *Allocation, reconcile, reconcileNetwork bool) *
 		sa.NetworkCost -= alloc.NetworkCostAdjustment
 	}
 
-	// Record observed GPU cost and its cost-weighted efficiency before
-	// grouping. Allocations without observed GPU usage are excluded from both
-	// accumulators so they do not count as idle GPUs.
-	if gpuUsageAvg != nil && sa.GPUCost > 0 {
-		sa.gpuObservedCost = sa.GPUCost
-		sa.gpuObservedCostEfficiency = sa.GPUCost * sa.gpuUsageEfficiency()
+	if gpuUsageAvg != nil && sa.GPURequestAverage != nil {
+		sa.gpuObserved = true
+		if sa.GPUCost > 0 {
+			sa.gpuObservedCost = sa.GPUCost
+			sa.gpuObservedCostEfficiency = sa.GPUCost * sa.gpuUsageEfficiency()
+		}
 	}
 
 	// If the allocation is unmounted, set UnmountedPVCost to the full PVCost.
@@ -239,6 +236,7 @@ func (sa *SummaryAllocation) Add(that *SummaryAllocation) error {
 	sa.CPUCost += that.CPUCost
 	sa.ExternalCost += that.ExternalCost
 	sa.GPUCost += that.GPUCost
+	sa.gpuObserved = sa.gpuObserved || that.gpuObserved
 	sa.gpuObservedCost += that.gpuObservedCost
 	sa.gpuObservedCostEfficiency += that.gpuObservedCostEfficiency
 	sa.LoadBalancerCost += that.LoadBalancerCost
@@ -275,6 +273,7 @@ func (sa *SummaryAllocation) Clone() *SummaryAllocation {
 		SharedCost:                sa.SharedCost,
 		ExternalCost:              sa.ExternalCost,
 		Efficiency:                sa.Efficiency,
+		gpuObserved:               sa.gpuObserved,
 		gpuObservedCost:           sa.gpuObservedCost,
 		gpuObservedCostEfficiency: sa.gpuObservedCostEfficiency,
 	}
@@ -344,6 +343,10 @@ func (sa *SummaryAllocation) Equal(that *SummaryAllocation) bool {
 		return false
 	}
 
+	if sa.gpuObserved != that.gpuObserved {
+		return false
+	}
+
 	if sa.gpuObservedCost != that.gpuObservedCost {
 		return false
 	}
@@ -400,27 +403,23 @@ func (sa *SummaryAllocation) generateKey(aggregateBy []string, labelConfig *Labe
 }
 
 // GPUEfficiency is the cost-weighted average of GPU efficiency across the
-// allocations summarized by this SummaryAllocation. Only GPU cost from
-// allocations with observed GPU usage is weighted, so unobserved GPUs are
-// excluded from the denominator instead of being treated as idle. When no
-// observed GPU cost is recorded, it falls back to the usage-to-request ratio
-// of the summarized GPU averages, matching Allocation.GPUEfficiency.
+// allocations summarized by this SummaryAllocation.
 func (sa *SummaryAllocation) GPUEfficiency() float64 {
 	if sa == nil || sa.IsIdle() {
 		return 0.0
 	}
 
-	if sa.gpuObservedCost > 0 {
-		return sa.gpuObservedCostEfficiency / sa.gpuObservedCost
+	if sa.gpuObserved || sa.gpuObservedCost > 0 {
+		if sa.gpuObservedCost > 0 {
+			return sa.gpuObservedCostEfficiency / sa.gpuObservedCost
+		}
+		return 0.0
 	}
 
 	return sa.gpuUsageEfficiency()
 }
 
-// gpuUsageEfficiency is the per-allocation ratio of GPU usage to request. If
-// there is no request, but there is usage and cost, then efficiency is 100%;
-// otherwise it is zero. Without the NVIDIA DCGM exporter providing Prometheus
-// with usage metrics, GPUUsageAverage is nil and this is always zero.
+// gpuUsageEfficiency is the per-allocation ratio of GPU usage to request.
 func (sa *SummaryAllocation) gpuUsageEfficiency() float64 {
 	if sa == nil || sa.GPURequestAverage == nil || sa.GPUUsageAverage == nil {
 		return 0.0

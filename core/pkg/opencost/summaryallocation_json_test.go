@@ -153,9 +153,11 @@ func TestSummaryAllocationResponse_GPUEfficiency(t *testing.T) {
 		alloc *Allocation
 		want  float64
 	}{
-		"observed busy gpu": {alloc: alloc(10, f(1), f(1)), want: 1},
-		"observed idle gpu": {alloc: alloc(10, f(1), f(0)), want: 0},
-		"unobserved gpu":    {alloc: alloc(10, nil, nil), want: 0},
+		"observed busy gpu":  {alloc: alloc(10, f(1), f(1)), want: 1},
+		"observed idle gpu":  {alloc: alloc(10, f(1), f(0)), want: 0},
+		"unobserved gpu":     {alloc: alloc(10, nil, nil), want: 0},
+		"nil request":        {alloc: alloc(10, nil, f(0.5)), want: 0},
+		"zero cost observed": {alloc: alloc(0, f(1), f(0.5)), want: 0},
 	}
 
 	for name, tc := range cases {
@@ -208,4 +210,45 @@ func TestSummaryAllocationResponse_GPUEfficiency(t *testing.T) {
 			t.Errorf("GPUCost = %v, want 100", resp.GPUCost)
 		}
 	})
+}
+
+func TestSummaryAllocation_MarshalJSON_GPUEfficiency(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	s := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
+	e := s.Add(time.Hour)
+
+	sa := NewSummaryAllocation(&Allocation{
+		Name:          "cluster1/namespace1/pod1/container1",
+		Properties:    &AllocationProperties{},
+		Start:         s,
+		End:           e,
+		GPUCost:       10,
+		GPUAllocation: &GPUAllocation{GPURequestAverage: f(1), GPUUsageAverage: f(1)},
+	}, true, true)
+
+	bs, err := json.Marshal(sa)
+	if err != nil {
+		t.Fatalf("json.Marshal: %s", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(bs, &fields); err != nil {
+		t.Fatalf("json.Unmarshal: %s", err)
+	}
+	if _, ok := fields["efficiency"]; !ok {
+		t.Errorf("expected efficiency in raw JSON")
+	}
+	if _, ok := fields["gpuEfficiency"]; !ok {
+		t.Errorf("expected gpuEfficiency in raw JSON")
+	}
+	if got := fields["gpuEfficiency"].(float64); !util.IsApproximately(got, 1) {
+		t.Errorf("gpuEfficiency = %f, want 1", got)
+	}
+
+	nilBS, err := json.Marshal((*SummaryAllocation)(nil))
+	if err != nil {
+		t.Fatalf("json.Marshal nil: %s", err)
+	}
+	if string(nilBS) != "null" {
+		t.Errorf("nil SummaryAllocation marshaled to %s, want null", nilBS)
+	}
 }

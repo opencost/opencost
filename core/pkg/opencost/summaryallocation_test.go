@@ -1149,8 +1149,9 @@ func TestSummaryAllocation_GPUEfficiency(t *testing.T) {
 		"idle shared gpu":             {sa: &SummaryAllocation{GPUCost: 10, GPURequestAverage: f(0.5), GPUUsageAverage: f(0)}, want: 0},
 		"zero request with usage":     {sa: &SummaryAllocation{GPUCost: 10, GPURequestAverage: f(0), GPUUsageAverage: f(0.5)}, want: 1},
 		"idle allocation":             {sa: &SummaryAllocation{Name: "cluster1/__idle__", GPUCost: 10, GPURequestAverage: f(1), GPUUsageAverage: f(1)}, want: 0},
-		"observed accumulators win":   {sa: &SummaryAllocation{GPUCost: 100, GPURequestAverage: f(1), GPUUsageAverage: f(0.5), gpuObservedCost: 100, gpuObservedCostEfficiency: 10}, want: 0.1},
-		"unobserved cost is excluded": {sa: &SummaryAllocation{GPUCost: 100, gpuObservedCost: 10, gpuObservedCostEfficiency: 10}, want: 1},
+		"observed accumulators win":   {sa: &SummaryAllocation{GPUCost: 100, GPURequestAverage: f(1), GPUUsageAverage: f(0.5), gpuObserved: true, gpuObservedCost: 100, gpuObservedCostEfficiency: 10}, want: 0.1},
+		"unobserved cost is excluded": {sa: &SummaryAllocation{GPUCost: 100, gpuObserved: true, gpuObservedCost: 10, gpuObservedCostEfficiency: 10}, want: 1},
+		"observed zero cost":          {sa: &SummaryAllocation{GPUCost: 100, GPURequestAverage: f(1), GPUUsageAverage: f(0.25), gpuObserved: true}, want: 0},
 	}
 
 	for name, tc := range cases {
@@ -1238,6 +1239,14 @@ func TestNewSummaryAllocation_GPUEfficiency(t *testing.T) {
 			wantWeighted:   10,
 			wantEfficiency: 1,
 		},
+		"observed nil request excluded": {
+			alloc:          alloc(10, 0, gpuAlloc(nil, f(0.5))),
+			reconcile:      true,
+			wantGPUCost:    10,
+			wantObserved:   0,
+			wantWeighted:   0,
+			wantEfficiency: 0,
+		},
 		"reconcile applies adjustment": {
 			alloc:          alloc(10, -2, gpuAlloc(f(1), f(1))),
 			reconcile:      true,
@@ -1260,7 +1269,7 @@ func TestNewSummaryAllocation_GPUEfficiency(t *testing.T) {
 			wantGPUCost:    0,
 			wantObserved:   0,
 			wantWeighted:   0,
-			wantEfficiency: 0.5,
+			wantEfficiency: 0,
 		},
 	}
 
@@ -1314,6 +1323,12 @@ func TestSummaryAllocation_GPUEfficiency_Grouping(t *testing.T) {
 	}
 	unobserved := func(cost float64) *SummaryAllocation {
 		return NewSummaryAllocation(alloc(cost, nil, nil), true, true)
+	}
+	missingRequest := func(cost float64) *SummaryAllocation {
+		return NewSummaryAllocation(alloc(cost, nil, f(0.5)), true, true)
+	}
+	zeroCostObserved := func() *SummaryAllocation {
+		return NewSummaryAllocation(alloc(0, f(1), f(0.5)), true, true)
 	}
 
 	t.Run("busy 10 idle 90", func(t *testing.T) {
@@ -1389,6 +1404,48 @@ func TestSummaryAllocation_GPUEfficiency_Grouping(t *testing.T) {
 		}
 	})
 
+	t.Run("missing request is excluded", func(t *testing.T) {
+		sa := busy(10)
+		if err := sa.Add(missingRequest(90)); err != nil {
+			t.Fatalf("Add: %s", err)
+		}
+		if !util.IsApproximately(sa.GPUCost, 100) {
+			t.Errorf("GPUCost = %f, want 100", sa.GPUCost)
+		}
+		if !util.IsApproximately(sa.gpuObservedCost, 10) {
+			t.Errorf("gpuObservedCost = %f, want 10", sa.gpuObservedCost)
+		}
+		if got := sa.GPUEfficiency(); !util.IsApproximately(got, 1) {
+			t.Errorf("GPUEfficiency() = %f, want 1", got)
+		}
+	})
+
+	t.Run("zero cost observed does not fall back", func(t *testing.T) {
+		sa := zeroCostObserved()
+		if err := sa.Add(unobserved(100)); err != nil {
+			t.Fatalf("Add: %s", err)
+		}
+		if !util.IsApproximately(sa.GPUCost, 100) {
+			t.Errorf("GPUCost = %f, want 100", sa.GPUCost)
+		}
+		if !util.IsApproximately(sa.gpuObservedCost, 0) {
+			t.Errorf("gpuObservedCost = %f, want 0", sa.gpuObservedCost)
+		}
+		if got := sa.GPUEfficiency(); !util.IsApproximately(got, 0) {
+			t.Errorf("GPUEfficiency() = %f, want 0", got)
+		}
+	})
+
+	t.Run("zero cost observed with busy observed", func(t *testing.T) {
+		sa := zeroCostObserved()
+		if err := sa.Add(busy(10)); err != nil {
+			t.Fatalf("Add: %s", err)
+		}
+		if got := sa.GPUEfficiency(); !util.IsApproximately(got, 1) {
+			t.Errorf("GPUEfficiency() = %f, want 1", got)
+		}
+	})
+
 	t.Run("clone and equal preserve accumulators", func(t *testing.T) {
 		sa := busy(10)
 		if err := sa.Add(idle(90)); err != nil {
@@ -1404,6 +1461,11 @@ func TestSummaryAllocation_GPUEfficiency_Grouping(t *testing.T) {
 		clone.gpuObservedCostEfficiency = 20
 		if sa.Equal(clone) {
 			t.Errorf("expected Equal to detect differing observed cost efficiency")
+		}
+		clone.gpuObservedCostEfficiency = sa.gpuObservedCostEfficiency
+		clone.gpuObserved = false
+		if sa.Equal(clone) {
+			t.Errorf("expected Equal to detect differing observed flag")
 		}
 	})
 
