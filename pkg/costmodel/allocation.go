@@ -35,7 +35,7 @@ func (cm *CostModel) ComputeAllocation(start, end time.Time) (*opencost.Allocati
 	if end.Sub(start) <= cm.BatchDuration {
 		as, _, err := cm.computeAllocation(start, end)
 		if err == nil && as != nil {
-			as.SanitizeNaN()
+			as.SanitizeNestedNaN()
 		}
 		return as, err
 	}
@@ -67,6 +67,12 @@ func (cm *CostModel) ComputeAllocation(start, end time.Time) (*opencost.Allocati
 		as, _, err := cm.computeAllocation(s, e)
 		if err != nil {
 			return opencost.NewAllocationSet(start, end), fmt.Errorf("error computing allocation for %s: %s", opencost.NewClosedWindow(s, e), err)
+		}
+
+		// Sanitize nested values (e.g. PV costs) before summing across batches
+		// so a non-finite value in one batch cannot poison valid charges in another.
+		if as != nil {
+			as.SanitizeNestedNaN()
 		}
 
 		// Append to the range

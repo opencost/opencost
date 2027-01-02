@@ -544,8 +544,21 @@ func ComputePercentages(toInsert *ProportionalAssetResourceCost) {
 		gpuFraction = 0
 	}
 
-	toInsert.NodeResourceCostPercentage = (toInsert.RAMPercentage * ramFraction) +
-		(toInsert.CPUPercentage * cpuFraction) + (toInsert.GPUPercentage * gpuFraction)
+	nodePct := 0.0
+	for _, term := range []struct {
+		pct  float64
+		frac float64
+	}{
+		{toInsert.RAMPercentage, ramFraction},
+		{toInsert.CPUPercentage, cpuFraction},
+		{toInsert.GPUPercentage, gpuFraction},
+	} {
+		contrib := term.pct * term.frac
+		if !math.IsNaN(contrib) && !math.IsInf(contrib, 0) {
+			nodePct += contrib
+		}
+	}
+	toInsert.NodeResourceCostPercentage = nodePct
 }
 
 func (parcs ProportionalAssetResourceCosts) Add(that ProportionalAssetResourceCosts) {
@@ -2874,6 +2887,15 @@ func (a *Allocation) SanitizeNaN() {
 		a.ExternalCost = 0
 	}
 
+	a.SanitizeNestedNaN()
+}
+
+// SanitizeNestedNaN sanitizes non-finite values in nested allocation fields
+// without altering top-level scalar NaN values (which serialize as null).
+func (a *Allocation) SanitizeNestedNaN() {
+	if a == nil {
+		return
+	}
 	a.PVs.SanitizeNaN()
 	a.RawAllocationOnly.SanitizeNaN()
 	a.GPUAllocation.SanitizeNaN()
@@ -3236,6 +3258,17 @@ func (as *AllocationSet) SanitizeNaN() {
 	}
 	for _, a := range as.Allocations {
 		a.SanitizeNaN()
+	}
+}
+
+// SanitizeNestedNaN sanitizes non-finite values in nested fields of every
+// allocation in the set without altering top-level scalar NaN values.
+func (as *AllocationSet) SanitizeNestedNaN() {
+	if as == nil {
+		return
+	}
+	for _, a := range as.Allocations {
+		a.SanitizeNestedNaN()
 	}
 }
 
