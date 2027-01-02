@@ -32,11 +32,12 @@ func (c *collectorDataSource) QueryGPUActivity(start, end time.Time) ([]GPUActiv
 	for _, cfg := range c.config.Resolutions {
 		interval, err := util.NewInterval(cfg.Interval)
 		if err != nil {
-			return nil, err
+			continue // The Collector skips malformed resolutions during setup.
 		}
 		if interval.Truncate(start).Equal(start) && interval.Add(start, 1).Equal(end) {
 			matched = true
-			store = c.metricsQuerier.collectorProvider.GetStore(start, end)
+			// An expired or empty window has no observations.
+			store, _ = c.metricsQuerier.repo.GetCollector(cfg.Interval, start)
 			break
 		}
 	}
