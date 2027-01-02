@@ -2093,6 +2093,9 @@ func (n *Node) Equal(a Asset) bool {
 	if n.CPUCost != that.CPUCost {
 		return false
 	}
+	if n.GPUCount != that.GPUCount {
+		return false
+	}
 	if n.GPUCost != that.GPUCost {
 		return false
 	}
