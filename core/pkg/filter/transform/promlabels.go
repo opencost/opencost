@@ -1,13 +1,10 @@
 package transform
 
 import (
-	"regexp"
-
 	"github.com/opencost/opencost/core/pkg/filter/ast"
+	"github.com/opencost/opencost/core/pkg/util/promutil"
 )
 
-// regex for invalid prometheus label characters
-var invalidKey = regexp.MustCompile(`[^a-zA-Z0-9_]`)
 var promKeyPass CompilerPass = new(promKeySanitizePass)
 
 // PrometheusKeySanitizePass returns a
@@ -63,5 +60,5 @@ func sanitize(left *ast.Identifier) {
 
 // replaces all invalid characters with underscore
 func sanitizeKey(s string) string {
-	return invalidKey.ReplaceAllString(s, "_")
+	return promutil.SanitizeLabelName(s)
 }

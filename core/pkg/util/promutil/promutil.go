@@ -3,14 +3,11 @@ package promutil
 import (
 	"fmt"
 	"reflect"
-	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/opencost/opencost/core/pkg/util/json"
 )
-
-var invalidLabelCharRE = regexp.MustCompile(`[^a-zA-Z0-9_]`)
 
 // AnyToLabels will create prometheus labels based on the fields of the interface
 // passed. Note that this method is quite expensive and should only be used when absolutely
@@ -149,9 +146,28 @@ func KubeAnnotationsToLabels(labels map[string]string) ([]string, []string) {
 	return KubePrependQualifierToLabels(labels, "annotation_")
 }
 
+func isValidLabelByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
 // Replaces all illegal prometheus label characters with _
 func SanitizeLabelName(s string) string {
-	return invalidLabelCharRE.ReplaceAllString(s, "_")
+	for i := 0; i < len(s); i++ {
+		if !isValidLabelByte(s[i]) {
+			var b strings.Builder
+			b.Grow(len(s))
+			b.WriteString(s[:i])
+			for _, r := range s[i:] {
+				if r < 128 && isValidLabelByte(byte(r)) {
+					b.WriteByte(byte(r))
+				} else {
+					b.WriteByte('_')
+				}
+			}
+			return b.String()
+		}
+	}
+	return s
 }
 
 // LookupWithSanitizedFallback looks up key in m, and if not found retries with
