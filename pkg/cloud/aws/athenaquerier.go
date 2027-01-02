@@ -303,7 +303,11 @@ func GetAthenaQueryFunc(fn func(types.Row)) func(*athena.GetQueryResultsOutput) 
 		}
 		rows := page.ResultSet.Rows
 		if pageNum == 0 {
-			rows = page.ResultSet.Rows[1:len(page.ResultSet.Rows)]
+			if len(rows) == 0 {
+				pageNum++
+				return true
+			}
+			rows = rows[1:]
 		}
 
 		for _, row := range rows {
